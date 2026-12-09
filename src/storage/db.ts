@@ -1,14 +1,11 @@
 // Minimaler IndexedDB-Wrapper: ein Store für die Session (JSON), einer für Audiodaten.
 import type { Project } from '../model';
+import type { AudioData } from './backup';
 
 const DB_NAME = 'fastdaw';
 const DB_VERSION = 1;
 
-interface StoredAudio {
-  id: string;
-  sampleRate: number;
-  channels: Float32Array[];
-}
+type StoredAudio = AudioData;
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
@@ -58,13 +55,27 @@ export async function loadLastProject(): Promise<Project | null> {
 export async function saveAudio(id: string, buffer: AudioBuffer): Promise<void> {
   const channels: Float32Array[] = [];
   for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c).slice());
-  const data: StoredAudio = { id, sampleRate: buffer.sampleRate, channels };
+  await saveAudioData({ id, sampleRate: buffer.sampleRate, channels });
+}
+
+export async function saveAudioData(data: AudioData): Promise<void> {
   await wrap((await store('audio', 'readwrite')).put(data));
+}
+
+/** Löscht alle gespeicherten Projekte außer dem angegebenen. */
+export async function deleteOtherProjects(keepId: string): Promise<void> {
+  const s = await store('projects', 'readwrite');
+  const keys = (await wrap(s.getAllKeys())) as string[];
+  const s2 = await store('projects', 'readwrite');
+  await Promise.all(keys.filter((k) => k !== keepId).map((k) => wrap(s2.delete(k))));
 }
 
 export async function loadAudio(id: string): Promise<AudioBuffer | null> {
   const data = (await wrap((await store('audio')).get(id))) as StoredAudio | undefined;
-  if (!data) return null;
+  return data ? toAudioBuffer(data) : null;
+}
+
+export function toAudioBuffer(data: AudioData): AudioBuffer {
   const buf = new AudioBuffer({
     length: data.channels[0].length,
     numberOfChannels: data.channels.length,

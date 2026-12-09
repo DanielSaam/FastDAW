@@ -3,6 +3,8 @@ import { AudioEngine } from './audio/engine';
 import { download, encodeWav, renderMix } from './audio/export';
 import { type Clip, type Project, type Track, MAX_TRACKS, createProject, createTrack, uid } from './model';
 import * as db from './storage/db';
+import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
+import { requestPersistence } from './storage/persist';
 import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from './clips';
 
 export type Tool = 'grab' | 'select';
@@ -56,6 +58,16 @@ export class App {
     }
     this.ui.selectedTrackId = this.project.tracks[0]?.id ?? null;
     this.engine.sync(this.project);
+    // Ohne Dialog in Chrome; bleibt es abgelehnt, fragen wir nach Aufnahme/Import erneut
+    void this.ensurePersistent();
+  }
+
+  persisted = false;
+
+  /** Bittet den Browser, die Session-Daten nicht bei Platzmangel zu löschen. */
+  async ensurePersistent(): Promise<boolean> {
+    if (!this.persisted) this.persisted = await requestPersistence();
+    return this.persisted;
   }
 
   subscribe(fn: Listener): void {
@@ -176,6 +188,7 @@ export class App {
     this.ui.selectedClipId = clip.id;
     this.ui.selectedTrackId = armed.id;
     await db.saveAudio(id, res.buffer);
+    void this.ensurePersistent();
     this.setStatus(`Aufgenommen: ${clip.name} (${duration.toFixed(1)} s, Latenzausgleich ${this.latencyMs()} ms)`);
     this.changed(true);
   }
@@ -334,6 +347,50 @@ export class App {
       const idx = this.project.tracks.indexOf(track!);
       track = this.project.tracks[idx + 1];
     }
+    void this.ensurePersistent();
+    this.changed(true);
+  }
+
+  // ---------- Backup ----------
+
+  /** Speichert die ganze Session inkl. aller Aufnahmen verlustfrei als .fastdaw-Datei. */
+  async exportBackup(): Promise<void> {
+    if (this.engine.playing) await this.stop();
+    this.setStatus('Backup wird erstellt…');
+    const audio = [...referencedIds(this.project)].flatMap((id) => {
+      const buf = this.engine.buffers.get(id);
+      if (!buf) return [];
+      const channels = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
+      return [{ id, sampleRate: buf.sampleRate, channels }];
+    });
+    const blob = encodeBackup(this.project, audio);
+    const date = new Date().toISOString().slice(0, 10);
+    const name = `${safeName(this.project.name || 'session')}_${date}${BACKUP_EXT}`;
+    download(blob, name);
+    this.setStatus(`Backup gespeichert: ${name} (${(blob.size / 1024 / 1024).toFixed(1)} MB)`);
+  }
+
+  /** Ersetzt die aktuelle Session durch ein Backup. Wirft bei ungültiger Datei. */
+  async importBackup(file: File): Promise<void> {
+    if (this.engine.playing) await this.stop();
+    this.setStatus(`Lese ${file.name}…`);
+    const { project, audio } = await decodeBackup(file);
+    const buffers = new Map<string, AudioBuffer>();
+    for (const a of audio) buffers.set(a.id, db.toAudioBuffer(a));
+    // Erst alles Neue schreiben, dann das Alte aufräumen: bricht etwas ab, bleibt die alte Session lesbar
+    for (const a of audio) await db.saveAudioData(a);
+    const restored: Project = { ...createProject(), ...project };
+    await db.saveProject(restored);
+    await db.deleteOtherProjects(restored.id);
+    await db.pruneAudio(referencedIds(restored));
+    this.engine.buffers.clear();
+    for (const [id, b] of buffers) this.engine.buffers.set(id, b);
+    this.project = restored;
+    this.ui.cursor = 0;
+    this.ui.selectedClipId = null;
+    this.ui.selectedTrackId = restored.tracks[0]?.id ?? null;
+    void this.ensurePersistent();
+    this.status = `Backup geladen: ${restored.name}`;
     this.changed(true);
   }
 
@@ -344,7 +401,7 @@ export class App {
     }
     this.setStatus('Bounce to Disk…');
     const mix = await renderMix(this.project, this.engine.buffers, this.engine.ctx.sampleRate);
-    const name = (this.project.name || 'mix').replace(/[^\w\- äöüÄÖÜß]/g, '_');
+    const name = safeName(this.project.name || 'mix');
     download(encodeWav(mix), `${name}.wav`);
     this.setStatus(`Exportiert: ${name}.wav`);
   }
@@ -359,4 +416,8 @@ export class App {
     this.ui.selectedTrackId = this.project.tracks[0].id;
     this.changed(true);
   }
+}
+
+function safeName(s: string): string {
+  return s.replace(/[^\w\- äöüÄÖÜß]/g, '_');
 }
