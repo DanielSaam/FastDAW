@@ -1,7 +1,7 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
 import { AudioEngine } from './audio/engine';
 import { download, encodeWav, renderMix } from './audio/export';
-import { type Clip, type Project, type Track, MAX_TRACKS, createProject, createTrack, uid } from './model';
+import { type Clip, type Project, type Track, MAX_TRACKS, createProject, createTrack, normalizeProject, uid } from './model';
 import * as db from './storage/db';
 import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
 import { requestPersistence } from './storage/persist';
@@ -49,7 +49,7 @@ export class App {
   async init(): Promise<void> {
     try {
       const saved = await db.loadLastProject();
-      if (saved) this.project = { ...createProject(), ...saved };
+      if (saved) this.project = normalizeProject(saved);
     } catch (e) {
       console.warn('Session konnte nicht geladen werden', e);
     }
@@ -419,7 +419,7 @@ export class App {
     for (const a of audio) buffers.set(a.id, db.toAudioBuffer(a));
     // Erst alles Neue schreiben, dann das Alte aufräumen: bricht etwas ab, bleibt die alte Session lesbar
     for (const a of audio) await db.saveAudioData(a);
-    const restored: Project = { ...createProject(), ...project };
+    const restored: Project = normalizeProject(project);
     await db.saveProject(restored);
     await db.deleteOtherProjects(restored.id);
     await db.pruneAudio(referencedIds(restored));

@@ -1,4 +1,5 @@
 // Mixdown: rendert die Session offline (schneller als Echtzeit) und kodiert sie als 16-Bit-WAV.
+import { EqChain } from './eqchain';
 import { type Project, dbToGain, isAudible, projectLength } from '../model';
 
 export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, sampleRate: number): Promise<AudioBuffer> {
@@ -14,12 +15,15 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     const pan = ctx.createStereoPanner();
     pan.pan.value = t.pan;
     fader.connect(pan).connect(master);
+    // Gleiche EQ-Kette wie live, damit der Bounce genauso klingt
+    const eq = new EqChain(ctx, t.eq);
+    eq.output.connect(fader);
     for (const c of t.clips) {
       const buf = buffers.get(c.bufferId);
       if (!buf) continue;
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(fader);
+      src.connect(eq.input);
       src.start(c.start, c.offset, c.duration);
     }
   }

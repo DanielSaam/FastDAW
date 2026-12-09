@@ -2,6 +2,7 @@
 import type { App } from '../app';
 import type { Track } from '../model';
 import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
+import { EqModule, EqPanel } from './eq';
 
 interface Strip {
   track: Track;
@@ -9,6 +10,7 @@ interface Strip {
   fader: Fader;
   knob: Knob;
   vu: VuMeter;
+  eq: EqModule;
   dbLcd: HTMLElement;
   panLcd: HTMLElement;
   rec: HTMLButtonElement;
@@ -37,6 +39,8 @@ export class MixWindow {
   private masterFader: Fader;
   private masterLcd: HTMLElement;
   private key = '';
+  /** Große EQ-Ansicht für einen Kanal */
+  readonly eqPanel: EqPanel;
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -75,7 +79,8 @@ export class MixWindow {
     const brand = document.createElement('div');
     brand.className = 'console-brand';
     brand.innerHTML = '<span>FASTDAW</span><small>SERIES 8 · CONSOLE</small>';
-    this.el.append(brand, bed);
+    this.eqPanel = new EqPanel(app);
+    this.el.append(brand, bed, this.eqPanel.el);
   }
 
   render(): void {
@@ -102,7 +107,9 @@ export class MixWindow {
       s.mute.classList.toggle('implicit', !t.mute && !t.solo && p.tracks.some((x) => x.solo));
       if (document.activeElement !== s.name) s.name.value = t.name;
       s.el.style.setProperty('--c', t.color);
+      s.eq.update(t.eq);
     }
+    this.eqPanel.render();
     this.masterFader.setDb(p.masterDb);
     this.masterLcd.textContent = formatDb(p.masterDb);
   }
@@ -117,6 +124,7 @@ export class MixWindow {
       <div class="io-label"><span>OUT</span> MAIN</div>`;
 
     const vu = new VuMeter();
+    const eq = new EqModule(() => this.eqPanel.open(strip.track.id));
     const knob = new Knob('PAN');
     const panLcd = document.createElement('div');
     panLcd.className = 'lcd lcd-small';
@@ -145,9 +153,9 @@ export class MixWindow {
     num.className = 'channel-num';
     num.textContent = String(index + 1);
 
-    el.append(vu.el, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
+    el.append(vu.el, eq.el, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
 
-    const strip: Strip = { track, el, fader, knob, vu, dbLcd, panLcd, rec, solo, mute, name };
+    const strip: Strip = { track, el, fader, knob, vu, eq, dbLcd, panLcd, rec, solo, mute, name };
     fader.onChange = (db) => {
       strip.track.volumeDb = db;
       dbLcd.textContent = formatDb(db);
