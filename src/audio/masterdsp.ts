@@ -1,5 +1,5 @@
 // Signalverarbeitung von Bus-Kompressor und Limiter, Sample für Sample. Läuft im AudioWorklet
-// (audio/master-worklet.ts), live und beim Export; hier ohne Web Audio, damit testbar.
+// (audio/dsp-worklet.ts), live und beim Export; hier ohne Web Audio, damit testbar.
 import { BUS_KNEE_DB, LIMIT_LOOKAHEAD, LIMIT_RELEASE, busReductionDb } from '../master';
 
 export interface BusCompParams {

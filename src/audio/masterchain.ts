@@ -9,7 +9,8 @@
 import { type MasterBus, widthMatrix } from '../master';
 import { dbToGain } from '../model';
 import { FxRack } from './fxrack';
-import workletUrl from './master-worklet.ts?worker&url';
+import workletUrl from './dsp-worklet.ts?worker&url';
+import { markDspReady } from './dspstate';
 
 interface Proc {
   input: AudioNode;
@@ -133,12 +134,16 @@ export class StereoMatrix implements Proc {
 
 const loaded = new WeakSet<BaseAudioContext>();
 
-/** Lädt den Worklet mit Kompressor und Limiter in einen Kontext. false, wenn das nicht geht. */
+/**
+ * Lädt den DSP-Worklet (Bus-Kompressor, Limiter, Dynamik-Module des FX-Racks) in einen Kontext.
+ * false, wenn das nicht geht.
+ */
 export async function loadMasterDsp(ctx: BaseAudioContext): Promise<boolean> {
   if (loaded.has(ctx)) return true;
   try {
     await ctx.audioWorklet.addModule(workletUrl);
     loaded.add(ctx);
+    markDspReady(ctx);
     return true;
   } catch (e) {
     console.warn('Master-DSP nicht verfügbar', e);

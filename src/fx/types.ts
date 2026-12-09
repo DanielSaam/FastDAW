@@ -26,12 +26,14 @@ export interface FxParamDef {
   step?: number;
   /** Schalter mit festen Stellungen statt Drehknopf; Werte 0 … options.length - 1 */
   options?: string[];
-  /** Einheit für die Wertanzeige: 'dB', '%', 'Hz', 'ms', 's' */
+  /** Einheit für die Wertanzeige: 'dB', 'dBr' (Bereich, ohne Vorzeichen), '%', 'Hz', 'ms', 's' */
   unit?: string;
   /** Kappenfarbe des Knopfs */
   color?: string;
   /** Endbeschriftung links/rechts am Knopf */
   ends?: [string, string];
+  /** Großer Knopf (Hauptregler wie GAIN/PEAK REDUCTION) */
+  big?: boolean;
 }
 
 /** Laufende Audio-Kette eines Moduls (live und offline beim Export). */
@@ -42,6 +44,8 @@ export interface FxProcessor {
   apply(params: Record<string, number>, smooth: boolean): void;
   /** Songtempo, für Effekte mit Tempo-Sync (Echo). Wird vom Rack bei jeder Änderung gemeldet. */
   setTempo?(bpm: number): void;
+  /** Aktuelle Pegelreduktion in dB (Dynamik-Module), für das Meter auf der Frontplatte */
+  readonly reduction?: number;
 }
 
 export interface FxDef {
@@ -57,10 +61,25 @@ export interface FxDef {
   plate: string;
   ink: string;
   params: FxParamDef[];
-  /** Zierde auf der Frontplatte: 'reels' = zwei Bandspulen, die bei Wiedergabe laufen */
-  deco?: 'reels';
+  /**
+   * Zierde auf der Frontplatte: 'reels' = zwei Bandspulen, die bei Wiedergabe laufen,
+   * 'lfo' = Lampe, die im Takt von RATE pulsiert
+   */
+  deco?: 'reels' | 'lfo';
   /** Doppelt breite Frontplatte (belegt optisch zwei Plätze, Regler in drei Spalten) */
   wide?: boolean;
+  /**
+   * Meter auf der Frontplatte, gespeist aus FxProcessor.reduction:
+   * 'vu' = Zeigerinstrument für die Pegelreduktion, 'leds' = GR-LED-Kette,
+   * 'gate' = Lampen OPEN/SHUT plus LED-Kette.
+   */
+  meter?: 'vu' | 'leds' | 'gate';
+  /**
+   * Eigene Frontplatten-Gestaltung: CSS-Klasse fx-skin-<skin>. Jeder Regler steckt in einem
+   * Element mit Klasse fx-p-<param-id>, das Meter in .fx-meter; so kann das CSS die Anordnung
+   * per grid-area frei bestimmen.
+   */
+  skin?: string;
   /** Ausklang in s hinter dem letzten Ton (Hall, Echo), damit der Export ihn nicht abschneidet */
   tail?(params: Record<string, number>, bpm: number): number;
   create(ctx: BaseAudioContext): FxProcessor;

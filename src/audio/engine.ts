@@ -175,6 +175,18 @@ export class AudioEngine {
     return this.channels.get(trackId)?.comp.reduction ?? 0;
   }
 
+  /**
+   * Pegelreduktion (dB) eines Dynamik-Moduls im FX-Rack. host = Spur-ID, 'master' oder 'aux:<i>'
+   * (wie FxPanel.open).
+   */
+  fxReduction(host: string, unitId: string): number {
+    let rack: FxRack | undefined;
+    if (host === 'master') rack = this.bus.rack;
+    else if (host.startsWith('aux:')) rack = this.returns[Number(host.slice(4))]?.rack;
+    else rack = this.channels.get(host)?.fx;
+    return rack?.reduction(unitId) ?? 0;
+  }
+
   returnMeter(index: number): AnalyserNode | undefined {
     return this.returnMeters[index];
   }

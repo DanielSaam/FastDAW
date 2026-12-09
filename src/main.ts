@@ -57,6 +57,7 @@ async function boot(): Promise<void> {
     transport.tick();
     if (app.ui.view === 'edit') edit.tick(dt);
     else mix.tick(dt);
+    fx.tick(dt);
     requestAnimationFrame(loop);
   };
   requestAnimationFrame(loop);

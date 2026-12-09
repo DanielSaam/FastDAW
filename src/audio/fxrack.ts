@@ -57,6 +57,11 @@ class Slot {
     this.proc.setTempo?.(bpm);
   }
 
+  /** Pegelreduktion (dB) für das Meter der Frontplatte; 0, wenn überbrückt */
+  get reduction(): number {
+    return this.connected ? (this.proc.reduction ?? 0) : 0;
+  }
+
   /** Rechnet der Effekt gerade (Eingang verbunden)? */
   get active(): boolean {
     return this.connected;
@@ -164,6 +169,11 @@ export class FxRack {
       prev = s.output;
     }
     prev.connect(this.output);
+  }
+
+  /** Pegelreduktion (dB) eines Moduls, für Meter auf der Frontplatte */
+  reduction(unitId: string): number {
+    return this.slots.get(unitId)?.reduction ?? 0;
   }
 
   /** Anzahl der Module, die gerade rechnen */

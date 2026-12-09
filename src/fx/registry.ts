@@ -8,10 +8,15 @@ import { TUBE } from './tube';
 import { PROGEQ } from './progeq';
 import { REVERB } from './reverb';
 import { ECHO } from './echo';
+import { OPTO } from './opto';
+import { FET } from './fet';
+import { DEESSER } from './deesser';
+import { CHORUS } from './chorus';
+import { GATE } from './gate';
 
 export type { FxDef, FxParamDef, FxUnit } from './types';
 
-export const FX_REGISTRY: readonly FxDef[] = [TAPE, TUBE, PROGEQ, REVERB, ECHO];
+export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, TAPE, TUBE, PROGEQ, CHORUS, REVERB, ECHO];
 
 /** Plätze im Rack einer Spur */
 export const MAX_FX = 6;
@@ -113,10 +118,14 @@ export function formatParam(p: FxParamDef, v: number): string {
     case '%':
       return `${Math.round(v)} %`;
     case 'ms':
-      return `${Math.round(v)} ms`;
+      return v < 10 ? `${v.toFixed(1)} ms` : `${Math.round(v)} ms`;
+    case 'dBr':
+      // Absenkung/Bereich: ohne Vorzeichen
+      return `${Math.round(v)} dB`;
     case 's':
       return `${v.toFixed(1)} s`;
     case 'Hz':
+      if (v < 10) return `${v.toFixed(2)} Hz`;
       return v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 1 : 2)} kHz` : `${Math.round(v)} Hz`;
     default:
       return String(Math.round(v * 10) / 10);
