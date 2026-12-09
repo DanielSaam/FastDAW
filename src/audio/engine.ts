@@ -25,6 +25,12 @@ const LOOP_LOOKAHEAD = 1;
  * Oberfläche keinen Klick verschluckt; Stop und Metronom-Aus sagen geplante Klicks wieder ab.
  */
 const CLICK_LOOKAHEAD = 0.3;
+/**
+ * So weit im Voraus (s) werden Clips geplant. Früher legte play() für jeden Clip der Session sofort
+ * Quelle und Hüllkurve an: bei großen Sessions Hunderte Knoten auf einmal (Ruckler beim Start,
+ * Speicher). Jetzt nur, was in den nächsten Sekunden beginnt; den Rest plant der Takt nach.
+ */
+const CLIP_LOOKAHEAD = 2;
 /** Takt des Schedulers (ms) */
 const TICK_MS = 25;
 /** So lange wartet stopRecording höchstens auf den Recorder (ms), z. B. bei angehaltenem Kontext */
@@ -150,6 +156,8 @@ export class AudioEngine {
   private metronomeOn = false;
   /** Pro Segment (Index in segments) die bereits geplanten Klicks */
   private clicked = new Map<Segment, number>();
+  /** Pro Segment die Clips (IDs), die schon eine Quelle haben */
+  private planned = new Map<Segment, Set<string>>();
 
   // Aufnahme
   private micStream: MediaStream | null = null;
@@ -571,6 +579,7 @@ export class AudioEngine {
     const first = firstSegment(from, t0, this.loop);
     this.segments = [first];
     this.clicked.clear();
+    this.planned.clear();
     this.startCtxTime = t0;
     this.startPos = from;
     this._playing = true;
@@ -604,11 +613,38 @@ export class AudioEngine {
       }
       // Alte Durchläufe vergessen (der aktuelle und die geplanten bleiben)
       while (this.segments.length > 3 && this.segments[1].at + (this.segments[1].to - this.segments[1].from) < now - 1) {
-        this.clicked.delete(this.segments.shift()!);
+        const old = this.segments.shift()!;
+        this.clicked.delete(old);
+        this.planned.delete(old);
       }
-      this.sources = this.sources.filter((s) => s.end > now - 1);
+    }
+    this.planClips(now + CLIP_LOOKAHEAD);
+    // Verklungene Quellen vergessen (sie trennen sich beim Ende selbst nicht von der Kette)
+    if (this.sources.some((v) => v.end < now - 1)) {
+      const keep: Voice[] = [];
+      for (const v of this.sources) {
+        if (v.end > now - 1) keep.push(v);
+        else {
+          v.src.disconnect();
+          v.gain.disconnect();
+          v.blend?.disconnect();
+        }
+      }
+      this.sources = keep;
     }
     if (this.metronomeOn && this.project) this.scheduleClicks(this.project, now + CLICK_LOOKAHEAD);
+  }
+
+  /** Clips aller Spuren planen, die bis `horizon` (Kontextzeit) beginnen. */
+  private planClips(horizon: number): void {
+    if (!this.project) return;
+    for (const seg of this.segments) {
+      if (seg.at >= horizon) break;
+      for (const track of this.project.tracks) {
+        const ch = this.channels.get(track.id);
+        if (ch && track.clips.length) this.scheduleClips(track, ch, seg, undefined, horizon);
+      }
+    }
   }
 
   private scheduleSegment(seg: Segment, auto = true): void {
@@ -625,34 +661,49 @@ export class AudioEngine {
         scheduleLane(ch.auto[param], track.auto[param], param, seg.at, seg.from, seg.to);
       }
     }
-    this.scheduleClips(track, ch, seg);
+    this.scheduleClips(track, ch, seg, undefined, this.ctx.currentTime + CLIP_LOOKAHEAD);
   }
 
   /**
-   * Plant die Clips einer Spur für ein Segment. Mit `from` (Kontextzeit) erst ab dort, mit
-   * kurzer Einblende: so setzt replanClips mitten in der Wiedergabe neu an.
+   * Plant die Clips einer Spur für ein Segment, soweit sie vor `horizon` (Kontextzeit) beginnen und
+   * noch keine Quelle haben. Mit `from` (Kontextzeit) erst ab dort, mit kurzer Einblende: so setzt
+   * replanClips mitten in der Wiedergabe neu an.
    */
-  private scheduleClips(track: Track, ch: Channel, seg: Segment, from?: number): void {
+  private scheduleClips(track: Track, ch: Channel, seg: Segment, from: number | undefined, horizon: number): void {
     let at = seg.at, pos = seg.from;
     if (from !== undefined && from > seg.at) {
       pos = seg.from + (from - seg.at);
       at = from;
     }
     if (pos >= seg.to) return;
-    const fades = trackFades(track.clips);
+    let done = this.planned.get(seg);
+    if (!done) this.planned.set(seg, (done = new Set()));
+    let fades: ReturnType<typeof trackFades> | null = null;
     for (const c of track.clips) {
+      if (done.has(c.id)) continue;
       const buf = this.buffers.get(c.bufferId);
       const end = Math.min(c.start + c.duration, seg.to);
       if (!buf || end <= pos || c.start >= seg.to) continue;
-      const skip = Math.max(0, pos - c.start);
-      const when = at + Math.max(0, c.start - pos);
-      const dur = end - Math.max(c.start, pos);
+      let when = at + Math.max(0, c.start - pos);
+      if (when >= horizon) continue;
+      done.add(c.id);
+      fades ??= trackFades(track.clips);
+      let skip = Math.max(0, pos - c.start);
+      let dur = end - Math.max(c.start, pos);
+      // Takt kam zu spät (Gerät stand): nicht verspätet von vorn, sondern an der richtigen Stelle einsetzen
+      const late = this.ctx.currentTime + 0.01 - when;
+      if (late > 0) {
+        if (late >= dur) continue;
+        when += late;
+        skip += late;
+        dur -= late;
+      }
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       const voice = clipVoice(this.ctx, ch.input, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, dur);
       // Mitten im Clip neu angesetzt: kurz einblenden, die alte Quelle blendet gleichzeitig aus
       let blend: GainNode | null = null;
-      if (from !== undefined && skip > 0) {
+      if ((from !== undefined || late > 0) && skip > 0) {
         blend = this.ctx.createGain();
         blend.gain.setValueAtTime(0, when);
         blend.gain.linearRampToValueAtTime(1, when + REPLAN_BLEND);
@@ -695,9 +746,15 @@ export class AudioEngine {
       };
     }
     this.sources = keep;
+    const ids = new Set(track.clips.map((c) => c.id));
+    for (const v of keep) if (v.trackId === track.id) ids.delete(v.clipId);
+    const horizon = this.ctx.currentTime + CLIP_LOOKAHEAD;
     for (const seg of this.segments) {
+      // Abgesagte Clips der Spur dürfen neu geplant werden (verklungene bleiben erledigt)
+      const done = this.planned.get(seg);
+      if (done) for (const id of ids) done.delete(id);
       if (seg.at + (seg.to - seg.from) <= at) continue;
-      this.scheduleClips(track, ch, seg, at);
+      this.scheduleClips(track, ch, seg, at, horizon);
     }
   }
 
@@ -709,6 +766,7 @@ export class AudioEngine {
     this.loop = null;
     this.segments = [];
     this.clicked.clear();
+    this.planned.clear();
     // Geplante Automation verwerfen, Regler wieder auf ihre Werte an der Stop-Position
     const now = this.ctx.currentTime;
     for (const ch of this.channels.values()) {
