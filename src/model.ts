@@ -2,6 +2,7 @@
 // Die Audiodaten selbst liegen getrennt (siehe storage/db.ts), Clips verweisen nur per bufferId.
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
+import { type FxUnit, normalizeRack } from './fx/registry';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
 
 export interface Clip {
@@ -31,6 +32,8 @@ export interface Track {
   eq: ChannelEq;
   /** Kanal-Kompressor (standardmäßig hinter dem EQ, per PRE EQ davor) */
   comp: ChannelComp;
+  /** FX-Rack: Insert-Effekte hinter EQ und Kompressor, vor dem Fader. Reihenfolge = Signalweg. */
+  fx: FxUnit[];
   clips: Clip[];
 }
 
@@ -97,6 +100,7 @@ export function createTrack(index: number): Track {
     armed: false,
     eq: createEq(),
     comp: createComp(),
+    fx: [],
     clips: [],
   };
 }
@@ -142,7 +146,7 @@ export function isAudible(p: Project, t: Track): boolean {
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp) }));
+  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx) }));
   p.loop = normalizeLoop(p.loop);
   p.loopOn = !!p.loopOn && p.loop !== null;
   p.punch = !!p.punch;

@@ -1,0 +1,110 @@
+// FX-Registry und Rack-Logik (ohne Web Audio, damit testbar).
+//
+// Neuer Effekt: Datei mit einer FxDef anlegen (siehe tape.ts) und hier in FX_REGISTRY eintragen.
+// Die Reihenfolge hier ist die Reihenfolge in der Auswahlliste.
+import type { FxDef, FxParamDef, FxUnit } from './types';
+import { TAPE } from './tape';
+import { TUBE } from './tube';
+
+export type { FxDef, FxParamDef, FxUnit } from './types';
+
+export const FX_REGISTRY: readonly FxDef[] = [TAPE, TUBE];
+
+/** Plätze im Rack einer Spur */
+export const MAX_FX = 6;
+
+export function fxDef(type: string): FxDef | undefined {
+  return FX_REGISTRY.find((d) => d.type === type);
+}
+
+function uid(): string {
+  return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
+}
+
+export function defaultParams(def: FxDef): Record<string, number> {
+  return Object.fromEntries(def.params.map((p) => [p.id, p.def]));
+}
+
+/** Neues Modul mit Grundstellung, eingeschaltet. */
+export function createUnit(type: string): FxUnit {
+  const def = fxDef(type);
+  if (!def) throw new Error(`Unbekannter Effekt: ${type}`);
+  return { id: uid(), type, on: true, params: defaultParams(def) };
+}
+
+/** Wert auf gültigen Bereich und Raster bringen */
+export function clampParam(p: FxParamDef, v: number): number {
+  let x = Math.min(p.max, Math.max(p.min, v));
+  if (p.options) x = Math.round(x);
+  else if (p.step) x = Math.round(x / p.step) * p.step;
+  // Rundungsrauschen von step (0.1 * 3 = 0.30000000000000004) entfernen
+  return Number(x.toFixed(6));
+}
+
+/**
+ * Macht aus gespeicherten Daten (alte Sessions, Backups, neuere App-Versionen) ein gültiges
+ * Rack: unbekannte Effekte fallen weg, fehlende Regler bekommen ihre Grundstellung.
+ */
+export function normalizeRack(raw: unknown): FxUnit[] {
+  if (!Array.isArray(raw)) return [];
+  const out: FxUnit[] = [];
+  const ids = new Set<string>();
+  for (const item of raw) {
+    const x = (item ?? {}) as Partial<FxUnit>;
+    const def = typeof x.type === 'string' ? fxDef(x.type) : undefined;
+    if (!def) continue;
+    let id = typeof x.id === 'string' && x.id ? x.id : uid();
+    if (ids.has(id)) id = uid();
+    ids.add(id);
+    const params: Record<string, number> = {};
+    const saved = (x.params ?? {}) as Record<string, unknown>;
+    for (const p of def.params) {
+      const v = saved[p.id];
+      params[p.id] = clampParam(p, typeof v === 'number' && Number.isFinite(v) ? v : p.def);
+    }
+    out.push({ id, type: def.type, on: x.on !== false, params });
+    if (out.length >= MAX_FX) break;
+  }
+  return out;
+}
+
+/** Modul um dir Plätze verschieben (Grenzen werden eingehalten). true, wenn sich etwas bewegt hat. */
+export function moveUnit(rack: FxUnit[], id: string, dir: number): boolean {
+  const i = rack.findIndex((u) => u.id === id);
+  const j = Math.min(rack.length - 1, Math.max(0, i + dir));
+  if (i < 0 || i === j) return false;
+  const [u] = rack.splice(i, 1);
+  rack.splice(j, 0, u);
+  return true;
+}
+
+/** Wie viele Module einer Spur gerade rechnen */
+export function activeUnits(rack: readonly FxUnit[]): number {
+  return rack.filter((u) => u.on).length;
+}
+
+// ---------- Knopf-Kennlinien und Beschriftung ----------
+
+export function paramToNorm(p: FxParamDef, v: number): number {
+  const n = p.log ? Math.log(v / p.min) / Math.log(p.max / p.min) : (v - p.min) / (p.max - p.min);
+  return Math.min(1, Math.max(0, n));
+}
+
+export function paramFromNorm(p: FxParamDef, n: number): number {
+  const c = Math.min(1, Math.max(0, n));
+  return clampParam(p, p.log ? p.min * Math.pow(p.max / p.min, c) : p.min + c * (p.max - p.min));
+}
+
+export function formatParam(p: FxParamDef, v: number): string {
+  if (p.options) return p.options[Math.round(v)] ?? '';
+  switch (p.unit) {
+    case 'dB':
+      return `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
+    case '%':
+      return `${Math.round(v)} %`;
+    case 'Hz':
+      return v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 1 : 2)} kHz` : `${Math.round(v)} Hz`;
+    default:
+      return String(Math.round(v * 10) / 10);
+  }
+}

@@ -2,6 +2,7 @@
 import { type Project, type Track, dbToGain, isAudible } from '../model';
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
+import { FxRack } from './fxrack';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
 
@@ -16,6 +17,8 @@ interface Channel {
   comp: CompChain;
   /** Aktuelle Reihenfolge: Kompressor vor dem EQ */
   preEq: boolean;
+  /** Insert-Effekte hinter EQ/Kompressor, vor dem Fader */
+  fx: FxRack;
   fader: GainNode;
   mute: GainNode;
   pan: StereoPannerNode;
@@ -121,6 +124,11 @@ export class AudioEngine {
     return this.channels.get(trackId)?.comp.reduction ?? 0;
   }
 
+  /** Wie viele FX-Module der Spur gerade rechnen (überbrückte zählen nicht). */
+  activeFx(trackId: string): number {
+    return this.channels.get(trackId)?.fx.activeCount ?? 0;
+  }
+
   /** Gleicht die Kanalzüge mit dem Projekt ab (Lautstärke, Pan, Mute/Solo). */
   sync(p: Project): void {
     const ids = new Set(p.tracks.map((t) => t.id));
@@ -129,6 +137,7 @@ export class AudioEngine {
         ch.pan.disconnect();
         ch.eq.disconnect();
         ch.comp.dispose();
+        ch.fx.dispose();
         this.channels.delete(id);
       }
     }
@@ -139,8 +148,9 @@ export class AudioEngine {
       ch.comp.apply(t.comp);
       if (ch.preEq !== t.comp.preEq) {
         ch.preEq = t.comp.preEq;
-        wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fader);
+        wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fx.input);
       }
+      ch.fx.apply(t.fx);
       const now = this.ctx.currentTime;
       ch.fader.gain.setTargetAtTime(dbToGain(t.volumeDb), now, 0.01);
       ch.pan.pan.setTargetAtTime(t.pan, now, 0.01);
@@ -157,11 +167,13 @@ export class AudioEngine {
     const mute = this.ctx.createGain();
     const pan = this.ctx.createStereoPanner();
     const meter = this.makeAnalyser();
+    const fx = new FxRack(this.ctx, t.fx);
     const preEq = t.comp.preEq;
-    wireDynamics(input, eq, comp, preEq, fader);
+    wireDynamics(input, eq, comp, preEq, fx.input);
+    fx.output.connect(fader);
     fader.connect(mute).connect(pan).connect(this.master);
     mute.connect(meter);
-    const ch: Channel = { input, eq, comp, preEq, fader, mute, pan, meter };
+    const ch: Channel = { input, eq, comp, preEq, fx, fader, mute, pan, meter };
     this.channels.set(t.id, ch);
     return ch;
   }
@@ -170,7 +182,7 @@ export class AudioEngine {
   private rebuildEq(ch: Channel, t: Track): void {
     ch.eq.disconnect();
     ch.eq = new EqChain(this.ctx, t.eq);
-    wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fader);
+    wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fx.input);
   }
 
   /** Aktuelle (hörbare) Wiedergabeposition in Sekunden. */

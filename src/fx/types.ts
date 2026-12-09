@@ -1,0 +1,61 @@
+// Gemeinsame Typen des FX-Racks. Ein Effekt ist ein "Modul" mit Frontplatte (Parameter-Liste)
+// und einer Audio-Kette (create). Neue Effekte brauchen nur eine Datei mit einer FxDef und einen
+// Eintrag in registry.ts; Rack, Oberfläche, Speichern, Backup und WAV-Export kommen von selbst mit.
+
+/** Ein eingesetztes Modul im Rack einer Spur. Reines JSON, landet so in Session und Backup. */
+export interface FxUnit {
+  id: string;
+  /** Schlüssel in der Registry, z. B. 'tape' */
+  type: string;
+  /** IN-Taste: false = überbrückt (kostet dann keine Rechenzeit) */
+  on: boolean;
+  /** Reglerwerte, Schlüssel = FxParamDef.id */
+  params: Record<string, number>;
+}
+
+export interface FxParamDef {
+  id: string;
+  /** Beschriftung auf der Frontplatte */
+  label: string;
+  min: number;
+  max: number;
+  def: number;
+  /** Knopf läuft logarithmisch (Frequenzen, Zeiten) */
+  log?: boolean;
+  /** Raster für gespeicherte Werte */
+  step?: number;
+  /** Schalter mit festen Stellungen statt Drehknopf; Werte 0 … options.length - 1 */
+  options?: string[];
+  /** Einheit für die Wertanzeige: 'dB', '%', 'Hz' */
+  unit?: string;
+  /** Kappenfarbe des Knopfs */
+  color?: string;
+  /** Endbeschriftung links/rechts am Knopf */
+  ends?: [string, string];
+}
+
+/** Laufende Audio-Kette eines Moduls (live und offline beim Export). */
+export interface FxProcessor {
+  readonly input: AudioNode;
+  readonly output: AudioNode;
+  /** Reglerwerte übernehmen; smooth = klickfrei gleiten (live), sonst direkt setzen (Export). */
+  apply(params: Record<string, number>, smooth: boolean): void;
+}
+
+export interface FxDef {
+  /** Fester Schlüssel, wird gespeichert. Nie umbenennen. */
+  type: string;
+  /** Schriftzug auf der Frontplatte */
+  name: string;
+  /** Kurzname für Listen und Anzeigen */
+  short: string;
+  /** Ein Satz für die Auswahlliste */
+  description: string;
+  /** Farbe der Frontplatte und der Schrift */
+  plate: string;
+  ink: string;
+  params: FxParamDef[];
+  /** Zierde auf der Frontplatte: 'reels' = zwei Bandspulen, die bei Wiedergabe laufen */
+  deco?: 'reels';
+  create(ctx: BaseAudioContext): FxProcessor;
+}

@@ -1,0 +1,371 @@
+// FX-Rack in der Oberfläche: kleine FX-Taste im Kanalzug und das breite Rack-Fenster, in dem
+// die Effekte als Module nebeneinander in einem Rahmen stecken (Signalfluss von links nach rechts,
+// wie in einem Lunchbox-Rack). Die Frontplatten baut das Fenster selbst aus den Parameterlisten
+// der Registry, neue Effekte brauchen also keinen eigenen Oberflächen-Code.
+import type { App } from '../app';
+import {
+  FX_REGISTRY,
+  MAX_FX,
+  activeUnits,
+  createUnit,
+  defaultParams,
+  formatParam,
+  fxDef,
+  moveUnit,
+  paramFromNorm,
+  paramToNorm,
+} from '../fx/registry';
+import type { FxDef, FxParamDef, FxUnit } from '../fx/types';
+import type { Track } from '../model';
+import { confirmDialog } from './confirm';
+import { RotaryKnob } from './controls';
+
+function screw(): string {
+  return `<span class="screw" style="--r:${Math.floor(Math.random() * 180)}deg"></span>`;
+}
+
+// ---------- FX-Taste im Kanalzug ----------
+
+export class FxModule {
+  readonly el: HTMLButtonElement;
+  private led: HTMLElement;
+  private count: HTMLElement;
+  private key = '';
+
+  constructor(onOpen: () => void) {
+    this.el = document.createElement('button');
+    this.el.className = 'fx-module';
+    this.el.setAttribute('aria-label', 'FX-Rack öffnen');
+    this.el.innerHTML = '<i class="led led-amber"></i><span>FX</span><b></b>';
+    this.led = this.el.querySelector('.led')!;
+    this.count = this.el.querySelector('b')!;
+    this.el.onclick = onOpen;
+  }
+
+  update(rack: readonly FxUnit[]): void {
+    const on = activeUnits(rack);
+    const key = `${rack.length}/${on}`;
+    if (key === this.key) return;
+    this.key = key;
+    this.led.classList.toggle('on', on > 0);
+    this.count.textContent = rack.length ? String(rack.length) : '';
+    this.el.title = rack.length ? rack.map((u) => fxDef(u.type)?.short ?? u.type).join(' › ') : 'FX-Rack leer';
+  }
+}
+
+// ---------- Ein Modul im Rack ----------
+
+interface Control {
+  def: FxParamDef;
+  knob?: RotaryKnob;
+  buttons?: HTMLButtonElement[];
+  value: HTMLElement;
+}
+
+class UnitView {
+  readonly el: HTMLElement;
+  private controls: Control[] = [];
+  private inBtn: HTMLButtonElement;
+  private touched: Control | null = null;
+  private reels: HTMLElement | null = null;
+
+  constructor(
+    readonly unit: FxUnit,
+    readonly def: FxDef,
+    actions: {
+      edit: (fn: (u: FxUnit) => void, structural?: boolean) => void;
+      move: (dir: number) => void;
+      remove: () => void;
+      reset: () => void;
+    },
+  ) {
+    this.el = document.createElement('div');
+    this.el.className = 'fx-unit';
+    this.el.style.setProperty('--plate', def.plate);
+    this.el.style.setProperty('--ink', def.ink);
+    this.el.innerHTML = `${screw()}${screw()}
+      <div class="fx-unit-name"></div>
+      <button class="hw-btn btn-eqin fx-in"><span>IN</span></button>
+      <div class="fx-ctrls"></div>
+      <div class="fx-unit-foot">
+        <button class="fx-foot-btn" data-act="left" aria-label="Nach links">◀</button>
+        <button class="fx-foot-btn" data-act="reset" aria-label="Grundstellung">↺</button>
+        <button class="fx-foot-btn fx-del" data-act="del" aria-label="Entfernen">✕</button>
+        <button class="fx-foot-btn" data-act="right" aria-label="Nach rechts">▶</button>
+      </div>${screw()}${screw()}`;
+    this.el.querySelector('.fx-unit-name')!.textContent = def.name;
+    this.inBtn = this.el.querySelector('.fx-in')!;
+    this.inBtn.onclick = () => actions.edit((u) => (u.on = !u.on), true);
+    this.el.querySelector('.fx-unit-foot')!.addEventListener('click', (e) => {
+      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      if (act === 'left') actions.move(-1);
+      else if (act === 'right') actions.move(1);
+      else if (act === 'del') actions.remove();
+      else if (act === 'reset') actions.reset();
+    });
+    const ctrls = this.el.querySelector<HTMLElement>('.fx-ctrls')!;
+    const switches = document.createElement('div');
+    switches.className = 'fx-switches';
+    for (const p of def.params) {
+      const value = document.createElement('div');
+      value.className = 'eq-value fx-value';
+      const c: Control = { def: p, value };
+      if (p.options) {
+        // Stufenschalter als Tastenreihe, wie die Geschwindigkeitswahl an einer Bandmaschine
+        const wrap = document.createElement('div');
+        wrap.className = 'fx-switch';
+        const row = document.createElement('div');
+        row.className = 'fx-switch-row';
+        c.buttons = p.options.map((label, i) => {
+          const b = document.createElement('button');
+          b.className = 'hw-btn fx-opt';
+          b.innerHTML = `<span>${label}</span>`;
+          b.onclick = () => actions.edit((u) => (u.params[p.id] = i));
+          row.append(b);
+          return b;
+        });
+        const lab = document.createElement('div');
+        lab.className = 'fx-switch-label';
+        lab.textContent = p.label;
+        wrap.append(row, lab);
+        switches.append(wrap);
+      } else {
+        const knob = new RotaryKnob({ label: p.label, color: p.color ?? '#45484d', size: 'sm', def: paramToNorm(p, p.def), ends: p.ends });
+        const wrap = document.createElement('div');
+        wrap.className = 'eq-knob fx-knob';
+        wrap.append(knob.el, value);
+        ctrls.append(wrap);
+        c.knob = knob;
+        knob.onChange = (n) => actions.edit((u) => (u.params[p.id] = paramFromNorm(p, n)));
+        knob.onTouch = (active) => {
+          this.touched = active ? c : null;
+        };
+      }
+      this.controls.push(c);
+    }
+    if (switches.childElementCount) ctrls.after(switches);
+    if (def.deco === 'reels') {
+      this.reels = document.createElement('div');
+      this.reels.className = 'fx-reels';
+      this.reels.innerHTML = '<i></i><i></i>';
+      this.el.querySelector('.fx-unit-foot')!.before(this.reels);
+    }
+    this.update(unit, 0, 1);
+  }
+
+  update(u: FxUnit, index: number, count: number): void {
+    for (const c of this.controls) {
+      const v = u.params[c.def.id];
+      if (c.knob && c !== this.touched) c.knob.set(paramToNorm(c.def, v));
+      c.buttons?.forEach((b, i) => b.classList.toggle('on', i === Math.round(v)));
+      c.value.textContent = formatParam(c.def, v);
+    }
+    this.inBtn.classList.toggle('on', u.on);
+    this.el.classList.toggle('fx-out', !u.on);
+    // Spulen drehen schneller, je höher die Bandgeschwindigkeit
+    this.reels?.style.setProperty('--spin', `${2.4 / Math.pow(2, Math.round(u.params.speed ?? 1))}s`);
+    this.el.querySelector<HTMLButtonElement>('[data-act="left"]')!.disabled = index === 0;
+    this.el.querySelector<HTMLButtonElement>('[data-act="right"]')!.disabled = index === count - 1;
+  }
+}
+
+// ---------- Rack-Fenster ----------
+
+export class FxPanel {
+  readonly el: HTMLElement;
+  private trackId: string | null = null;
+  private slotsEl: HTMLElement;
+  private picker: HTMLElement;
+  private nameEl: HTMLElement;
+  private colorEl: HTMLElement;
+  private readout: HTMLElement;
+  private views = new Map<string, UnitView>();
+  private key = '';
+
+  constructor(private app: App) {
+    this.el = document.createElement('div');
+    this.el.className = 'eq-backdrop fx-backdrop hidden';
+    this.el.innerHTML = `
+      <div class="eq-panel fx-panel" role="dialog" aria-label="FX-Rack">
+        <div class="eq-head">
+          <button class="eq-nav" data-dir="-1" aria-label="Vorheriger Kanal">◀</button>
+          <div class="eq-name"><span class="eq-color"></span><b></b></div>
+          <button class="eq-nav" data-dir="1" aria-label="Nächster Kanal">▶</button>
+          <div class="eq-model">FX RACK</div>
+          <div class="fx-readout"></div>
+          <button class="eq-close" aria-label="Schließen">✕</button>
+        </div>
+        <div class="fx-rack">
+          <div class="fx-rail"></div>
+          <div class="fx-slots"></div>
+          <div class="fx-rail"></div>
+        </div>
+        <div class="fx-picker hidden">
+          <div class="fx-picker-box">
+            <div class="fx-picker-title">EFFEKT EINSETZEN</div>
+            <div class="fx-picker-list"></div>
+            <button class="hw-flat fx-picker-cancel">Abbrechen</button>
+          </div>
+        </div>
+      </div>`;
+    this.slotsEl = this.el.querySelector('.fx-slots')!;
+    this.picker = this.el.querySelector('.fx-picker')!;
+    this.nameEl = this.el.querySelector('.eq-name b')!;
+    this.colorEl = this.el.querySelector('.eq-color')!;
+    this.readout = this.el.querySelector('.fx-readout')!;
+    this.el.addEventListener('pointerdown', (e) => {
+      if (e.target === this.el) this.close();
+    });
+    this.el.querySelector<HTMLButtonElement>('.eq-close')!.onclick = () => this.close();
+    for (const b of this.el.querySelectorAll<HTMLButtonElement>('.eq-nav')) {
+      b.onclick = () => this.step(Number(b.dataset.dir));
+    }
+    const list = this.el.querySelector<HTMLElement>('.fx-picker-list')!;
+    for (const def of FX_REGISTRY) {
+      const b = document.createElement('button');
+      b.className = 'fx-pick';
+      b.style.setProperty('--plate', def.plate);
+      b.style.setProperty('--ink', def.ink);
+      b.innerHTML = '<b></b><span></span>';
+      b.querySelector('b')!.textContent = def.name;
+      b.querySelector('span')!.textContent = def.description;
+      b.onclick = () => this.insert(def.type);
+      list.append(b);
+    }
+    this.el.querySelector<HTMLButtonElement>('.fx-picker-cancel')!.onclick = () => this.showPicker(false);
+    this.picker.addEventListener('pointerdown', (e) => {
+      if (e.target === this.picker) this.showPicker(false);
+    });
+  }
+
+  get isOpen(): boolean {
+    return this.trackId !== null;
+  }
+
+  open(trackId: string): void {
+    this.trackId = trackId;
+    this.el.classList.remove('hidden');
+    this.showPicker(false);
+    this.key = '';
+    this.render();
+  }
+
+  close(): void {
+    this.trackId = null;
+    this.el.classList.add('hidden');
+  }
+
+  private track(): Track | undefined {
+    return this.app.track(this.trackId);
+  }
+
+  private step(dir: number): void {
+    const tracks = this.app.project.tracks;
+    const i = tracks.findIndex((t) => t.id === this.trackId);
+    if (i < 0 || !tracks.length) return;
+    this.trackId = tracks[(i + dir + tracks.length) % tracks.length].id;
+    this.showPicker(false);
+    this.render();
+  }
+
+  private showPicker(on: boolean): void {
+    this.picker.classList.toggle('hidden', !on);
+  }
+
+  private insert(type: string): void {
+    const t = this.track();
+    this.showPicker(false);
+    if (!t || t.fx.length >= MAX_FX) return;
+    t.fx.push(createUnit(type));
+    this.app.changed(true);
+    // Neues Modul sichtbar machen
+    requestAnimationFrame(() => this.slotsEl.querySelector('.fx-unit:last-of-type')?.scrollIntoView({ inline: 'nearest', block: 'nearest' }));
+  }
+
+  private unitActions(id: string) {
+    const find = () => this.track()?.fx.find((u) => u.id === id);
+    return {
+      edit: (fn: (u: FxUnit) => void, structural = false) => {
+        const u = find();
+        if (!u) return;
+        fn(u);
+        this.app.changed(structural);
+      },
+      move: (dir: number) => {
+        const t = this.track();
+        if (t && moveUnit(t.fx, id, dir)) this.app.changed(true);
+      },
+      reset: () => {
+        const u = find();
+        const def = u && fxDef(u.type);
+        if (!u || !def) return;
+        u.params = defaultParams(def);
+        this.app.changed();
+      },
+      remove: async () => {
+        const t = this.track();
+        const u = find();
+        if (!t || !u) return;
+        const name = fxDef(u.type)?.name ?? u.type;
+        if (!(await confirmDialog(`${name} entfernen?`, 'Das Modul und seine Einstellungen werden aus dem Rack genommen.', { ok: 'Entfernen', danger: true }))) return;
+        const i = t.fx.findIndex((x) => x.id === id);
+        if (i < 0) return;
+        t.fx.splice(i, 1);
+        this.app.changed(true);
+      },
+    };
+  }
+
+  render(): void {
+    if (!this.isOpen) return;
+    const t = this.track();
+    if (!t) {
+      this.close();
+      return;
+    }
+    this.nameEl.textContent = t.name;
+    this.colorEl.style.background = t.color;
+    this.el.style.setProperty('--c', t.color);
+    this.el.classList.toggle('rolling', this.app.engine.playing);
+    const key = t.id + ':' + t.fx.map((u) => u.id).join(',');
+    if (key !== this.key) {
+      this.key = key;
+      this.build(t);
+    }
+    t.fx.forEach((u, i) => this.views.get(u.id)?.update(u, i, t.fx.length));
+    const on = activeUnits(t.fx);
+    this.readout.textContent = t.fx.length
+      ? `${on}/${t.fx.length} IN · POST EQ/DYN · PRE FADER`
+      : 'INSERT · POST EQ/DYN · PRE FADER';
+  }
+
+  /** Module und leere Plätze neu stecken (nur wenn sich Bestückung oder Reihenfolge ändern). */
+  private build(t: Track): void {
+    const old = this.views;
+    this.views = new Map();
+    this.slotsEl.innerHTML = '';
+    t.fx.forEach((u) => {
+      const def = fxDef(u.type);
+      if (!def) return;
+      // Bestehende Module wiederverwenden, damit ein gerade gedrehter Knopf nicht verschwindet
+      const view = old.get(u.id) ?? new UnitView(u, def, this.unitActions(u.id));
+      this.views.set(u.id, view);
+      this.slotsEl.append(view.el);
+    });
+    // Leere Plätze mit Blindplatte; der erste davon setzt ein neues Modul ein
+    for (let i = t.fx.length; i < MAX_FX; i++) {
+      const blank = document.createElement('button');
+      blank.className = 'fx-blank';
+      if (i === t.fx.length) {
+        blank.classList.add('fx-add');
+        blank.innerHTML = '<b>+</b><span>EFFEKT</span>';
+        blank.setAttribute('aria-label', 'Effekt einsetzen');
+        blank.onclick = () => this.showPicker(true);
+      } else {
+        blank.disabled = true;
+        blank.innerHTML = screw() + screw();
+      }
+      this.slotsEl.append(blank);
+    }
+  }
+}
