@@ -73,6 +73,7 @@ export const TAPE: FxDef = {
   name: 'TAPE 24',
   short: 'TAPE',
   description: 'Bandmaschine: weiche Sättigung, Bass-Bauch und runde Höhen',
+  category: 'color',
   plate: '#c9c2ad',
   ink: '#2b2a26',
   deco: 'reels',

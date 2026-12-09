@@ -48,6 +48,9 @@ export interface FxProcessor {
   readonly reduction?: number;
 }
 
+/** Gruppe in der Auswahlliste (siehe FX_CATEGORIES in registry.ts) */
+export type FxCategory = 'dyn' | 'color' | 'space';
+
 export interface FxDef {
   /** Fester Schlüssel, wird gespeichert. Nie umbenennen. */
   type: string;
@@ -57,6 +60,8 @@ export interface FxDef {
   short: string;
   /** Ein Satz für die Auswahlliste */
   description: string;
+  /** Spalte in der Auswahlliste */
+  category: FxCategory;
   /** Farbe der Frontplatte und der Schrift */
   plate: string;
   ink: string;

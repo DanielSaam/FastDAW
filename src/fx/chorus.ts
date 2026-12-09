@@ -169,6 +169,7 @@ export const CHORUS: FxDef = {
   name: 'CHORUS ENSEMBLE',
   short: 'CHORUS',
   description: 'Eimerketten-Chorus: breit und schwebend, bis zum dichten String-Ensemble',
+  category: 'space',
   plate: '#e4dcc6',
   ink: '#3a2a1c',
   deco: 'lfo',

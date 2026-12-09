@@ -76,6 +76,7 @@ export const PROGEQ: FxDef = {
   name: 'PROGRAM EQ',
   short: 'PEQ',
   description: 'Röhren-Programm-EQ: breiter Bass und Luft, ideal auf der Summe',
+  category: 'color',
   plate: '#6f8394',
   ink: '#f3efe2',
   wide: true,

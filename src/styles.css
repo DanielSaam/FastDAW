@@ -2564,6 +2564,8 @@ textarea {
 .fx-panel {
   position: relative;
   width: min(1100px, 100%);
+  /* Feste Höhe, auch wenn das Rack leer ist: Platz für die Module und eine große + EFFEKT-Taste */
+  height: min(460px, 100%);
 }
 
 .fx-readout {
@@ -2765,65 +2767,6 @@ textarea {
 
 .fx-add:active {
   background: #3a3e44;
-}
-
-/* Auswahl beim Einsetzen (über den ganzen Bildschirm, auch wenn das Rack-Fenster flach ist) */
-.fx-picker {
-  position: fixed;
-  inset: 0;
-  z-index: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(0, 0, 0, 0.6);
-}
-
-.fx-picker-box {
-  width: min(460px, 94%);
-  max-height: 94%;
-  overflow-y: auto;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border: 1px solid #000;
-  border-radius: 4px;
-  background: linear-gradient(#3b4046, #2b2f34);
-  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.7);
-}
-
-.fx-picker-title {
-  color: #c9b27c;
-  font: bold 11px Georgia, serif;
-  letter-spacing: 3px;
-}
-
-.fx-pick {
-  width: 100%;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 2px;
-  padding: 8px 10px;
-  border: 1px solid #000;
-  border-radius: 2px;
-  text-align: left;
-  color: var(--ink);
-  background: var(--plate);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.3);
-}
-
-.fx-pick b {
-  font: bold 14px Georgia, serif;
-  letter-spacing: 2px;
-}
-
-.fx-pick span {
-  font-size: 11px;
-}
-
-.fx-picker-cancel {
-  align-self: flex-end;
 }
 
 /* Handy quer: Module kompakter, damit alles ohne Scrollen in die Höhe passt */
@@ -4085,35 +4028,179 @@ textarea {
   }
 }
 
-/* Auswahlliste: zehn Effekte, am Handy quer zweispaltig und kompakt, damit kaum gescrollt wird */
-.fx-picker-list {
-  display: grid;
-  grid-template-columns: 1fr;
-  gap: 6px;
+/* ---------- Effekt-Auswahl: bildschirmfüllendes Raster nach Kategorien ---------- */
+
+.fx-picker {
+  position: fixed;
+  inset: 0;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.7);
 }
 
+.fx-picker-box {
+  width: min(1000px, 100%);
+  height: min(600px, 100%);
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #000;
+  border-radius: 4px;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 2px),
+    linear-gradient(#3b4046, #2b2f34);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.8), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.fx-picker-head {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 6px 6px 12px;
+  border-bottom: 1px solid #000;
+}
+
+.fx-picker-title {
+  color: #c9b27c;
+  font: bold 13px Georgia, serif;
+  letter-spacing: 3px;
+  white-space: nowrap;
+}
+
+.fx-picker-where {
+  flex: 1;
+  min-width: 0;
+  font: 10px var(--font-mono);
+  color: #c9c3b0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fx-picker-list {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+  padding: 8px;
+  background: #101112;
+  box-shadow: inset 0 3px 8px #000;
+  overflow-y: auto;
+}
+
+.fx-picker-col {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+
+.fx-picker-cat {
+  flex: 0 0 auto;
+  padding: 2px 0 3px;
+  border-bottom: 1px solid #555a60;
+  color: #9aa0a7;
+  font: bold 10px var(--font-ui);
+  letter-spacing: 2px;
+  text-align: center;
+}
+
+/* Kachel = kleine Frontplatte des Geräts, mit Schrauben */
+.fx-pick {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 56px;
+  max-height: 120px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  padding: 8px 18px;
+  border: 1px solid #000;
+  border-radius: 2px;
+  text-align: left;
+  color: var(--ink);
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.04) 0 1px, transparent 1px 3px),
+    linear-gradient(90deg, rgba(0, 0, 0, 0.18), transparent 10%, transparent 90%, rgba(0, 0, 0, 0.25)),
+    var(--plate);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 2px 4px rgba(0, 0, 0, 0.6);
+}
+
+.fx-pick:active {
+  filter: brightness(1.15);
+  transform: translateY(1px);
+}
+
+.fx-pick .screw + .screw {
+  left: auto;
+  right: 5px;
+}
+
+.fx-pick-name {
+  font: bold 15px Georgia, serif;
+  letter-spacing: 2px;
+}
+
+.fx-pick-desc {
+  font-size: 11px;
+  line-height: 1.25;
+  opacity: 0.9;
+}
+
+/* Handy quer: drei Spalten bleiben, Schrift kleiner, damit alle zehn ohne Scrollen passen */
 @media (max-height: 480px) {
-  .fx-picker-box {
-    width: min(640px, 96%);
-    padding: 6px 8px;
-    gap: 4px;
+  .fx-picker {
+    padding: 4px;
+  }
+
+  .fx-picker-head {
+    padding: 3px 4px 3px 10px;
+  }
+
+  .fx-picker-head .eq-close {
+    height: 30px;
   }
 
   .fx-picker-list {
-    grid-template-columns: 1fr 1fr;
+    gap: 5px;
+    padding: 5px;
+  }
+
+  .fx-picker-col {
     gap: 4px;
   }
 
   .fx-pick {
-    padding: 4px 7px;
+    min-height: 0;
+    gap: 2px;
+    padding: 3px 14px;
   }
 
-  .fx-pick b {
-    font-size: 11px;
+  .fx-pick-name {
+    font-size: 12px;
+    letter-spacing: 1px;
   }
 
-  .fx-pick span {
+  .fx-pick-desc {
     font-size: 9px;
     line-height: 1.15;
+  }
+}
+
+/* Schmales Hochformat (falls es doch einmal vorkommt): untereinander, dann scrollen */
+@media (max-width: 560px) {
+  .fx-picker-list {
+    grid-template-columns: 1fr;
+  }
+
+  .fx-pick {
+    flex: 0 0 auto;
+    min-height: 56px;
   }
 }

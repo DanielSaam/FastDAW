@@ -105,6 +105,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - Signalweg: Kanaleingang → EQ/DYN (Reihenfolge per PRE EQ) → **FX-Rack (links nach rechts)** → Fader → Pan
   - FX-Taste neben dem DYN-Modul im Kanalzug bzw. im Spurkopf des Edit-Fensters; die LED leuchtet, wenn
     mindestens ein Modul eingeschaltet ist, die Zahl zeigt die Bestückung
+  - **+ EFFEKT** öffnet die Auswahl als bildschirmfüllendes Raster in drei Spalten (Dynamik, EQ & Sättigung,
+    Modulation & Raum); das Rack-Fenster hat auch leer seine volle Höhe
   - bis zu sechs Module, je mit IN-Taste, Grundstellung, Verschieben (◀ ▶) und Entfernen
   - **TAPE 24**: Bandsättigung mit Kopfresonanz und Höhenverlust je nach Bandgeschwindigkeit (7,5 / 15 / 30 ips),
     automatischer Pegelausgleich, die Spulen laufen bei Wiedergabe
@@ -280,7 +282,7 @@ public/
 
 1. Datei `src/fx/<name>.ts` mit einer `FxDef` anlegen (Vorlage: `src/fx/tube.ts`): Typ-Schlüssel, Name und Farben
    der Frontplatte, Reglerliste (`params`) und `create(ctx)`, das die Web-Audio-Kette baut und `apply()` anbietet.
-2. In `FX_REGISTRY` (`src/fx/registry.ts`) eintragen.
+2. In `FX_REGISTRY` (`src/fx/registry.ts`) eintragen; `category` bestimmt die Spalte in der Auswahl.
 
 Frontplatte, Auswahlliste, Bypass, Speichern, Backup und Export kommen damit automatisch. Den Typ-Schlüssel nie
 umbenennen, sonst fallen gespeicherte Module beim Laden weg.

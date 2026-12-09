@@ -11,6 +11,7 @@ export const FET: FxDef = {
   name: 'FET LIMITER',
   short: 'FET',
   description: 'FET-Kompressor: blitzschnell und aggressiv, mit Ratio-Tasten und ALL-Modus',
+  category: 'dyn',
   plate: '#1d1e20',
   ink: '#e9e6dc',
   wide: true,

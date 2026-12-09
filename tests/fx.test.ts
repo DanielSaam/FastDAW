@@ -16,6 +16,15 @@ import { CURVE_POINTS, HEADROOM, makeCurve, tapeShape, tubeShape } from '../src/
 import { TAPE_SPEEDS } from '../src/fx/tape';
 import { createProject, normalizeProject, type Project } from '../src/model';
 
+describe('FX-Auswahl nach Kategorien', () => {
+  it('jeder Effekt steht in genau einer Spalte, keine Spalte ist leer', async () => {
+    const { FX_CATEGORIES, fxByCategory } = await import('../src/fx/registry');
+    const listed = FX_CATEGORIES.flatMap((c) => fxByCategory(c.id).map((d) => d.type));
+    expect(listed.sort()).toEqual(FX_REGISTRY.map((d) => d.type).sort());
+    for (const c of FX_CATEGORIES) expect(fxByCategory(c.id).length).toBeGreaterThan(0);
+  });
+});
+
 describe('FX-Registry', () => {
   it('jeder Effekt hat einen eindeutigen Typ und gültige Regler', () => {
     const types = FX_REGISTRY.map((d) => d.type);
