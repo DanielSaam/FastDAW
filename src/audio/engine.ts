@@ -8,6 +8,7 @@ import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
 import { ChannelStrip } from './strip';
+import { type BufferSize, DropoutWatch, latencyHintFor, loadBufferSize, readUnderruns } from './buffer';
 import { FxRack } from './fxrack';
 import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain';
 import { TrackPanner, channelInput } from './panner';
@@ -148,6 +149,13 @@ export class AudioEngine {
   onInterrupt: ((reason: string) => void) | null = null;
   /** Neue Blöcke der laufenden Aufnahme (je Kanal), für die Sicherung während der Aufnahme */
   onRecData: ((data: Float32Array[]) => void) | null = null;
+  /** Neue Aussetzer (Puffer leergelaufen) während Wiedergabe oder Aufnahme; total = seit Start */
+  onDropout: ((total: number) => void) | null = null;
+  /** Zählt Aussetzer ab dem letzten Start (playbackStats, wo der Browser es kann) */
+  readonly dropouts: DropoutWatch;
+  /** Puffergröße, mit der der Kontext angelegt wurde */
+  readonly bufferSize: BufferSize;
+  private dropoutCheck = 0;
 
   // Metronom
   private clickGain: GainNode;
@@ -176,7 +184,10 @@ export class AudioEngine {
   private _recording = false;
 
   constructor() {
-    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    // Puffergröße aus dem Session-Menü (wirkt nach Neuladen, siehe buffer.ts)
+    this.bufferSize = loadBufferSize();
+    this.ctx = new AudioContext({ latencyHint: latencyHintFor(this.bufferSize) });
+    this.dropouts = new DropoutWatch(() => readUnderruns(this.ctx));
     this.bus = new MasterChain(this.ctx, createMaster(), 0);
     this.monoCheck = new Insert(this.ctx);
     this.monoCheck.setProc(new StereoMatrix(this.ctx, 0));
@@ -567,6 +578,8 @@ export class AudioEngine {
     this.startCtxTime = t0;
     this.startPos = from;
     this._playing = true;
+    this.dropouts.start();
+    this.dropoutCheck = this.ctx.currentTime;
     this.metronomeOn = p.metronome;
     for (const t of p.tracks) {
       const ch = this.channels.get(t.id);
@@ -588,6 +601,11 @@ export class AudioEngine {
   /** Plant den nächsten Loop-Durchlauf und anstehende Metronom-Klicks. */
   private pump(): void {
     const now = this.ctx.currentTime;
+    // Etwa einmal pro Sekunde nach Aussetzern sehen
+    if (now - this.dropoutCheck > 1) {
+      this.dropoutCheck = now;
+      if (this.dropouts.check() > 0) this.onDropout?.(this.dropouts.total);
+    }
     if (this.loop) {
       let last = this.segments[this.segments.length - 1];
       while (last.at + (last.to - last.from) < now + LOOP_LOOKAHEAD) {

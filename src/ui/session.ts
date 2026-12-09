@@ -3,6 +3,7 @@ import type { App } from '../app';
 import { formatBytes, storageStatus } from '../storage/persist';
 import { copyName } from '../sessions';
 import { WAV_FORMATS, type WavBits } from '../audio/export';
+import { BUFFER_SIZES, type BufferSize, loadBufferSize, saveBufferSize } from '../audio/buffer';
 import { SessionBrowser, askName } from './sessions';
 
 export class SessionPanel {
@@ -35,6 +36,14 @@ export class SessionPanel {
           <button class="hw-flat" data-act="bounce">Bounce to Disk (WAV)</button>
           <label>Format <select name="wavbits">${WAV_FORMATS.map((f) => `<option value="${f.bits}">${f.label}</option>`).join('')}</select></label>
         </div>
+        <fieldset>
+          <legend>Audio-Puffer</legend>
+          <div class="panel-row">
+            <label>Größe <select name="buffer">${BUFFER_SIZES.map((b) => `<option value="${b.id}">${b.label}</option>`).join('')}</select></label>
+            <button class="hw-flat" data-act="reload" hidden>Neu laden</button>
+          </div>
+          <p class="hint buffer-info"></p>
+        </fieldset>
         <fieldset>
           <legend>Latenzausgleich für Aufnahmen</legend>
           <div class="panel-row">
@@ -100,6 +109,11 @@ export class SessionPanel {
     const countIn = q<HTMLInputElement>('[name=countin]');
     const wavBits = q<HTMLSelectElement>('[name=wavbits]');
     wavBits.onchange = () => (app.wavBits = Number(wavBits.value) as WavBits);
+    const buffer = q<HTMLSelectElement>('[name=buffer]');
+    buffer.onchange = () => {
+      saveBufferSize(buffer.value as BufferSize);
+      this.sync();
+    };
     countIn.onchange = () => ((app.project.countIn = countIn.checked), app.changed());
     name.onchange = () => ((app.project.name = name.value.trim() || 'Session'), app.changed());
     bpm.onchange = () => {
@@ -123,6 +137,12 @@ export class SessionPanel {
     this.el.addEventListener('click', async (e) => {
       const act = (e.target as HTMLElement).closest('button')?.dataset.act;
       if (act === 'import') this.fileInput.click();
+      else if (act === 'reload') {
+        // Laufende Aufnahme nicht abschneiden; die Session ist gespeichert
+        if (app.engine.recording) return;
+        await app.save();
+        location.reload();
+      }
       else if (act === 'backup') {
         this.close();
         await app.exportBackup();
@@ -204,6 +224,17 @@ export class SessionPanel {
     q<HTMLInputElement>('[name=bpm]').value = String(p.bpm);
     q<HTMLSelectElement>('[name=beats]').value = String(p.beatsPerBar);
     q<HTMLSelectElement>('[name=wavbits]').value = String(this.app.wavBits);
+    const size = loadBufferSize();
+    q<HTMLSelectElement>('[name=buffer]').value = size;
+    const pending = size !== this.app.engine.bufferSize;
+    q<HTMLButtonElement>('[data-act=reload]').hidden = !pending;
+    const ms = Math.round(this.app.engine.outputLatency * 1000);
+    const drops = this.app.engine.dropouts.total;
+    q('.buffer-info').textContent = pending
+      ? 'Wirkt nach dem Neuladen der App. Die Session bleibt erhalten.'
+      : `Ausgangslatenz ${ms} ms.` +
+        (drops > 0 ? ` ⚠ ${drops} Aussetzer beim letzten Abspielen: größeren Puffer wählen.` : '') +
+        ' Knackt es bei vielen Spuren, den Puffer größer stellen.';
     q<HTMLInputElement>('[name=countin]').checked = p.countIn;
     q<HTMLInputElement>('[name=auto]').checked = p.latencyMs === null;
     const lat = q<HTMLInputElement>('[name=latency]');
