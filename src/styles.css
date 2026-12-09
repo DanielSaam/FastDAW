@@ -903,6 +903,10 @@ button {
   color: #e8e2cf;
 }
 
+.fader-mark.crowded {
+  display: none;
+}
+
 .fader-mark.zero::after {
   border-top-color: #e8e2cf;
   width: 12px;

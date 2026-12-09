@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createProject, dbToGain, isAudible, projectLength } from '../src/model';
-import { faderDbToPos, faderPosToDb, formatDb } from '../src/ui/controls';
+import { faderDbToPos, faderPosToDb, formatDb, visibleFaderMarks } from '../src/ui/controls';
 import { encodeWav } from '../src/audio/export';
 
 describe('Mix-Logik', () => {
@@ -64,5 +64,19 @@ describe('encodeWav', () => {
     expect(v.getUint32(40, true)).toBe(16);
     const samples = Array.from({ length: 8 }, (_, i) => v.getInt16(44 + i * 2, true));
     expect(samples).toEqual([0, 16383, 32767, -16384, -32768, 0, 32767, -32768]);
+  });
+});
+
+describe('Fader-Skala', () => {
+  const dbs = [12, 6, 0, -5, -10, -20, -30, -40, -50, -Infinity];
+  it('zeigt bei viel Platz alle Werte', () => {
+    expect(visibleFaderMarks(dbs, 400).size).toBe(dbs.length);
+  });
+  it('dünnt bei kurzem Fader aus, ohne Überlappung, 0 dB bleibt', () => {
+    for (const h of [40, 60, 90, 120]) {
+      const v = [...visibleFaderMarks(dbs, h)].map((d) => faderDbToPos(d) * h).sort((a, b) => a - b);
+      for (let i = 1; i < v.length; i++) expect(v[i] - v[i - 1]).toBeGreaterThanOrEqual(11);
+      expect(visibleFaderMarks(dbs, h).has(0)).toBe(true);
+    }
   });
 });
