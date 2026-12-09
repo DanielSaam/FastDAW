@@ -1,0 +1,101 @@
+import './styles.css';
+import { App } from './app';
+import { EditWindow } from './ui/edit';
+import { MixWindow } from './ui/mix';
+import { SessionPanel } from './ui/session';
+import { TransportBar } from './ui/transport';
+
+async function boot(): Promise<void> {
+  const app = new App();
+  await app.init();
+
+  // Für Debugging in der Browser-Konsole
+  (window as unknown as { fastdaw: App }).fastdaw = app;
+
+  const root = document.getElementById('app')!;
+  const edit = new EditWindow(app);
+  const mix = new MixWindow(app);
+  const session = new SessionPanel(app);
+  const transport = new TransportBar(app, { zoom: (f) => edit.zoom(f), menu: () => session.open() });
+  const main = document.createElement('main');
+  main.append(edit.el, mix.el);
+  const rotate = document.createElement('div');
+  rotate.className = 'rotate-hint';
+  rotate.innerHTML = '<div>⟲</div><p>Bitte das Gerät ins Querformat drehen</p>';
+  root.append(transport.el, main, session.el, rotate);
+
+  let lastView = '';
+  const render = (structural: boolean) => {
+    transport.render();
+    edit.el.classList.toggle('hidden', app.ui.view !== 'edit');
+    mix.el.classList.toggle('hidden', app.ui.view !== 'mix');
+    const viewChanged = lastView !== app.ui.view;
+    lastView = app.ui.view;
+    if (app.ui.view === 'edit') {
+      if (structural || viewChanged) edit.render();
+      else edit.updateCursor();
+    }
+    mix.render();
+  };
+  app.subscribe(render);
+  render(true);
+
+  // Eine Animationsschleife für Zähler, Playhead und alle Meter
+  let last = performance.now();
+  const loop = (now: number) => {
+    const dt = Math.min(0.1, (now - last) / 1000);
+    last = now;
+    transport.tick();
+    if (app.ui.view === 'edit') edit.tick(dt);
+    else mix.tick(dt);
+    requestAnimationFrame(loop);
+  };
+  requestAnimationFrame(loop);
+
+  // Browser erlauben Audio erst nach einer Nutzeraktion
+  const unlock = () => app.engine.resume();
+  window.addEventListener('pointerdown', unlock, { once: true });
+  window.addEventListener('keydown', unlock, { once: true });
+
+  // Tastenkürzel (für Tablet mit Tastatur / Desktop), angelehnt an Pro Tools
+  window.addEventListener('keydown', (e) => {
+    const tag = (e.target as HTMLElement).tagName;
+    if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    const mod = e.ctrlKey || e.metaKey;
+    if (e.code === 'Space') {
+      e.preventDefault();
+      app.togglePlay();
+    } else if (mod && e.key === '=') {
+      e.preventDefault();
+      app.ui.view = app.ui.view === 'edit' ? 'mix' : 'edit';
+      app.emit(true);
+    } else if (mod && e.key.toLowerCase() === 'e') {
+      e.preventDefault();
+      app.splitAtCursor();
+    } else if (e.key === 'Delete' || e.key === 'Backspace') {
+      app.deleteSelectedClip();
+    } else if (e.key === 'Enter' || e.key === 'Home') {
+      app.rewindToStart();
+    } else if (e.key.toLowerCase() === 'r' && !mod) {
+      app.toggleRecord();
+    }
+  });
+
+  // Dateien per Drag & Drop importieren (Desktop/Tablet)
+  main.addEventListener('dragover', (e) => e.preventDefault());
+  main.addEventListener('drop', (e) => {
+    e.preventDefault();
+    if (e.dataTransfer?.files.length) app.importFiles(Array.from(e.dataTransfer.files));
+  });
+
+  // Beim Verlassen sofort speichern
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') app.save();
+  });
+
+  if ('serviceWorker' in navigator && import.meta.env.PROD) {
+    navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service Worker:', e));
+  }
+}
+
+boot();

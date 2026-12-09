@@ -1,0 +1,17 @@
+{
+  "name": "fastdaw",
+  "private": true,
+  "version": "0.1.0",
+  "description": "Oldschool-Browser-DAW im Stil klassischer Studio-Konsolen, optimiert für Android",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "~5.9.3",
+    "vite": "^7.3.0"
+  }
+}

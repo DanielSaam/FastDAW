@@ -1,0 +1,188 @@
+// Mix-Fenster: Kanalzüge im Look einer analogen Studiokonsole.
+import type { App } from '../app';
+import type { Track } from '../model';
+import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
+
+interface Strip {
+  track: Track;
+  el: HTMLElement;
+  fader: Fader;
+  knob: Knob;
+  vu: VuMeter;
+  dbLcd: HTMLElement;
+  panLcd: HTMLElement;
+  rec: HTMLButtonElement;
+  solo: HTMLButtonElement;
+  mute: HTMLButtonElement;
+  name: HTMLInputElement;
+}
+
+function screw(): string {
+  // Kreuzschlitz in zufälliger Drehung, wie echt verschraubte Module
+  return `<span class="screw" style="--r:${Math.floor(Math.random() * 180)}deg"></span>`;
+}
+
+function button(cls: string, label: string): HTMLButtonElement {
+  const b = document.createElement('button');
+  b.className = `hw-btn ${cls}`;
+  b.innerHTML = `<span>${label}</span>`;
+  return b;
+}
+
+export class MixWindow {
+  readonly el: HTMLElement;
+  private strips: Strip[] = [];
+  private stripsEl: HTMLElement;
+  private masterVu: [VuMeter, VuMeter];
+  private masterFader: Fader;
+  private masterLcd: HTMLElement;
+  private key = '';
+
+  constructor(private app: App) {
+    this.el = document.createElement('div');
+    this.el.className = 'mix-window';
+    this.stripsEl = document.createElement('div');
+    this.stripsEl.className = 'console-strips';
+
+    // Master-Sektion
+    const master = document.createElement('div');
+    master.className = 'strip strip-master';
+    this.masterVu = [new VuMeter('L'), new VuMeter('R')];
+    this.masterFader = new Fader({ master: true });
+    this.masterLcd = document.createElement('div');
+    this.masterLcd.className = 'lcd lcd-small';
+    master.innerHTML = `${screw()}${screw()}<div class="strip-color" style="--c:#ddd"></div>
+      <div class="io-label">MAIN OUT 1-2</div>`;
+    const vus = document.createElement('div');
+    vus.className = 'vu-pair';
+    vus.append(this.masterVu[0].el, this.masterVu[1].el);
+    const fwrap = document.createElement('div');
+    fwrap.className = 'fader-section';
+    fwrap.append(this.masterFader.el);
+    const plate = document.createElement('div');
+    plate.className = 'scribble master-plate';
+    plate.textContent = 'MASTER';
+    master.append(vus, this.masterLcd, fwrap, plate);
+    this.masterFader.onChange = (db) => {
+      app.project.masterDb = db;
+      this.masterLcd.textContent = formatDb(db);
+      app.changed();
+    };
+
+    const bed = document.createElement('div');
+    bed.className = 'console-bed';
+    bed.append(this.stripsEl, master);
+    const brand = document.createElement('div');
+    brand.className = 'console-brand';
+    brand.innerHTML = '<span>FASTDAW</span><small>SERIES 8 · CONSOLE</small>';
+    this.el.append(brand, bed);
+  }
+
+  render(): void {
+    const p = this.app.project;
+    const key = p.tracks.map((t) => t.id).join(',');
+    if (key !== this.key) {
+      this.key = key;
+      this.stripsEl.innerHTML = '';
+      this.strips = p.tracks.map((t, i) => this.buildStrip(t, i));
+      for (const s of this.strips) this.stripsEl.append(s.el);
+    }
+    for (const s of this.strips) {
+      const t = p.tracks.find((x) => x.id === s.track.id)!;
+      s.track = t;
+      s.fader.setDb(t.volumeDb);
+      s.dbLcd.textContent = formatDb(t.volumeDb);
+      s.knob.set(t.pan);
+      s.panLcd.textContent = formatPan(t.pan);
+      s.rec.classList.toggle('on', t.armed);
+      s.rec.classList.toggle('blink', t.armed && this.app.engine.recording);
+      s.solo.classList.toggle('on', t.solo);
+      s.mute.classList.toggle('on', t.mute);
+      // Implizites Mute durch Solo anderer Spuren: Mute-Taste blinkt dezent
+      s.mute.classList.toggle('implicit', !t.mute && !t.solo && p.tracks.some((x) => x.solo));
+      if (document.activeElement !== s.name) s.name.value = t.name;
+      s.el.style.setProperty('--c', t.color);
+    }
+    this.masterFader.setDb(p.masterDb);
+    this.masterLcd.textContent = formatDb(p.masterDb);
+  }
+
+  private buildStrip(track: Track, index: number): Strip {
+    const app = this.app;
+    const el = document.createElement('div');
+    el.className = 'strip';
+    el.style.setProperty('--c', track.color);
+    el.innerHTML = `${screw()}${screw()}<div class="strip-color"></div>
+      <div class="io-label"><span>IN</span> MIC 1</div>
+      <div class="io-label"><span>OUT</span> MAIN</div>`;
+
+    const vu = new VuMeter();
+    const knob = new Knob('PAN');
+    const panLcd = document.createElement('div');
+    panLcd.className = 'lcd lcd-small';
+    const btns = document.createElement('div');
+    btns.className = 'strip-buttons';
+    const rec = button('btn-rec', 'REC');
+    const solo = button('btn-solo', 'SOLO');
+    const mute = button('btn-mute', 'MUTE');
+    btns.append(rec, solo, mute);
+    const fader = new Fader();
+    const dbLcd = document.createElement('div');
+    dbLcd.className = 'lcd lcd-small';
+    const fsec = document.createElement('div');
+    fsec.className = 'fader-section';
+    fsec.append(fader.el);
+
+    // Scribble-Strip: beleuchtetes LCD mit Spurnamen, antippen zum Umbenennen
+    const scribble = document.createElement('div');
+    scribble.className = 'scribble';
+    const name = document.createElement('input');
+    name.maxLength = 12;
+    name.spellcheck = false;
+    name.value = track.name;
+    scribble.append(name);
+    const num = document.createElement('div');
+    num.className = 'channel-num';
+    num.textContent = String(index + 1);
+
+    el.append(vu.el, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
+
+    const strip: Strip = { track, el, fader, knob, vu, dbLcd, panLcd, rec, solo, mute, name };
+    fader.onChange = (db) => {
+      strip.track.volumeDb = db;
+      dbLcd.textContent = formatDb(db);
+      app.changed();
+    };
+    knob.onChange = (v) => {
+      strip.track.pan = v;
+      panLcd.textContent = formatPan(v);
+      app.changed();
+    };
+    rec.onclick = () => app.toggleArm(strip.track.id);
+    solo.onclick = () => {
+      strip.track.solo = !strip.track.solo;
+      app.changed();
+    };
+    mute.onclick = () => {
+      strip.track.mute = !strip.track.mute;
+      app.changed();
+    };
+    name.onchange = () => {
+      strip.track.name = name.value.trim() || strip.track.name;
+      app.changed(true);
+    };
+    name.onkeydown = (e) => e.key === 'Enter' && name.blur();
+    return strip;
+  }
+
+  /** Meter animieren (nur wenn das Fenster sichtbar ist). */
+  tick(dt: number): void {
+    const e = this.app.engine;
+    for (const s of this.strips) {
+      const a = s.track.armed && e.micOpen ? e.inputMeter : e.meterFor(s.track.id) ?? null;
+      s.vu.update(a, dt);
+    }
+    this.masterVu[0].update(e.masterMeters[0], dt);
+    this.masterVu[1].update(e.masterMeters[1], dt);
+  }
+}
