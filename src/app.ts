@@ -7,6 +7,20 @@ import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage
 import { requestPersistence } from './storage/persist';
 import { dropPeaks } from './audio/peaks';
 import { History } from './history';
+import {
+  AUTO_MODE_LABEL,
+  AUTO_PARAMS,
+  AUTO_PARAM_LABEL,
+  type AutoMode,
+  type AutoParam,
+  type AutoPoint,
+  autoOn,
+  clampValue,
+  staticValue,
+  valueAt,
+  writePass,
+  writes,
+} from './automation';
 import { MAX_REPEAT, clipAt, duplicateClip, duplicateStep, replaceRange, splitClip, trimTake } from './clips';
 import { type GridSpec, type GridValue, gridStep, snapToGrid } from './grid';
 import {
@@ -33,6 +47,18 @@ export interface UiState {
   selectedClipId: string | null;
   /** Edit-Cursor (Timeline-Position in s), hier startet die Wiedergabe */
   cursor: number;
+  /** Track View im Edit-Fenster je Spur: Clips (fehlt) oder eine Automationslinie */
+  autoView: Record<string, AutoParam>;
+}
+
+/** Eine laufende Automationsfahrt: ein Regler schreibt während der Wiedergabe. */
+interface Pass {
+  trackId: string;
+  param: AutoParam;
+  /** Geschriebene Werte seit Beginn der Fahrt bzw. seit dem letzten Loop-Sprung */
+  pts: AutoPoint[];
+  last: number;
+  lastPos: number;
 }
 
 type Listener = (structural: boolean) => void;
@@ -48,6 +74,7 @@ export class App {
     selectedTrackId: null,
     selectedClipId: null,
     cursor: 0,
+    autoView: {},
   };
   status = '';
   private listeners: Listener[] = [];
@@ -271,6 +298,7 @@ export class App {
     if (this.engine.playing) this.stop();
     else {
       this.startPlayback(this.ui.cursor);
+      this.startWritePasses();
       this.lockScreen(true);
       this.emit();
     }
@@ -278,6 +306,7 @@ export class App {
 
   async stop(): Promise<void> {
     this.clearPunchWatch();
+    this.finishAutomation();
     if (this.engine.recording) await this.finishRecording();
     else if (this.engine.playing) this.engine.stop();
     // Wie in Pro Tools: nach Stop springt der Cursor zurück an den Startpunkt
@@ -309,6 +338,200 @@ export class App {
     const cur = Math.round(this.ui.cursor / bar) + bars;
     this.ui.cursor = Math.max(0, cur * bar);
     this.emit();
+  }
+
+  // ---------- Automation ----------
+
+  private passes = new Map<string, Pass>();
+
+  private passKey(trackId: string, param: AutoParam): string {
+    return `${trackId}:${param}`;
+  }
+
+  /** Was Regler und Linie gerade zeigen: laufende Fahrt, sonst Linie an der Position, sonst statisch. */
+  liveValue(t: Track, param: AutoParam): number {
+    const pass = this.passes.get(this.passKey(t.id, param));
+    if (pass) return pass.last;
+    if (autoOn(t, param)) return valueAt(t.auto[param], this.position, param, staticValue(t, param));
+    return staticValue(t, param);
+  }
+
+  /** Schreibt dieser Parameter gerade (Regler angefasst bzw. LATCH/WRITE)? */
+  isWriting(trackId: string, param: AutoParam): boolean {
+    return this.passes.has(this.passKey(trackId, param));
+  }
+
+  /** Laufende Fahrten (für die Anzeige der Linie im Edit-Fenster) */
+  writingPoints(trackId: string, param: AutoParam): readonly AutoPoint[] | null {
+    return this.passes.get(this.passKey(trackId, param))?.pts ?? null;
+  }
+
+  get automationWriting(): boolean {
+    return this.passes.size > 0;
+  }
+
+  /** Kann die Spur gerade Automation schreiben? (TOUCH, LATCH, WRITE und die Wiedergabe läuft) */
+  private canWrite(t: Track): boolean {
+    return this.engine.playing && writes(t.auto.mode);
+  }
+
+  setAutoMode(trackId: string, mode: AutoMode): void {
+    const t = this.track(trackId);
+    if (!t || t.auto.mode === mode) return;
+    // Wer nicht mehr schreiben darf, beendet seine Fahrt hier
+    if (!writes(mode)) for (const param of AUTO_PARAMS) this.endPass(trackId, param);
+    t.auto.mode = mode;
+    this.setStatus(`${t.name}: Automation ${AUTO_MODE_LABEL[mode]}`);
+    this.changed(true);
+  }
+
+  /** Linie eines Parameters ganz löschen. */
+  clearAutomation(trackId: string, param: AutoParam): void {
+    const t = this.track(trackId);
+    if (!t || !t.auto[param].length) return;
+    this.endPass(trackId, param);
+    t.auto[param] = [];
+    this.setStatus(`${t.name}: ${AUTO_PARAM_LABEL[param]}-Automation gelöscht`);
+    this.changed(true);
+  }
+
+  /**
+   * Regler angefasst bzw. losgelassen. In TOUCH endet die Fahrt beim Loslassen und der Regler
+   * gleitet zur Linie zurück; in LATCH und WRITE schreibt er bis Stop weiter. Ist die Linie nur
+   * im READ-Modus, gibt es einen Hinweis statt stiller Wirkungslosigkeit.
+   */
+  autoTouch(trackId: string, param: AutoParam, on: boolean): void {
+    const t = this.track(trackId);
+    if (!t) return;
+    if (on) {
+      if (this.canWrite(t)) {
+        if (!this.passes.has(this.passKey(trackId, param))) this.startPass(t, param, this.liveValue(t, param));
+      } else this.autoHint(t, param);
+      return;
+    }
+    if (t.auto.mode === 'touch' && param !== 'mute') this.endPass(trackId, param);
+  }
+
+  /**
+   * Neuer Reglerwert. Schreibt die Spur gerade, landet er in der Fahrt (und true kommt zurück);
+   * sonst ist es eine normale Reglerbewegung und der Aufrufer ändert den statischen Wert.
+   */
+  autoInput(trackId: string, param: AutoParam, value: number): boolean {
+    const t = this.track(trackId);
+    if (!t || !this.canWrite(t)) return false;
+    const pass = this.passes.get(this.passKey(trackId, param)) ?? this.startPass(t, param, this.liveValue(t, param));
+    const v = clampValue(param, value);
+    this.sample(pass, this.playPos(), v);
+    this.engine.holdAuto(trackId, param, v);
+    this.emit();
+    return true;
+  }
+
+  /** Mute-Taste während einer Schreibfahrt: schaltet und hält (wie LATCH) bis Stop. */
+  autoToggleMute(trackId: string): boolean {
+    const t = this.track(trackId);
+    if (!t) return false;
+    if (!this.canWrite(t)) {
+      if (autoOn(t, 'mute')) {
+        this.autoHint(t, 'mute');
+        return true;
+      }
+      return false;
+    }
+    return this.autoInput(trackId, 'mute', this.liveValue(t, 'mute') >= 0.5 ? 0 : 1);
+  }
+
+  private autoHint(t: Track, param: AutoParam): void {
+    if (!autoOn(t, param)) return;
+    this.setStatus(`${AUTO_PARAM_LABEL[param]} folgt der Automation (${AUTO_MODE_LABEL[t.auto.mode]}). Zum Schreiben TOUCH oder LATCH wählen und abspielen`);
+  }
+
+  private playPos(): number {
+    return Math.max(0, this.engine.position());
+  }
+
+  private startPass(t: Track, param: AutoParam, v: number, pos = this.playPos()): Pass {
+    const pass: Pass = { trackId: t.id, param, pts: [{ t: pos, v }], last: v, lastPos: pos };
+    this.passes.set(this.passKey(t.id, param), pass);
+    this.engine.holdAuto(t.id, param, v);
+    return pass;
+  }
+
+  /** WRITE: ab Play schreiben alle Parameter der Spur, mit den Werten an der Startposition. */
+  private startWritePasses(): void {
+    for (const t of this.project.tracks) {
+      if (t.auto.mode !== 'write') continue;
+      for (const param of AUTO_PARAMS) this.startPass(t, param, this.liveValue(t, param));
+    }
+    if (this.passes.size) this.emit();
+  }
+
+  /** Sprung in der Wiedergabe (Loop-Ende, Locate): zurück oder deutlich nach vorn */
+  private jumped(pass: Pass, pos: number): boolean {
+    return pos < pass.lastPos - 0.05 || pos > pass.lastPos + 0.5;
+  }
+
+  private sample(pass: Pass, pos: number, v: number): void {
+    if (this.jumped(pass, pos)) this.breakPass(pass, pos);
+    pass.pts.push({ t: pos, v });
+    pass.last = v;
+    pass.lastPos = pos;
+  }
+
+  /** Das Bisherige übernehmen und an der neuen Position weiterschreiben. */
+  private breakPass(pass: Pass, pos: number): void {
+    const loop = this.engine.looping ? this.project.loop : null;
+    // Beim Loop-Sprung bis ans Loop-Ende schreiben (der letzte Frame liegt knapp davor)
+    const to = loop && pos < pass.lastPos && pass.lastPos > loop.end - 0.1 ? loop.end : pass.lastPos;
+    this.commitPass(pass, to);
+    pass.pts = [{ t: pos, v: pass.last }];
+    pass.lastPos = pos;
+  }
+
+  private commitPass(pass: Pass, to: number): void {
+    const t = this.track(pass.trackId);
+    if (!t || !pass.pts.length) return;
+    t.auto[pass.param] = writePass(t.auto[pass.param], pass.pts, to, pass.param, staticValue(t, pass.param));
+  }
+
+  /** Fahrt beenden: übernehmen, Regler folgt wieder der Linie. */
+  private endPass(trackId: string, param: AutoParam): void {
+    const key = this.passKey(trackId, param);
+    const pass = this.passes.get(key);
+    if (!pass) return;
+    const pos = this.playPos();
+    this.commitPass(pass, this.jumped(pass, pos) ? pass.lastPos : pos);
+    this.passes.delete(key);
+    this.engine.releaseAuto(trackId, param);
+    this.changed(true);
+  }
+
+  /** Pro Frame während der Wiedergabe: Loop-Sprünge in laufenden Fahrten erkennen. */
+  autoTick(): void {
+    if (!this.passes.size || !this.engine.playing) return;
+    const pos = this.playPos();
+    let broke = false;
+    for (const pass of this.passes.values()) {
+      if (this.jumped(pass, pos)) {
+        this.breakPass(pass, pos);
+        broke = true;
+      } else pass.lastPos = pos;
+    }
+    if (broke) this.changed(true);
+  }
+
+  /** Stop: alle Fahrten übernehmen. Nach einem WRITE-Durchlauf steht die Spur auf TOUCH (wie in Pro Tools). */
+  private finishAutomation(): void {
+    if (!this.passes.size) return;
+    const pos = this.playPos();
+    const wrote = new Set<string>();
+    for (const pass of this.passes.values()) {
+      this.commitPass(pass, this.jumped(pass, pos) ? pass.lastPos : pos);
+      wrote.add(pass.trackId);
+    }
+    this.passes.clear();
+    for (const t of this.project.tracks) if (wrote.has(t.id) && t.auto.mode === 'write') t.auto.mode = 'touch';
+    this.changed(true);
   }
 
   // ---------- Loop / Punch ----------

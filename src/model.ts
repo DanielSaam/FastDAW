@@ -1,5 +1,6 @@
 // Datenmodell der Session. Alles hier ist reines JSON und landet so in IndexedDB.
 // Die Audiodaten selbst liegen getrennt (siehe storage/db.ts), Clips verweisen nur per bufferId.
+import { type TrackAuto, createAuto, normalizeAuto } from './automation';
 import { type AuxReturn, type Send, createReturns, createSends, normalizeReturns, normalizeSends } from './aux';
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
@@ -48,6 +49,8 @@ export interface Track {
   fx: FxUnit[];
   /** AUX-Sends A und B (Pegel, PRE/POST Fader) */
   sends: Send[];
+  /** Automation von Lautstärke, Pan und Mute samt Modus (READ, TOUCH, …) */
+  auto: TrackAuto;
   clips: Clip[];
 }
 
@@ -122,6 +125,7 @@ export function createTrack(index: number): Track {
     comp: createComp(),
     fx: [],
     sends: createSends(),
+    auto: createAuto(),
     clips: [],
   };
 }
@@ -170,7 +174,7 @@ export function isAudible(p: Project, t: Track): boolean {
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends), clips: (t.clips ?? []).map(normalizeClipFades) }));
+  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends), auto: normalizeAuto(t.auto), clips: (t.clips ?? []).map(normalizeClipFades) }));
   p.master = normalizeMaster(saved.master);
   p.returns = normalizeReturns(saved.returns);
   p.loop = normalizeLoop(p.loop);
