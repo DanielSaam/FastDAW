@@ -4826,3 +4826,312 @@ button.th-name {
     font-size: 11px;
   }
 }
+
+/* ==========================================================================
+   Mixer-Ansicht: Seitenwange mit VIEW/NARROW, ausgeblendete Sektionen, Narrow Mix
+   ========================================================================== */
+
+/* Holz-Seitenwange links wie an einer großen Konsole; bleibt beim Scrollen stehen */
+.console-cheek {
+  position: sticky;
+  left: -6px;
+  z-index: 3;
+  flex: 0 0 24px;
+  margin: -6px 6px -6px -6px;
+  padding: 8px 3px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background:
+    repeating-linear-gradient(176deg, rgba(0, 0, 0, 0.13) 0 2px, transparent 2px 7px, rgba(255, 220, 170, 0.06) 7px 8px),
+    linear-gradient(90deg, #3c2414, #6a4226 35%, #5a361d 70%, #2e1b0e);
+  border-right: 2px solid #120a05;
+  box-shadow: 4px 0 8px rgba(0, 0, 0, 0.45), inset -1px 0 0 rgba(255, 220, 170, 0.15);
+}
+
+.cheek-btn {
+  flex: 1;
+  max-height: 96px;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 0;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(90deg, #2a2c2f, #17181a);
+  box-shadow: 0 2px 0 #0a0a0a, inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  overflow: hidden;
+}
+
+.cheek-btn:active {
+  transform: translateY(1px);
+}
+
+.cheek-btn .led {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  background: #3a2a12;
+  box-shadow: inset 0 1px 1px #000;
+}
+
+.cheek-btn.on .led {
+  background: #ffb02e;
+  box-shadow: 0 0 5px #ffb02e;
+}
+
+.cheek-btn span {
+  writing-mode: vertical-rl;
+  transform: rotate(180deg);
+  font: bold 9px var(--font-ui);
+  letter-spacing: 1.5px;
+  color: #e8e2cf;
+}
+
+/* Ausgeblendete Sektionen (gilt für Kanal-, Bus- und Return-Züge; die Master-Sektion bleibt) */
+.mv-no-meter .strip:not(.strip-master) > .vu,
+.mv-no-eq .strip:not(.strip-master) .eq-module,
+.mv-no-dyn .strip:not(.strip-master) .dyn-module,
+.mv-no-fx .strip:not(.strip-master) .fx-module,
+.mv-no-sends .strip:not(.strip-master) .send,
+.mv-no-auto .strip:not(.strip-master) .auto-btn {
+  display: none;
+}
+
+/* DYN und FX beide aus: leere Zeile nicht stehen lassen */
+.mv-no-dyn.mv-no-fx .strip:not(.strip-master) .proc-row:not(:has(.eq-module)) {
+  display: none;
+}
+
+/* Pan allein in der Reihe: mittig statt links */
+.mv-no-sends .strip:not(.strip-master) .knob-row {
+  justify-content: center;
+}
+
+/* --- Narrow Mix: schmale Kanalzüge, abgekürzte Namen und Tasten --- */
+
+.mv-narrow .strip:not(.strip-master) {
+  flex-basis: 66px;
+  padding-left: 4px;
+  padding-right: 4px;
+}
+
+.mv-narrow .strip:not(.strip-master) .strip-color {
+  left: 15px;
+  right: 15px;
+}
+
+.mv-narrow .strip:not(.strip-master) .screw {
+  width: 8px;
+  height: 8px;
+  left: 3px;
+}
+
+.mv-narrow .strip:not(.strip-master) .screw + .screw {
+  left: auto;
+  right: 3px;
+}
+
+.mv-narrow .strip-add {
+  flex-basis: 52px;
+}
+
+/* Sends nebeneinander, darunter Pan mit seiner Anzeige daneben */
+.mv-narrow .strip:not(.strip-master) .knob-row {
+  flex-wrap: wrap;
+  justify-content: space-around;
+  align-items: center;
+  gap: 2px 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .knob-row .knob {
+  margin: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .knob-row .knob-legend {
+  display: none;
+}
+
+.mv-narrow .strip:not(.strip-master) .knob-row > .lcd-small {
+  flex: 1 1 100%;
+  min-width: 0;
+  width: auto;
+  font-size: 9px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+/* Genug Höhe: Sends klein nebeneinander, Pan darunter, Anzeige wie gewohnt darunter */
+.mv-narrow .strip:not(.strip-master) .send {
+  width: 27px;
+}
+
+.mv-narrow .strip:not(.strip-master) .send .rotary-sm .rotary-body {
+  width: 27px;
+  height: 27px;
+}
+
+.mv-narrow .strip:not(.strip-master) .strip-buttons {
+  flex-direction: row;
+  gap: 2px;
+}
+
+.mv-narrow .strip:not(.strip-master) .strip-buttons .hw-btn {
+  flex: 1;
+  padding: 1px;
+}
+
+.mv-narrow .strip:not(.strip-master) .strip-buttons .hw-btn span {
+  letter-spacing: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .auto-btn {
+  flex-basis: 38%;
+  font-size: 8px;
+  letter-spacing: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .lcd-row .lcd-small {
+  font-size: 9px;
+  letter-spacing: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .fx-module {
+  flex-basis: 22px;
+  letter-spacing: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .dyn-module {
+  gap: 2px;
+  padding-left: 2px;
+  padding-right: 2px;
+}
+
+.mv-narrow .strip:not(.strip-master) .dyn-module-label {
+  gap: 2px;
+  letter-spacing: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .ret-module {
+  font-size: 7px;
+  letter-spacing: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .ret-tag {
+  letter-spacing: 0;
+}
+
+/* Schmaler Fader: Skala enger, Kappe schmaler */
+.mv-narrow .strip:not(.strip-master) .fader {
+  width: 58px;
+}
+
+.mv-narrow .strip:not(.strip-master) .fader-mark span {
+  width: 14px;
+  font-size: 8px;
+}
+
+.mv-narrow .strip:not(.strip-master) .fader-mark::after {
+  left: 15px;
+  width: 5px;
+}
+
+.mv-narrow .strip:not(.strip-master) .fader-mark.zero::after {
+  width: 7px;
+}
+
+.mv-narrow .strip:not(.strip-master) .fader-travel {
+  left: 20px;
+}
+
+.mv-narrow .strip:not(.strip-master) .fader-cap {
+  width: 30px;
+  margin-left: -15px;
+}
+
+.mv-narrow .strip:not(.strip-master) .scribble {
+  padding: 2px;
+}
+
+.mv-narrow .strip:not(.strip-master) .scribble input {
+  font-size: 10px;
+  letter-spacing: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .channel-num {
+  font-size: 11px;
+}
+
+.mv-narrow .strip:not(.strip-master) .io-label {
+  font-size: 8px;
+  padding: 1px 2px;
+  letter-spacing: 0;
+  overflow: hidden;
+}
+
+/* Der Kanalzug bestimmt die Breite, nicht sein breitester Inhalt */
+.mv-narrow .strip:not(.strip-master),
+.mv-narrow .strip:not(.strip-master) .proc-row > * {
+  min-width: 0;
+}
+
+.mv-narrow .strip:not(.strip-master) .dyn-module {
+  overflow: hidden;
+}
+
+@media (max-height: 480px) {
+  .console-cheek {
+    flex-basis: 22px;
+    padding: 6px 2px;
+  }
+
+  .mv-narrow .strip:not(.strip-master) {
+    flex-basis: 60px;
+    padding-left: 3px;
+    padding-right: 3px;
+  }
+
+  .mv-narrow .strip:not(.strip-master) .knob-row {
+    justify-content: space-between;
+  }
+
+  /* Pan-Anzeige direkt neben dem Pan-Knopf statt in eigener Zeile */
+  .mv-narrow .strip:not(.strip-master) .knob-row > .lcd-small {
+    flex: 1 1 0;
+    margin-left: 2px;
+  }
+
+  /* Kleinere Knöpfe, damit Sends + Pan kaum mehr Höhe kosten als im breiten Zug */
+  .mv-narrow .strip:not(.strip-master) .send {
+    width: 26px;
+  }
+
+  .mv-narrow .strip:not(.strip-master) .send .rotary-sm .rotary-body {
+    width: 25px;
+    height: 25px;
+  }
+
+  .mv-narrow .strip:not(.strip-master) .send-pre {
+    height: 10px;
+  }
+
+  .mv-narrow .strip:not(.strip-master) .knob-row .knob {
+    width: 26px;
+    height: 26px;
+  }
+
+  .mv-narrow .strip:not(.strip-master) .knob-row .knob-ticks {
+    width: 26px;
+    height: 26px;
+  }
+
+  .mv-narrow .strip:not(.strip-master) .knob-row .knob-skirt {
+    left: 3px;
+    top: 3px;
+    width: 20px;
+    height: 20px;
+  }
+}

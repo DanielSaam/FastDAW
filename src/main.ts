@@ -119,6 +119,10 @@ async function boot(): Promise<void> {
       e.preventDefault();
       app.ui.view = app.ui.view === 'edit' ? 'mix' : 'edit';
       app.emit(true);
+    } else if (mod && e.altKey && e.code === 'KeyM') {
+      // Narrow Mix wie Strg+Alt+M (Cmd+Option+M) in Pro Tools
+      e.preventDefault();
+      mix.toggleNarrow();
     } else if (mod && e.key.toLowerCase() === 'e') {
       e.preventDefault();
       app.splitAtCursor();
