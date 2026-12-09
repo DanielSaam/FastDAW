@@ -1,7 +1,7 @@
 // Kanaleingang und Panorama einer Spur, je nach Mono- oder Stereo-Spur.
 //
-// Mono-Spur: Der Eingang mischt Stereo-Clips zu Mono zusammen ((L+R)/2), der Pan-Regler setzt das
-// Signal mit gleicher Leistung ins Panorama (StereoPannerNode).
+// Mono-Spur: Der Eingang mischt Stereo-Clips zu Mono zusammen ((L+R)/2). Vor dem Pan-Regler
+// (StereoPannerNode) liegt das Signal immer doppelt mono auf beiden Kanälen (Mitte = 0 dB).
 // Stereo-Spur: Der Eingang hält beide Kanäle (Mono-Clips liegen auf beiden Seiten), der Pan-Regler
 // wirkt als Balance wie an einem Stereo-Kanalzug der Konsole: Mitte = beide Seiten unverändert,
 // nach rechts wird links leiser, nach links rechts. Eine Seite wandert nie in die andere.
@@ -42,10 +42,21 @@ export class TrackPanner {
 
   constructor(ctx: BaseAudioContext, readonly stereo: boolean) {
     if (!stereo) {
+      // Vor dem Panner immer auf zwei Kanäle bringen. Ohne das hängt die Kanalzahl am Panner davon
+      // ab, was davor gerade Signal liefert: Der (auch ausgeschaltete) Kompressor und Stereo-Effekte
+      // im Rack geben zwei Kanäle aus, sonst kommt Mono an. Der StereoPannerNode rechnet Mono und
+      // Stereo mit verschiedenen Kennlinien (Mono in der Mitte -3 dB), und der Pegel sprang
+      // zufällig um 3 dB, im Export wie live. Zwei Kanäle sind der Stand, den man meist gehört hat.
+      const up = ctx.createGain();
+      up.channelCount = 2;
+      up.channelCountMode = 'explicit';
+      up.channelInterpretation = 'speakers';
       const pan = ctx.createStereoPanner();
-      this.input = this.output = pan;
+      up.connect(pan);
+      this.input = up;
+      this.output = pan;
       this.param = pan.pan;
-      this.nodes = [pan];
+      this.nodes = [up, pan];
       return;
     }
     // Balance: ein Steuerwert (ConstantSource) läuft über je eine Kennlinie (WaveShaper) auf die
