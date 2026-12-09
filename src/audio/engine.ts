@@ -1,7 +1,9 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
 import { AUX_COUNT, createReturns, returnActive } from '../aux';
 import { createMaster } from '../master';
-import { type Project, type Track, dbToGain, isAudible } from '../model';
+import { clipGainDb, trackFades } from '../fades';
+import { type Clip, type Project, type Track, dbToGain, isAudible } from '../model';
+import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
@@ -54,7 +56,7 @@ export class AudioEngine {
   readonly buffers = new Map<string, AudioBuffer>();
 
   private channels = new Map<string, Channel>();
-  private sources: { src: AudioBufferSourceNode; end: number }[] = [];
+  private sources: { src: AudioBufferSourceNode; end: number; clip: Clip; gain: GainNode }[] = [];
   private startCtxTime = 0;
   private startPos = 0;
   private _playing = false;
@@ -204,6 +206,9 @@ export class AudioEngine {
       ch.fx.setTempo(p.bpm);
       ch.sends.apply(t.sends);
     }
+    // Clip-Gain live nachziehen (Fades gelten ab dem nächsten Start)
+    const t0 = this.ctx.currentTime;
+    for (const v of this.sources) v.gain.gain.setTargetAtTime(dbToGain(clipGainDb(v.clip)), t0, 0.01);
     for (let i = 0; i < AUX_COUNT; i++) this.returns[i].apply(p.returns[i], returnActive(p.tracks, p.returns, i), p.bpm);
     this.bus.rack.setTempo(p.bpm);
     this.bus.apply(p.master, p.masterDb);
@@ -298,6 +303,7 @@ export class AudioEngine {
   private scheduleTrack(track: Track, seg: Segment): void {
     const ch = this.channels.get(track.id);
     if (!ch) return;
+    const fades = trackFades(track.clips);
     for (const c of track.clips) {
       const buf = this.buffers.get(c.bufferId);
       const end = Math.min(c.start + c.duration, seg.to);
@@ -307,9 +313,10 @@ export class AudioEngine {
       const dur = end - Math.max(c.start, seg.from);
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(ch.input);
+      const voice = clipVoice(this.ctx, ch.input, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, dur);
+      src.connect(voice.input);
       src.start(when, c.offset + skip, dur);
-      this.sources.push({ src, end: when + dur });
+      this.sources.push({ src, end: when + dur, clip: c, gain: voice.gain });
     }
   }
 
@@ -333,13 +340,14 @@ export class AudioEngine {
   }
 
   private stopSources(): void {
-    for (const { src } of this.sources) {
+    for (const { src, gain } of this.sources) {
       try {
         src.stop();
       } catch {
         /* schon gestoppt */
       }
       src.disconnect();
+      gain.disconnect();
     }
     this.sources = [];
   }

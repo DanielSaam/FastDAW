@@ -8,6 +8,8 @@ import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange,
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
 import { activeUnits } from '../fx/registry';
+import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
+import { dbToGain } from '../model';
 
 const HEADER_W = 156;
 /** Marker-Lineal (Marker + Abschnitte) oben, darunter Takte mit Loop-Bereich */
@@ -158,6 +160,10 @@ export class EditWindow {
       el.style.left = `${c.start * this.px}px`;
       el.style.width = `${Math.max(2, c.duration * this.px)}px`;
     });
+    this.lanes.querySelectorAll<HTMLElement>('.xfade').forEach((el) => {
+      el.style.left = `${Number(el.dataset.from) * this.px}px`;
+      el.style.width = `${Number(el.dataset.len) * this.px}px`;
+    });
     this.updateCursor();
     if (this.zoomTimer !== null) clearTimeout(this.zoomTimer);
     this.zoomTimer = window.setTimeout(() => {
@@ -222,14 +228,44 @@ export class EditWindow {
 
     const lane = document.createElement('div');
     lane.className = 'lane';
-    for (const c of t.clips) lane.append(this.renderClip(c));
+    this.fillLane(lane, t);
     row.append(head, lane);
     return row;
   }
 
-  private renderClip(c: Clip): HTMLElement {
+  /** Clips einer Spur samt Fades und Crossfades zeichnen (spätere Clips liegen oben). */
+  private fillLane(lane: HTMLElement, t: Track): void {
+    lane.innerHTML = '';
+    const fades = trackFades(t.clips);
+    const sorted = [...t.clips].sort((a, b) => a.start - b.start);
+    // Crossfades: Überlappung zweier Clips als eigenes Kästchen darüber, wie in Pro Tools
+    const boxes: HTMLElement[] = [];
+    const crossed = new Set<string>();
+    for (let i = 0; i < sorted.length; i++) {
+      for (let j = i + 1; j < sorted.length && sorted[j].start < sorted[i].start + sorted[i].duration; j++) {
+        const a = sorted[i], b = sorted[j];
+        const len = overlap(a, b);
+        if (len < MIN_FADE || b.start + b.duration <= a.start + a.duration) continue;
+        boxes.push(this.renderXfade(a, b, fades.get(a.id)!, fades.get(b.id)!, len));
+        crossed.add(a.id + ':out').add(b.id + ':in');
+      }
+    }
+    for (const c of sorted) lane.append(this.renderClip(c, fades.get(c.id)!, crossed));
+    lane.append(...boxes);
+  }
+
+  /** Nur eine Spur neu aufbauen (beim Ziehen von Fades und Clip-Gain). */
+  private refreshTrack(t: Track): void {
+    const lane = this.lanes.querySelector<HTMLElement>(`[data-track="${t.id}"] .lane`);
+    if (!lane) return;
+    this.fillLane(lane, t);
+    this.updateTiles(false);
+  }
+
+  private renderClip(c: Clip, f: Fades, crossed: Set<string>): HTMLElement {
+    const selected = this.app.ui.selectedClipId === c.id;
     const el = document.createElement('div');
-    el.className = 'clip' + (this.app.ui.selectedClipId === c.id ? ' selected' : '');
+    el.className = 'clip' + (selected ? ' selected' : '');
     el.dataset.clip = c.id;
     el.style.left = `${c.start * this.px}px`;
     el.style.width = `${Math.max(2, c.duration * this.px)}px`;
@@ -239,6 +275,68 @@ export class EditWindow {
     const wave = document.createElement('div');
     wave.className = 'wave';
     el.append(label, wave);
+    if (f.fadeIn > 0 || f.fadeOut > 0) el.append(fadeOverlay(f, c.duration));
+    const db = clipGainDb(c);
+    if (selected || db !== 0) {
+      // Clip-Gain wie der kleine Fader unten links im Clip in Pro Tools: hoch/runter ziehen
+      const gain = document.createElement('div');
+      gain.className = 'clip-gain' + (db !== 0 ? ' on' : '');
+      gain.dataset.clip = c.id;
+      gain.textContent = fmtDb(db);
+      gain.title = 'Clip-Gain: ziehen ändert, doppelt tippen setzt auf 0 dB';
+      // Nicht unter dem Crossfade-Kästchen verstecken
+      if (crossed.has(`${c.id}:in`)) gain.style.left = `calc(${(f.fadeIn / c.duration) * 100}% + 3px)`;
+      el.append(gain);
+    }
+    if (selected) {
+      // Fade-Griffe oben in den Ecken; Antippen wechselt die Kurve
+      for (const side of ['in', 'out'] as const) {
+        // Liegt auf dieser Seite ein Crossfade, hat sein Kästchen die Griffe
+        if (crossed.has(`${c.id}:${side}`)) continue;
+        const h = document.createElement('div');
+        h.className = `fade-h ${side}`;
+        h.dataset.clip = c.id;
+        h.dataset.side = side;
+        const len = side === 'in' ? f.fadeIn : f.fadeOut;
+        h.style[side === 'in' ? 'left' : 'right'] = `${(len / c.duration) * 100}%`;
+        if (len > 0) h.dataset.shape = FADE_LABELS[side === 'in' ? f.inShape : f.outShape];
+        h.title = side === 'in' ? 'Fade-In: ziehen, antippen wechselt die Kurve' : 'Fade-Out: ziehen, antippen wechselt die Kurve';
+        el.append(h);
+      }
+    }
+    return el;
+  }
+
+  private renderXfade(a: Clip, b: Clip, fa: Fades, fb: Fades, len: number): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'xfade';
+    el.dataset.a = a.id;
+    el.dataset.b = b.id;
+    el.dataset.from = String(b.start);
+    el.dataset.len = String(len);
+    el.style.left = `${b.start * this.px}px`;
+    el.style.width = `${len * this.px}px`;
+    el.title = 'Crossfade: antippen wechselt die Kurve';
+    const svg = svgEl('svg', { viewBox: '0 0 100 100', preserveAspectRatio: 'none' });
+    const pts = (fn: (x: number) => number) => {
+      const out: string[] = [];
+      for (let i = 0; i <= 24; i++) out.push(`${(i / 24) * 100},${100 - fn(i / 24) * 100}`);
+      return out.join(' ');
+    };
+    // Ausblendung des früheren Clips und Einblendung des späteren über die Überlappung
+    const off = b.start - a.start;
+    svg.append(
+      svgEl('polyline', { points: pts((x) => fadeGainAt(fa, a.duration, off + x * len)), class: 'xf-out' }),
+      svgEl('polyline', { points: pts((x) => fadeGainAt(fb, b.duration, x * len)), class: 'xf-in' }),
+    );
+    // Griffe an beiden Enden: nach außen ziehen verlängert den Crossfade, nach innen kürzt ihn
+    for (const edge of ['l', 'r'] as const) {
+      const h = document.createElement('div');
+      h.className = `xf-h ${edge}`;
+      h.dataset.edge = edge;
+      el.append(h);
+    }
+    el.append(svg);
     return el;
   }
 
@@ -274,7 +372,7 @@ export class EditWindow {
       if (!c || !wave || !buf) return;
       const left = c.start * this.px;
       const w = Math.max(1, Math.round(c.duration * this.px));
-      const base = `${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|`;
+      const base = `${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|${clipGainDb(c)}|`;
       const tiles = Math.ceil(w / TILE);
       const present = new Map<number, HTMLCanvasElement>();
       for (const cv of wave.querySelectorAll('canvas')) present.set(Number(cv.dataset.tile), cv);
@@ -319,10 +417,14 @@ export class EditWindow {
     const spp = (c.duration * sr) / (w * dpr);
     const cols = peakColumns(getPeaks(c.bufferId, buf), c.offset * sr + x0 * dpr * spp, spp, W);
     const mid = H / 2;
-    g.fillStyle = 'rgba(10,20,10,0.85)';
+    // Clip-Gain skaliert die Wellenform mit; was über Vollaussteuerung ginge, wird rot
+    const k = dbToGain(clipGainDb(c));
     for (let x = 0; x < W; x++) {
-      const lo = cols[x * 2], hi = cols[x * 2 + 1];
-      g.fillRect(x, mid - hi * mid, 1, Math.max(1, (hi - lo) * mid));
+      const lo = cols[x * 2] * k, hi = cols[x * 2 + 1] * k;
+      const over = hi > 1 || lo < -1;
+      const l = Math.max(-1, lo), u = Math.min(1, hi);
+      g.fillStyle = over ? '#c62a1f' : 'rgba(10,20,10,0.85)';
+      g.fillRect(x, mid - u * mid, 1, Math.max(1, (u - l) * mid));
     }
     return cv;
   }
@@ -512,7 +614,9 @@ export class EditWindow {
 
   private installGestures(): void {
     const pointers = new Map<number, { x: number; y: number }>();
-    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' | 'select' | 'ruler' = 'none';
+    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' | 'select' | 'ruler' | 'clipEdit' = 'none';
+    /** Fade-, Crossfade- oder Clip-Gain-Griff, der gerade gezogen wird */
+    let ce: ClipEdit | null = null;
     let start = { x: 0, y: 0, sl: 0, st: 0 };
     let drag: { clip: Clip; el: HTMLElement; startTime: number; grabTime: number } | null = null;
     let pinch = { dist: 0, px: 0, time: 0, midX: 0, midY: 0, st: 0 };
@@ -556,6 +660,8 @@ export class EditWindow {
         cancelLongPress();
         if (drag) this.app.emit(true);
         drag = null;
+        if (ce?.moved) this.app.changed(true);
+        ce = null;
         if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
         commitRuler();
         mode = 'pinch';
@@ -584,6 +690,14 @@ export class EditWindow {
           }, LONG_PRESS_MS);
         }
         return;
+      }
+      const editEl = (e.target as HTMLElement).closest<HTMLElement>('.fade-h, .clip-gain, .xf-h, .xfade');
+      if (editEl && !this.app.engine.recording) {
+        ce = this.clipEditStart(editEl, e.clientX);
+        if (ce) {
+          mode = 'clipEdit';
+          return;
+        }
       }
       mode = 'tap';
       const clipEl = (e.target as HTMLElement).closest<HTMLElement>('.clip');
@@ -617,6 +731,12 @@ export class EditWindow {
       }
       const dx = e.clientX - start.x;
       const dy = e.clientY - start.y;
+      if (mode === 'clipEdit' && ce) {
+        if (!ce.moved && Math.hypot(dx, dy) < 6) return;
+        ce.moved = true;
+        this.clipEditMove(ce, e.clientX, dy);
+        return;
+      }
       if (mode === 'ruler' && rul) {
         if (!rulMoved && Math.abs(dx) < 8) return;
         rulMoved = true;
@@ -669,6 +789,11 @@ export class EditWindow {
         commitRuler();
       }
       if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
+      if (mode === 'clipEdit' && ce) {
+        if (ce.moved) this.app.changed(true);
+        else if (e.type === 'pointerup') this.clipEditTap(ce);
+        ce = null;
+      }
       if (mode === 'tap' && e.type === 'pointerup') this.tap(e);
       if (mode === 'clip' && drag) this.app.commitMove(drag.clip.id);
       drag = null;
@@ -695,6 +820,103 @@ export class EditWindow {
       },
       { passive: false },
     );
+  }
+
+  // ---------- Fades, Crossfades, Clip-Gain ----------
+
+  private lastGainTap = 0;
+
+  /** Griff angefasst: Ausgangszustand merken, damit jede Bewegung vom Anfang aus rechnet. */
+  private clipEditStart(el: HTMLElement, x0: number): ClipEdit | null {
+    const box = el.closest<HTMLElement>('.xfade');
+    if (box) {
+      const a = this.app.findClip(box.dataset.a!), b = this.app.findClip(box.dataset.b!);
+      if (!a || !b) return null;
+      const edge = el.dataset.edge;
+      if (!edge) return { kind: 'xfade', track: a.track, clip: a.clip, other: b.clip, moved: false, x0, init: 0, snap: [] };
+      // Linke Kante verhält sich wie der Fade-Out-Griff des früheren Clips, rechte wie der Fade-In-Griff des späteren
+      return { kind: 'cross', side: edge === 'l' ? 'out' : 'in', track: a.track, clip: a.clip, other: b.clip, moved: false, x0, init: overlap(a.clip, b.clip), snap: [{ ...a.clip }, { ...b.clip }] };
+    }
+    const found = this.app.findClip(el.dataset.clip!);
+    if (!found) return null;
+    const { track, clip } = found;
+    if (el.classList.contains('clip-gain')) {
+      return { kind: 'gain', track, clip, moved: false, x0, init: clipGainDb(clip), snap: [] };
+    }
+    const side = el.dataset.side as 'in' | 'out';
+    // Stößt auf dieser Seite ein anderer Clip an (oder überlappt), wird aus dem Fade ein Crossfade
+    const other = neighbor(track.clips, clip, side);
+    const f = trackFades(track.clips).get(clip.id)!;
+    if (other) {
+      const [a, b] = side === 'out' ? [clip, other] : [other, clip];
+      return { kind: 'cross', side, track, clip: a, other: b, moved: false, x0, init: overlap(a, b), snap: [{ ...a }, { ...b }] };
+    }
+    return { kind: 'fade', side, track, clip, moved: false, x0, init: side === 'in' ? f.fadeIn : f.fadeOut, snap: [] };
+  }
+
+  private clipEditMove(ce: ClipEdit, clientX: number, dy: number): void {
+    const { clip } = ce;
+    if (ce.kind === 'xfade') return;
+    if (ce.kind === 'gain') {
+      // Nach oben ziehen = lauter, 0,2 dB pro Pixel
+      const db = clampGainDb(ce.init - dy * 0.2);
+      if (db === 0) delete clip.gainDb;
+      else clip.gainDb = db;
+      this.app.changed(false);
+      this.refreshTrack(ce.track);
+      return;
+    }
+    const dt = (clientX - ce.x0) / this.px;
+    if (ce.kind === 'fade') {
+      const f = trackFades(ce.track.clips).get(clip.id)!;
+      let len: number;
+      if (ce.side === 'in') len = this.app.snap(clip.start + ce.init + dt) - clip.start;
+      else len = clip.start + clip.duration - this.app.snap(clip.start + clip.duration - ce.init + dt);
+      const room = clip.duration - (ce.side === 'in' ? f.fadeOut : f.fadeIn);
+      len = Math.max(0, Math.min(room, len));
+      const key = ce.side === 'in' ? 'fadeIn' : 'fadeOut';
+      if (len < MIN_FADE) delete clip[key];
+      else clip[key] = len;
+    } else if (ce.kind === 'cross' && ce.other) {
+      // Crossfade wächst zu beiden Seiten der Schnittstelle, darum doppelte Fingerstrecke
+      const len = Math.max(0, ce.init + (ce.side === 'out' ? -dt : dt) * 2);
+      Object.assign(clip, ce.snap[0]);
+      Object.assign(ce.other, ce.snap[1]);
+      const buf = this.app.engine.buffers.get(clip.bufferId);
+      setCrossfade(clip, ce.other, len, buf ? buf.duration : clip.offset + clip.duration);
+    }
+    this.refreshTrack(ce.track);
+  }
+
+  /** Antippen: Fade-Kurve wechseln (beim Crossfade beide Seiten), doppelt auf Gain = 0 dB. */
+  private clipEditTap(ce: ClipEdit): void {
+    if (ce.kind === 'gain') {
+      const now = performance.now();
+      if (now - this.lastGainTap < 350) {
+        delete ce.clip.gainDb;
+        this.app.changed(true);
+      } else if (this.app.ui.selectedClipId !== ce.clip.id) {
+        this.app.ui.selectedClipId = ce.clip.id;
+        this.app.ui.selectedTrackId = ce.track.id;
+        this.app.emit(true);
+      }
+      this.lastGainTap = now;
+      return;
+    }
+    const f = trackFades(ce.track.clips);
+    if (ce.kind === 'fade') {
+      const cur = ce.side === 'in' ? f.get(ce.clip.id)!.inShape : f.get(ce.clip.id)!.outShape;
+      if (ce.side === 'in') ce.clip.fadeInShape = nextShape(cur);
+      else ce.clip.fadeOutShape = nextShape(cur);
+      this.app.setStatus(`${ce.side === 'in' ? 'Fade-In' : 'Fade-Out'}: ${FADE_LABELS[nextShape(cur)]}`);
+    } else if (ce.other) {
+      // Crossfade (Kästchen oder Griff an der Stoßkante): beide Kurven gemeinsam
+      const s = nextShape(f.get(ce.other.id)!.inShape);
+      ce.clip.fadeOutShape = s;
+      ce.other.fadeInShape = s;
+      this.app.setStatus(`Crossfade: ${FADE_LABELS[s]}`);
+    }
+    this.app.changed(true);
   }
 
   /** Bestimmt, was ein Finger im Lineal anfasst. y relativ zur Oberkante des Lineals. */
@@ -801,8 +1023,58 @@ export class EditWindow {
   }
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+  return el;
+}
+
+/** Fade-Kurven als Schatten über dem Clip; skaliert per Prozent mit dem Zoom mit. */
+function fadeOverlay(f: Fades, duration: number): SVGElement {
+  const svg = svgEl('svg', { class: 'fade-ov', viewBox: '0 0 1000 100', preserveAspectRatio: 'none' });
+  const add = (from: number, to: number) => {
+    const pts: string[] = [];
+    const n = 32;
+    for (let i = 0; i <= n; i++) {
+      const t = from + ((to - from) * i) / n;
+      pts.push(`${(t / duration) * 1000},${100 - fadeGainAt(f, duration, t) * 100}`);
+    }
+    const x0 = (from / duration) * 1000, x1 = (to / duration) * 1000;
+    svg.append(
+      svgEl('polygon', { points: `${x0},0 ${pts.join(' ')} ${x1},0`, class: 'fo-shade' }),
+      svgEl('polyline', { points: pts.join(' '), class: 'fo-line' }),
+    );
+  };
+  if (f.fadeIn > 0) add(0, f.fadeIn);
+  if (f.fadeOut > 0) add(duration - f.fadeOut, duration);
+  return svg;
+}
+
+function fmtDb(db: number): string {
+  return `${db > 0 ? '+' : ''}${db.toFixed(1)} dB`;
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}
+
+interface ClipEdit {
+  kind: 'fade' | 'cross' | 'xfade' | 'gain';
+  side?: 'in' | 'out';
+  track: Track;
+  /** Bei Crossfades der frühere Clip */
+  clip: Clip;
+  /** Bei Crossfades der spätere Clip */
+  other?: Clip;
+  moved: boolean;
+  /** Fingerposition (clientX) beim ersten Ziehen */
+  x0: number;
+  /** Ausgangswert: Fade-/Crossfade-Länge (s) oder Clip-Gain (dB) */
+  init: number;
+  /** Clips vor dem Ziehen (Crossfade rechnet jedes Mal vom Ausgangszustand) */
+  snap: Clip[];
 }
 
 type RulerGrab =

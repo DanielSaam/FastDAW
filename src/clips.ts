@@ -20,10 +20,11 @@ export function replaceRange(clips: Clip[], from: number, to: number, except?: s
       out.push(c);
       continue;
     }
-    if (c.start < from) out.push({ ...c, duration: from - c.start });
+    // Der Fade-In gehört zum vorderen Rest, der Fade-Out zum hinteren
+    if (c.start < from) out.push(withoutFade({ ...c, duration: from - c.start }, 'fadeOut'));
     if (end > to) {
       const cut = to - c.start;
-      out.push({ ...c, id: c.start < from ? uid() : c.id, start: to, offset: c.offset + cut, duration: end - to });
+      out.push(withoutFade({ ...c, id: c.start < from ? uid() : c.id, start: to, offset: c.offset + cut, duration: end - to }, 'fadeIn'));
     }
   }
   return out;
@@ -44,9 +45,16 @@ export function clipAt(clips: Clip[], t: number): Clip | undefined {
 export function splitClip(clip: Clip, t: number): [Clip, Clip] {
   const cut = t - clip.start;
   return [
-    { ...clip, duration: cut },
-    { ...clip, id: uid(), start: t, offset: clip.offset + cut, duration: clip.duration - cut },
+    withoutFade({ ...clip, duration: cut }, 'fadeOut'),
+    withoutFade({ ...clip, id: uid(), start: t, offset: clip.offset + cut, duration: clip.duration - cut }, 'fadeIn'),
   ];
+}
+
+/** Entfernt einen Fade, der nach einem Schnitt nicht mehr zu diesem Teil gehört. */
+function withoutFade(c: Clip, side: 'fadeIn' | 'fadeOut'): Clip {
+  delete c[side];
+  delete c[side === 'fadeIn' ? 'fadeInShape' : 'fadeOutShape'];
+  return c;
 }
 
 /**
