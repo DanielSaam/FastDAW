@@ -48,7 +48,7 @@ export async function chooseView(app: App, anchor: HTMLElement, trackId: string)
   if (!t) return;
   const cur = app.ui.autoView[trackId];
   const items: MenuItem<ViewChoice>[] = [
-    { label: 'Clips (Wellenform)', value: 'clips' as ViewChoice, checked: !cur },
+    { label: t.kind === 'folder' ? 'Übersicht' : 'Clips (Wellenform)', value: 'clips' as ViewChoice, checked: !cur },
     ...AUTO_PARAMS.map((p) => ({
       label: `${AUTO_PARAM_LABEL[p]}${t.auto[p].length ? ' ●' : ''}`,
       value: p,

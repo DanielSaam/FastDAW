@@ -8,6 +8,9 @@ import { type FadeShape, normalizeClipFades } from './fades';
 import { type FxUnit, normalizeRack } from './fx/registry';
 import { DEFAULT_GRID, type GridValue, normalizeGridValue } from './grid';
 import { type MasterBus, createMaster, normalizeMaster } from './master';
+import { type TrackGroup, normalizeGroups } from './groups';
+import { folderOf, monitorAudible } from './monitor';
+export { type MonitorSource, folderOf, monitorAudible, soloActive, soloed } from './monitor';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
 
 export interface Clip {
@@ -30,8 +33,13 @@ export interface Clip {
   gainDb?: number;
 }
 
+/** 'audio' = normale Spur mit Clips; 'folder' = Ordner-Spur (siehe folders.ts) */
+export type TrackKind = 'audio' | 'folder';
+
 export interface Track {
   id: string;
+  /** Normale Spur oder Ordner. Ein Ordner hat keine Clips; als Bus hat er einen eigenen Kanalzug. */
+  kind: TrackKind;
   name: string;
   color: string;
   /** Fader in dB (-Infinity = ganz unten) */
@@ -62,6 +70,14 @@ export interface Track {
   /** Automation von Lautstärke, Pan, Mute und den Sends A/B samt Modus (READ, TOUCH, …) */
   auto: TrackAuto;
   clips: Clip[];
+  /** Ordner, in dem die Spur liegt (nur eine Ebene, Ordner liegen in keinem Ordner) */
+  folderId: string | null;
+  /** Mix/Edit-Gruppe (project.groups), höchstens eine je Spur */
+  groupId: string | null;
+  /** Nur Ordner: eingeklappt (Mitglieder sind in Edit und Mix verborgen, rechnen aber weiter) */
+  collapsed: boolean;
+  /** Nur Ordner: Routing-Ordner mit eigenem Kanalzug (Subgruppe), die Mitglieder laufen dort hinein */
+  bus: boolean;
 }
 
 export interface Project {
@@ -77,6 +93,8 @@ export interface Project {
   /** AUX-Returns A und B: Hall und Echo, münden vor dem Bus-Kompressor in die Summe */
   returns: AuxReturn[];
   tracks: Track[];
+  /** Mix/Edit-Gruppen (wie die Gruppenliste in Pro Tools) */
+  groups: TrackGroup[];
   /** Manueller Latenzausgleich in ms. null = automatisch schätzen */
   latencyMs: number | null;
   metronome: boolean;
@@ -124,6 +142,7 @@ export function uid(): string {
 export function createTrack(index: number, stereo = false): Track {
   return {
     id: uid(),
+    kind: 'audio',
     name: `Audio ${index + 1}`,
     color: TRACK_COLORS[index % TRACK_COLORS.length],
     volumeDb: 0,
@@ -139,6 +158,10 @@ export function createTrack(index: number, stereo = false): Track {
     sends: createSends(),
     auto: createAuto(),
     clips: [],
+    folderId: null,
+    groupId: null,
+    collapsed: false,
+    bus: false,
   };
 }
 
@@ -153,6 +176,7 @@ export function createProject(): Project {
     master: createMaster(),
     returns: createReturns(),
     tracks: [0, 1, 2, 3].map((i) => createTrack(i)),
+    groups: [],
     latencyMs: null,
     metronome: false,
     countIn: false,
@@ -176,8 +200,7 @@ export function projectLength(p: Project): number {
 
 /** Ein Track ist hörbar, wenn er nicht gemutet ist und (kein Solo aktiv ist oder er selbst Solo hat). */
 export function isAudible(p: Project, t: Track): boolean {
-  const anySolo = p.tracks.some((x) => x.solo && !x.hidden);
-  return !t.hidden && !t.mute && (!anySolo || t.solo);
+  return monitorAudible(p.tracks, t);
 }
 
 /** Die Spuren, die Edit-Fenster und Mixer zeigen (ohne ausgeblendete). */
@@ -213,7 +236,29 @@ export function inferStereo(p: Project, ids: readonly string[], channels: (buffe
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => ({ ...t, stereo: t.stereo === true, hidden: t.hidden === true, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends), auto: normalizeAuto(t.auto), clips: (t.clips ?? []).map(normalizeClipFades) }));
+  p.tracks = p.tracks.map((t) => {
+    const folder = t.kind === 'folder';
+    return {
+      ...t,
+      kind: folder ? 'folder' : 'audio',
+      // Ein Routing-Ordner rechnet immer stereo (Summe seiner Spuren)
+      stereo: folder ? !!t.bus : t.stereo === true,
+      hidden: t.hidden === true,
+      eq: normalizeEq(t.eq),
+      comp: normalizeComp(t.comp),
+      fx: normalizeRack(t.fx),
+      sends: normalizeSends(t.sends),
+      auto: normalizeAuto(t.auto),
+      clips: folder ? [] : (t.clips ?? []).map(normalizeClipFades),
+      folderId: typeof t.folderId === 'string' && !folder ? t.folderId : null,
+      groupId: typeof t.groupId === 'string' ? t.groupId : null,
+      collapsed: folder && t.collapsed === true,
+      bus: folder && t.bus === true,
+      armed: folder ? false : t.armed === true,
+    } satisfies Track;
+  });
+  p.groups = normalizeGroups(saved.groups);
+  normalizeMembership(p);
   p.master = normalizeMaster(saved.master);
   p.returns = normalizeReturns(saved.returns);
   p.loop = normalizeLoop(p.loop);
@@ -224,3 +269,63 @@ export function normalizeProject(saved: Project): Project {
   p.sections = normalizeSections(p.sections);
   return p;
 }
+
+/**
+ * Ordner- und Gruppenzugehörigkeit aufräumen: Verweise auf fehlende Ordner/Gruppen fallen weg,
+ * die Spuren eines Ordners stehen direkt darunter (Reihenfolge untereinander bleibt).
+ */
+export function normalizeMembership(p: Pick<Project, 'tracks' | 'groups'>): void {
+  const folders = new Set(p.tracks.filter((t) => t.kind === 'folder').map((t) => t.id));
+  const groups = new Set(p.groups.map((g) => g.id));
+  for (const t of p.tracks) {
+    if (t.folderId && (t.kind === 'folder' || !folders.has(t.folderId))) t.folderId = null;
+    if (t.groupId && !groups.has(t.groupId)) t.groupId = null;
+  }
+  p.tracks = orderFolders(p.tracks);
+}
+
+/** Spuren so sortieren, dass jeder Ordner seine Spuren direkt unter sich hat. */
+export function orderFolders<T extends Pick<Track, 'id' | 'kind' | 'folderId'>>(tracks: readonly T[]): T[] {
+  const out: T[] = [];
+  for (const t of tracks) {
+    if (t.folderId) continue;
+    out.push(t);
+    if (t.kind === 'folder') out.push(...tracks.filter((m) => m.folderId === t.id));
+  }
+  return out;
+}
+
+/** Spuren eines Ordners in Spurreihenfolge */
+export function folderMembers(p: Pick<Project, 'tracks'>, folderId: string): Track[] {
+  return p.tracks.filter((t) => t.folderId === folderId);
+}
+
+/**
+ * Was Edit-Fenster und Mixer zeigen: ohne ausgeblendete Spuren und ohne die Spuren eingeklappter
+ * Ordner (die laufen weiter, wie in Pro Tools).
+ */
+export function shownTracks(p: Pick<Project, 'tracks'>): Track[] {
+  const closed = new Set(p.tracks.filter((t) => t.kind === 'folder' && t.collapsed).map((t) => t.id));
+  return p.tracks.filter((t) => !t.hidden && !(t.folderId && closed.has(t.folderId)));
+}
+
+/**
+ * Wohin eine Spur ausgibt: in den Routing-Ordner, in dem sie liegt, sonst auf die Summe (null).
+ * Ein einfacher Ordner (ohne Bus) ist nur Ordnung und ändert am Signalweg nichts.
+ */
+export function outputOf(p: Pick<Project, 'tracks'>, t: Track): string | null {
+  const f = folderOf(p.tracks, t);
+  return f && f.bus && !f.hidden ? f.id : null;
+}
+
+/** Ordner, die einen Kanalzug haben (Routing-Ordner) */
+export function isBus(t: Pick<Track, 'kind' | 'bus'>): boolean {
+  return t.kind === 'folder' && t.bus;
+}
+
+/** Neuer Ordner. bus = Routing-Ordner mit eigenem Kanalzug (Subgruppe), sonst nur zum Ordnen. */
+export function createFolder(name: string, bus: boolean, color = FOLDER_COLOR): Track {
+  return { ...createTrack(0, bus), kind: 'folder', name, color, bus, stereo: bus };
+}
+
+export const FOLDER_COLOR = '#7d6bb0';

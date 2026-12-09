@@ -216,6 +216,26 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
   ![Bounce in Place](docs/stereo-bounce-phone.png)
   ![Stereo-Kanalzug mit Doppelzeiger-VU und BAL](docs/stereo-mix-phone.png)
+- **Mix/Edit-Gruppen** (Spurmenü → „Gruppe…“ oder „+ Neue Spur“ → „Gruppe…“): Spuren per Häkchenliste
+  zusammenfassen, z. B. „DRUMS“; bis zu 26 Gruppen (a–z), jede Spur in höchstens einer
+  - MIX: Fader wandern relativ mit (gleicher Weg, die Abstände bleiben, auch nach dem Anschlag), Mute und Solo gemeinsam,
+    auch beim Schreiben von Automation
+  - EDIT: Clips im selben Zeitbereich auf den anderen Spuren werden mit markiert und gemeinsam verschoben, getrennt,
+    dupliziert und gelöscht
+  - Gruppenbuchstabe im Spurkopf und als Etikett oben auf dem Kanalzug; antippen schaltet die Gruppe vorübergehend
+    ab (Spuren wirken einzeln), bearbeitet oder löst sie auf
+  - REC bleibt einzeln, weil immer nur eine Spur aufnimmt
+- **Ordner** („+ Neue Spur“ → „Ordner…“ bzw. „Routing-Ordner (Bus)…“, Spurmenü → „In Ordner…“)
+  - auf- und zuklappbar (▾/▸), zugeklappt sind die Spuren in Edit und Mix verborgen und spielen weiter; die
+    Ordnerzeile zeigt, wo darin Clips liegen
+  - Solo und Mute am Ordner gelten für alle Spuren darin; Solo auf einer Spur hält ihren Ordner offen
+  - ROUTING (BUS): der Ordner bekommt einen eigenen Kanalzug im Mixer (EQ, DYN, FX-Rack, Fader, Pan, Sends,
+    Automation), die Spuren laufen dort hinein und dann vor dem Bus-Kompressor auf den Master; z. B. alle Drums
+    gemeinsam komprimieren. Live und im Bounce to Disk gleich
+  - ein einfacher Ordner kostet keine Rechenzeit; Ordner löschen lässt die Spuren stehen
+
+  ![Routing-Ordner und Gruppe im Edit-Fenster](docs/groups-edit-phone.png)
+  ![Ordner-Kanalzug und Gruppenbuchstaben im Mixer](docs/groups-mix-phone.png)
 - **Aufnahme** (mono oder stereo) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -253,7 +273,9 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
 ```
 src/
-  model.ts            Datenmodell (Session, Spuren, Clips)
+  model.ts            Datenmodell (Session, Spuren, Ordner, Clips)
+  groups.ts           Mix/Edit-Gruppen: Verlinkung, relative Fader
+  monitor.ts          Mute/Solo samt Ordnern (was hörbar ist)
   timeline.ts         Loop-Bereich, Wiedergabe-Segmente, Marker und Abschnitte
   automation.ts       Automation: Linien, Modi, Schreibfahrten, Planung als AudioParam-Ereignisse
   fader.ts            Fader-Kennlinie (Position ↔ dB)
@@ -309,7 +331,8 @@ src/
   ui/confirm.ts       Bestätigungsdialog (Spur löschen)
   ui/automation.ts    Automationslinie zeichnen, Menüs für Track View und Automationsmodus
   ui/menu.ts          Aufklappmenü
-  ui/trackmenu.ts     Spurmenü (Mono/Stereo, Bounce in Place, Ausblenden), Bounce-Dialog
+  ui/trackmenu.ts     Spurmenü (Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden), Bounce-Dialog
+  ui/groups.ts        Dialoge für Gruppen und Ordner (Häkchenliste), Menü am Gruppenbuchstaben
 scripts/
   bench-tracks.mjs    Performance-Messung mit 8–32 Spuren
   bench-fx.mjs        CPU je FX-Modul
@@ -391,4 +414,6 @@ Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy e
 - Fade-Änderungen während der Wiedergabe sind erst ab dem nächsten Start hörbar (Clip-Gain sofort)
 - Aufnahme immer auf eine scharfgeschaltete Spur; stereo nur, wenn Browser und Gerät zwei Eingangskanäle liefern
 - Stereo-Clips zeigen eine gemeinsame Wellenform (nicht L/R getrennt)
+- Ordner haben eine Ebene (kein Ordner im Ordner); Spuren lassen sich noch nicht per Ziehen umsortieren
+- Edit-Gruppen verlinken Auswahl, Verschieben, Trennen, Duplizieren und Löschen, aber noch nicht Fades und Clip-Gain
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen

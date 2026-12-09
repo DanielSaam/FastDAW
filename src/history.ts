@@ -11,7 +11,8 @@ export const UNDO_LIMIT = 64;
 // (auch in Pro Tools sind Solo, Record Enable und Transport-Einstellungen nicht rücknehmbar).
 // Der Rasterwert ist eine Ansichts-/Werkzeugeinstellung und gehört ebenfalls nicht dazu.
 const LIVE_PROJECT: readonly (keyof Project)[] = ['metronome', 'countIn', 'loopOn', 'punch', 'latencyMs', 'gridValue'];
-const LIVE_TRACK: readonly (keyof Track)[] = ['solo', 'armed'];
+// Auf- und Zuklappen eines Ordners ist ebenfalls nur Ansicht.
+const LIVE_TRACK: readonly (keyof Track)[] = ['solo', 'armed', 'collapsed'];
 
 // JSON kennt kein -Infinity (Fader ganz unten), darum als markierter String
 const NUM = '\u0000n:';
@@ -59,6 +60,7 @@ function restore(snap: Snapshot, live: Project): Project {
     const cur = byId.get(t.id);
     t.solo = cur?.solo ?? false;
     t.armed = cur?.armed ?? false;
+    t.collapsed = cur?.collapsed ?? false;
   }
   return normalizeProject(p);
 }

@@ -2,7 +2,8 @@
 import type { App } from '../app';
 import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, SEND_MIN, formatSend, returnActive, sendFromNorm, sendToNorm } from '../aux';
 import { activeUnits, fxDef } from '../fx/registry';
-import { type Track, visibleTracks } from '../model';
+import { type Track, shownTracks, soloActive, soloed } from '../model';
+import { groupMenu } from './groups';
 import { chooseNewTrack, trackMenu } from './trackmenu';
 import { Fader, Knob, RotaryKnob, VuMeter, formatDb, formatPan } from './controls';
 import { CompModule, CompPanel } from './comp';
@@ -37,6 +38,10 @@ interface Strip {
   name: HTMLInputElement;
   /** Eingangsschild (MIC 1 bzw. MIC 1-2) */
   input: HTMLElement;
+  /** Ausgangsschild (MAIN bzw. Routing-Ordner) */
+  output: HTMLElement;
+  /** Gruppenbuchstabe oben auf dem Kanalzug */
+  grp: HTMLButtonElement;
   /** Zuletzt angezeigte Werte, damit die Wiedergabe nur bei Änderung ins DOM schreibt */
   shown: { vol: number; pan: number; mute: boolean | null; panText: string; sends: number[] };
 }
@@ -199,8 +204,9 @@ export class MixWindow {
 
   render(): void {
     const p = this.app.project;
-    const shown = visibleTracks(p);
-    const key = shown.map((t) => t.id).join(',') + '|' + p.tracks.length;
+    // Einfache Ordner haben keinen Kanalzug; die Spuren eingeklappter Ordner sind verborgen
+    const shown = shownTracks(p).filter((t) => t.kind !== 'folder' || t.bus);
+    const key = shown.map((t) => `${t.id}${t.kind === 'folder' ? 'F' : ''}`).join(',') + '|' + p.tracks.length;
     if (key !== this.key) {
       this.key = key;
       this.stripsEl.innerHTML = '';
@@ -225,17 +231,33 @@ export class MixWindow {
       s.shown = { vol: NaN, pan: NaN, mute: null, panText: '', sends: [] };
       this.showLive(s);
       s.sends.forEach((k, i) => k.pre.classList.toggle('on', t.sends[i].pre));
+      const bus = t.kind === 'folder';
+      s.el.classList.toggle('strip-bus', bus);
+      const parent = t.folderId ? p.tracks.find((x) => x.id === t.folderId) : undefined;
+      s.el.classList.toggle('in-bus', !!parent?.bus);
+      if (parent?.bus) s.el.style.setProperty('--fc', parent.color);
+      s.output.innerHTML = `<span>OUT</span> ${parent?.bus ? escapeHtml(parent.name) : 'MAIN'}`;
+      const g = this.app.group(t.groupId);
+      s.grp.hidden = !g;
+      if (g) {
+        s.grp.textContent = this.app.groupLetter(t);
+        s.grp.classList.toggle('off', !g.on);
+        s.grp.title = `Gruppe ${g.name}${g.on ? '' : ' (aus)'}`;
+      }
+      s.rec.disabled = bus;
+      s.rec.classList.toggle('btn-bustag', bus);
+      s.rec.querySelector('span')!.textContent = bus ? 'BUS' : 'REC';
       s.rec.classList.toggle('on', t.armed);
       s.rec.classList.toggle('blink', t.armed && this.app.engine.recording);
       s.solo.classList.toggle('on', t.solo);
       // Implizites Mute durch Solo anderer Spuren: Mute-Taste blinkt dezent
-      s.mute.classList.toggle('implicit', !s.shown.mute && !t.solo && p.tracks.some((x) => x.solo));
+      s.mute.classList.toggle('implicit', !s.shown.mute && !soloed(p.tracks, t) && soloActive(p.tracks));
       s.auto.textContent = AUTO_MODE_LABEL[t.auto.mode];
       s.auto.className = `auto-btn auto-${t.auto.mode}`;
       s.auto.classList.toggle('has', AUTO_PARAMS.some((param) => t.auto[param].length > 0));
       s.name.value = t.name;
       // Stereo-Kanalzug: Eingang 1-2 wie an der Konsole, Pan-Regler ist dann die Balance
-      s.input.innerHTML = `<span>IN</span> ${t.stereo ? 'MIC 1-2' : 'MIC 1'}`;
+      s.input.innerHTML = `<span>IN</span> ${bus ? 'BUS' : t.stereo ? 'MIC 1-2' : 'MIC 1'}`;
       s.el.classList.toggle('strip-stereo', t.stereo);
       s.knob.setLabel(t.stereo ? 'BAL' : 'PAN');
       s.el.style.setProperty('--c', t.color);
@@ -307,8 +329,15 @@ export class MixWindow {
     el.style.setProperty('--c', track.color);
     el.innerHTML = `${screw()}${screw()}<div class="strip-color"></div>
       <div class="io-label io-in"><span>IN</span> MIC 1</div>
-      <div class="io-label"><span>OUT</span> MAIN</div>`;
+      <div class="io-label io-out"><span>OUT</span> MAIN</div>`;
     const input = el.querySelector<HTMLElement>('.io-in')!;
+    const output = el.querySelector<HTMLElement>('.io-out')!;
+    // Gruppenbuchstabe wie ein Etikett auf dem Farbstreifen (kostet keine Höhe)
+    const grp = document.createElement('button');
+    grp.className = 'strip-grp';
+    grp.hidden = true;
+    grp.onclick = () => void groupMenu(app, grp, strip.track.id);
+    el.append(grp);
 
     const vu = new VuMeter();
     const eq = new EqModule(() => this.eqPanel.open(strip.track.id));
@@ -362,23 +391,18 @@ export class MixWindow {
     el.append(vu.el, eq.el, procRow, knobRow, panLcd, btns, lcdRow, fsec, scribble, num);
 
     const strip: Strip = {
-      track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, auto, name, input,
+      track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, auto, name, input, output, grp,
       shown: { vol: NaN, pan: NaN, mute: null, panText: '', sends: [] },
     };
     const id = () => strip.track.id;
     fader.onChange = (db) => {
       dbLcd.textContent = formatDb(db);
-      // Schreibt die Spur gerade Automation, geht der Wert in die Fahrt statt in den Fader
-      if (app.autoInput(id(), 'volume', db)) {
-        // Doppeltipp (0 dB) ohne Anfassen: kurzer Eingriff, danach zurück zur Linie
-        if (!fader.touched) app.autoTouch(id(), 'volume', false);
-        return;
-      }
-      strip.track.volumeDb = db;
-      app.changed();
+      // Mix-Gruppe: die anderen Fader wandern relativ mit; schreibt eine Spur Automation, geht
+      // der Wert in die Fahrt statt in den Fader
+      app.setFader(id(), db, fader.touched);
     };
     fader.onTouch = (on) => {
-      app.autoTouch(id(), 'volume', on);
+      app.faderTouch(id(), on);
       // Losgelassen: Fader springt auf den geltenden Wert (Automation im READ-Modus)
       if (!on) app.emit();
     };
@@ -422,15 +446,8 @@ export class MixWindow {
       };
     });
     rec.onclick = () => app.toggleArm(strip.track.id);
-    solo.onclick = () => {
-      strip.track.solo = !strip.track.solo;
-      app.changed();
-    };
-    mute.onclick = () => {
-      if (app.autoToggleMute(id())) return;
-      strip.track.mute = !strip.track.mute;
-      app.changed();
-    };
+    solo.onclick = () => app.toggleSolo(id());
+    mute.onclick = () => app.toggleMute(id());
     // Scribble-Strip antippen: Spurmenü (Umbenennen, Mono/Stereo, Bounce in Place, Ausblenden, Löschen)
     name.onclick = () => void trackMenu(app, scribble, strip.track.id);
     return strip;
@@ -529,4 +546,8 @@ export class MixWindow {
     this.masterMods.meter(e.bus.compGr, e.bus.limitGr, dt);
     this.masterPanel.tick(dt);
   }
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 }

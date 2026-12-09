@@ -17,6 +17,7 @@
 import { SEND_MAX, SEND_MIN, sendToNorm } from './aux';
 import { faderDbToPos, faderPosToDb } from './fader';
 import { type Project, type Track, dbToGain } from './model';
+import { monitorAudible } from './monitor';
 
 export type AutoParam = 'volume' | 'pan' | 'mute' | 'sendA' | 'sendB';
 export const AUTO_PARAMS: readonly AutoParam[] = ['volume', 'pan', 'mute', 'sendA', 'sendB'];
@@ -191,10 +192,7 @@ export function writes(mode: AutoMode): boolean {
  * Solo bleibt unverändert (wie in Pro Tools ist Solo nicht automatisierbar).
  */
 export function audibleStatic(p: Project, t: Track): boolean {
-  if (t.hidden) return false;
-  const anySolo = p.tracks.some((x) => x.solo && !x.hidden);
-  const muted = autoOn(t, 'mute') ? false : t.mute;
-  return !muted && (!anySolo || t.solo);
+  return monitorAudible(p.tracks, t, autoOn(t, 'mute') ? false : t.mute);
 }
 
 // ---------- Ausdünnen und Schreiben ----------

@@ -4582,3 +4582,247 @@ button.th-name {
   margin: 8px 0;
   font-size: 12px;
 }
+
+/* ==========================================================================
+   Mix/Edit-Gruppen und Ordner
+   ========================================================================== */
+
+/* Gruppenbuchstabe im Spurkopf: hell = aktiv, durchgestrichen = vorübergehend aus */
+.th-grp,
+.strip-grp {
+  flex-shrink: 0;
+  min-width: 18px;
+  height: 20px;
+  padding: 0 3px;
+  border: 1px solid #222;
+  border-radius: 2px;
+  font: bold 12px var(--font-mono);
+  color: #111;
+  background: linear-gradient(#fff6cf, #e5d48e);
+}
+
+.th-grp.off,
+.strip-grp.off {
+  color: #777;
+  background: linear-gradient(#ddd, #aaa);
+  text-decoration: line-through;
+}
+
+/* Im Kanalzug als Etikett auf dem Farbstreifen: kostet keine Höhe */
+.strip-grp {
+  position: absolute;
+  z-index: 2;
+  top: 0;
+  left: 50%;
+  transform: translateX(-50%);
+  height: 14px;
+  min-width: 20px;
+  font-size: 11px;
+  line-height: 12px;
+}
+
+/* Größere Trefferfläche für den Finger */
+.strip-grp::before {
+  content: '';
+  position: absolute;
+  inset: -6px -10px;
+}
+
+/* Ordnerzeile im Edit-Fenster */
+.track-row.folder-row {
+  background: repeating-linear-gradient(135deg, #8f939b 0 6px, #979ba3 6px 12px);
+}
+
+.track-row.folder-row .track-head {
+  background: linear-gradient(90deg, #b9bdc6, #9da2ad);
+}
+
+.track-row.folder-row.selected .track-head {
+  background: linear-gradient(90deg, #d8dbe3, #b6bccb);
+}
+
+.th-fold {
+  flex-shrink: 0;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #444;
+  border-radius: 2px;
+  font-size: 13px;
+  line-height: 1;
+  background: linear-gradient(#efefec, #b8b8b5);
+}
+
+.th-kind {
+  flex-shrink: 0;
+  align-self: center;
+  width: 28px;
+  padding: 2px 0;
+  text-align: center;
+  font: bold 9px var(--font-ui);
+  font-style: normal;
+  color: #e8e2cf;
+  background: #5a4a7a;
+  border-radius: 2px;
+}
+
+.track-row.folder-row .th-name {
+  font-size: 15px;
+}
+
+.th-btns .th-members {
+  background: linear-gradient(#efefec, #b8b8b5);
+  color: #222;
+}
+
+.led-meter.off {
+  opacity: 0.35;
+}
+
+/* Spuren in einem Ordner: Streifen in der Ordnerfarbe am Spurkopf, leicht eingerückt */
+.track-row.in-folder .th-color {
+  border-left: 5px solid var(--fc, #7d6bb0);
+}
+
+/* Übersicht der Clips im Ordner */
+.folder-lane .folder-span {
+  position: absolute;
+  top: 30%;
+  bottom: 30%;
+  background: color-mix(in srgb, var(--c) 45%, #e8e8e8);
+  border: 1px solid #333;
+  border-radius: 2px;
+  opacity: 0.85;
+  pointer-events: none;
+}
+
+/* Clips, die über die Edit-Gruppe mit dem gewählten Clip mitgehen */
+.clip.linked {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px #3b4f7a;
+}
+
+/* Routing-Ordner (Subgruppe) im Mixer: eigener Kanalzug in etwas kühlerem Blech */
+.strip-bus {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 2px),
+    linear-gradient(90deg, #3d4152, #535a70 12%, #4a5064 50%, #3d4254 88%, #31354a);
+}
+
+.hw-btn.btn-bustag {
+  opacity: 1;
+  cursor: default;
+}
+
+.hw-btn.btn-bustag span {
+  color: #b9b2e0;
+}
+
+/* Kanalzüge, die in einen Routing-Ordner laufen: Unterstrich in der Ordnerfarbe */
+.strip.in-bus .strip-color {
+  box-shadow: 0 0 4px var(--c, #ccc), 0 3px 0 var(--fc, #8d93a3);
+}
+
+/* Dialog: Gruppe/Ordner mit Häkchenliste der Spuren */
+.member-head {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.member-name {
+  flex: 1 1 140px;
+}
+
+.member-opts {
+  display: flex;
+  gap: 4px;
+}
+
+.member-opts .bounce-opt {
+  min-height: 40px;
+  padding: 0 8px;
+}
+
+.member-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(118px, 1fr));
+  gap: 4px;
+  max-height: min(40vh, 220px);
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.member-item {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 34px;
+  padding: 2px 6px;
+  border: 1px solid #555;
+  border-left: 6px solid var(--c);
+  border-radius: 2px;
+  background: linear-gradient(#efefec, #c8c8c5);
+  font: bold 12px var(--font-ui);
+  text-align: left;
+}
+
+.member-item i {
+  flex-shrink: 0;
+  width: 14px;
+  height: 14px;
+  border: 1px solid #333;
+  background: #fff;
+}
+
+.member-item.on {
+  background: linear-gradient(#ffe9a8, #e2b84a);
+}
+
+.member-item.on i {
+  background: #1d2a0b;
+  box-shadow: inset 0 0 0 2px #fff;
+}
+
+.member-item span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.member-item small {
+  flex-shrink: 0;
+  font-size: 9px;
+  color: #555;
+}
+
+.member-empty {
+  padding: 8px;
+  font-size: 12px;
+}
+
+.member-hint {
+  margin: 6px 0;
+  font-size: 12px;
+}
+
+.member-gap {
+  flex: 1;
+}
+
+@media (max-height: 480px) {
+  .member-box {
+    width: min(720px, calc(100% - 16px));
+  }
+
+  .member-list {
+    max-height: 32vh;
+  }
+
+  .member-hint {
+    margin: 4px 0;
+    font-size: 11px;
+  }
+}

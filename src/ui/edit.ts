@@ -11,7 +11,9 @@ import { activeUnits } from '../fx/registry';
 import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
 import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
-import { dbToGain, visibleTracks } from '../model';
+import { dbToGain, folderMembers, shownTracks } from '../model';
+import { folderDialog, groupMenu } from './groups';
+import type { ClipLink } from '../app';
 import { chooseNewTrack, hiddenMenu, trackMenu } from './trackmenu';
 import { GRID_VALUES, type GridLine, formatBBT, gridLines } from '../grid';
 import { MAX_REPEAT } from '../clips';
@@ -55,6 +57,8 @@ export class EditWindow {
   private scrollToEnd = false;
   private tileCache = new Map<string, HTMLCanvasElement>();
   private tileFrame: number | null = null;
+  /** Clips, die über die Edit-Gruppe mit dem gewählten Clip mitgehen (werden mit markiert) */
+  private linkedSel = new Set<string>();
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -125,7 +129,7 @@ export class EditWindow {
   private trackAt(clientY: number): Track | undefined {
     const r = this.lanes.getBoundingClientRect();
     const i = Math.floor((clientY - r.top) / this.trackH);
-    return visibleTracks(this.app.project)[i];
+    return shownTracks(this.app.project)[i];
   }
 
   render(): void {
@@ -135,10 +139,13 @@ export class EditWindow {
     this.content.style.width = `${HEADER_W + total}px`;
     // Spurhöhe so wählen, dass 4 Spuren den Bildschirm füllen, aber nie zu klein für Finger
     const avail = this.scroller.clientHeight - RULER_H;
-    const shown = visibleTracks(project);
+    const shown = shownTracks(project);
+    this.linkedSel = new Set(this.app.linkedClips(ui.selectedClipId).map((x) => x.clip.id));
     this.trackH = Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, shown.length))));
     this.lanes.innerHTML = '';
-    shown.forEach((t, i) => this.lanes.append(this.renderTrack(t, i)));
+    // Spurnummern zählen wie im Mixer alle sichtbaren Spuren, auch die eingeklappter Ordner
+    const numbered = project.tracks.filter((t) => !t.hidden && t.kind !== 'folder');
+    shown.forEach((t) => this.lanes.append(this.renderTrack(t, numbered.indexOf(t))));
     const add = document.createElement('button');
     add.className = 'add-track hw-flat';
     add.textContent = '+ Neue Spur';
@@ -149,7 +156,7 @@ export class EditWindow {
     };
     add.style.width = `${HEADER_W}px`;
     this.lanes.append(add);
-    const hidden = project.tracks.length - shown.length;
+    const hidden = project.tracks.filter((t) => t.hidden).length;
     if (hidden) {
       // Ausgeblendete Spuren (z. B. Originale nach Bounce in Place): antippen zum Einblenden
       const hb = document.createElement('button');
@@ -190,7 +197,7 @@ export class EditWindow {
       el.style.left = `${c.start * this.px}px`;
       el.style.width = `${Math.max(2, c.duration * this.px)}px`;
     });
-    this.lanes.querySelectorAll<HTMLElement>('.xfade').forEach((el) => {
+    this.lanes.querySelectorAll<HTMLElement>('.xfade, .folder-span').forEach((el) => {
       el.style.left = `${Number(el.dataset.from) * this.px}px`;
       el.style.width = `${Number(el.dataset.len) * this.px}px`;
     });
@@ -217,9 +224,12 @@ export class EditWindow {
   private renderTrack(t: Track, index: number): HTMLElement {
     const { ui } = this.app;
     const row = document.createElement('div');
-    row.className = 'track-row' + (ui.selectedTrackId === t.id ? ' selected' : '');
+    const folder = t.kind === 'folder';
+    row.className = 'track-row' + (ui.selectedTrackId === t.id ? ' selected' : '') + (folder ? ' folder-row' : '') + (t.folderId ? ' in-folder' : '');
     row.style.height = `${this.trackH}px`;
     row.style.setProperty('--c', t.color);
+    const parent = t.folderId ? this.app.track(t.folderId) : undefined;
+    if (parent) row.style.setProperty('--fc', parent.color);
     row.dataset.track = t.id;
 
     const head = document.createElement('div');
@@ -229,10 +239,36 @@ export class EditWindow {
     this.meters.set(t.id, meter);
     const view = ui.autoView[t.id];
     const muted = this.app.liveValue(t, 'mute') >= 0.5;
-    head.innerHTML = `<div class="th-color"></div>
+    const g = this.app.group(t.groupId);
+    const grp = g ? `<button class="th-grp ${g.on ? '' : 'off'}" data-act="grp" title="Gruppe ${escapeHtml(g.name)}${g.on ? '' : ' (aus)'}">${this.app.groupLetter(t)}</button>` : '';
+    if (folder) {
+      const n = folderMembers(this.app.project, t.id).length;
+      head.innerHTML = `<div class="th-color"></div>
+        <div class="th-main">
+          <div class="th-top">
+            <button class="th-fold" data-act="fold" title="${t.collapsed ? 'Aufklappen' : 'Zuklappen'}" aria-label="${t.collapsed ? 'Ordner aufklappen' : 'Ordner zuklappen'}">${t.collapsed ? '▸' : '▾'}</button>
+            ${grp}
+            <button class="th-name" data-act="menu" title="${t.bus ? 'Routing-Ordner' : 'Ordner'}: Menü (Bearbeiten, Löschen)">${escapeHtml(t.name)}</button>
+            ${t.bus ? `<button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Spurübersicht oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>` : ''}
+          </div>
+          <div class="th-btns">
+            <i class="th-kind" title="${t.bus ? 'Routing-Ordner mit eigenem Kanalzug' : 'Ordner (nur Ordnung)'}">${t.bus ? 'BUS' : 'DIR'}</i>
+            <button class="mini solo ${t.solo ? 'on' : ''}" data-act="solo" title="Solo für alle Spuren im Ordner">S</button>
+            <button class="mini mute ${muted ? 'on' : ''}" data-act="mute" title="Mute für alle Spuren im Ordner">M</button>
+            ${
+              t.bus
+                ? `<button class="mini fx ${activeUnits(t.fx) ? 'on' : ''}" data-act="fx" title="FX-Rack des Ordners">FX</button>
+                   <button class="th-auto auto-${t.auto.mode}" data-act="auto" title="Automationsmodus">${AUTO_MODE_LABEL[t.auto.mode]}</button>`
+                : `<button class="th-auto th-members" data-act="members" title="Spuren im Ordner wählen">${n} ${n === 1 ? 'SPUR' : 'SPUREN'}</button>`
+            }
+          </div>
+        </div>`;
+    } else {
+      head.innerHTML = `<div class="th-color"></div>
       <div class="th-main">
         <div class="th-top">
-          <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Bounce in Place, Ausblenden"><b>${index + 1}</b>${t.stereo ? '<i class="th-st">ST</i>' : ''} ${escapeHtml(t.name)}</button>
+          ${grp}
+          <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden">${grp ? '' : `<b>${index + 1}</b>`}${t.stereo ? '<i class="th-st">ST</i>' : ''} ${escapeHtml(t.name)}</button>
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
           <button class="mini del" data-act="del" title="Spur löschen">✕</button>
         </div>
@@ -244,19 +280,17 @@ export class EditWindow {
           <button class="th-auto auto-${t.auto.mode}" data-act="auto" title="Automationsmodus">${AUTO_MODE_LABEL[t.auto.mode]}</button>
         </div>
       </div>`;
+    }
     head.append(meter.el);
+    meter.el.classList.toggle('off', folder && !t.bus);
     head.addEventListener('pointerdown', (e) => e.stopPropagation());
     head.addEventListener('click', (e) => {
-      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      const btn = (e.target as HTMLElement).closest('button');
+      const act = btn?.dataset.act;
       if (act === 'rec') this.app.toggleArm(t.id);
-      else if (act === 'solo') {
-        t.solo = !t.solo;
-        this.app.changed(true);
-      } else if (act === 'mute') {
-        if (this.app.autoToggleMute(t.id)) return;
-        t.mute = !t.mute;
-        this.app.changed(true);
-      } else if (act === 'view') {
+      else if (act === 'solo') this.app.toggleSolo(t.id);
+      else if (act === 'mute') this.app.toggleMute(t.id);
+      else if (act === 'view') {
         void chooseView(this.app, e.target as HTMLElement, t.id);
       } else if (act === 'auto') {
         void chooseMode(this.app, e.target as HTMLElement, t.id);
@@ -264,6 +298,12 @@ export class EditWindow {
         this.onFx(t.id);
       } else if (act === 'del') {
         void confirmRemoveTrack(this.app, t.id);
+      } else if (act === 'fold') {
+        this.app.toggleFolder(t.id);
+      } else if (act === 'members') {
+        void folderDialog(this.app, t.id);
+      } else if (act === 'grp') {
+        void groupMenu(this.app, btn!, t.id);
       } else if (act === 'menu') {
         this.app.ui.selectedTrackId = t.id;
         void trackMenu(this.app, e.target as HTMLElement, t.id);
@@ -275,9 +315,47 @@ export class EditWindow {
 
     const lane = document.createElement('div');
     lane.className = 'lane';
-    this.fillLane(lane, t);
+    if (folder) this.fillFolderLane(lane, t);
+    else this.fillLane(lane, t);
     row.append(head, lane);
     return row;
+  }
+
+  /**
+   * Spur eines Ordners: Überblick, wo seine Spuren Clips haben (zusammengefasste Bereiche), damit
+   * man auch zugeklappt sieht, wo etwas passiert.
+   */
+  private fillFolderLane(lane: HTMLElement, f: Track): void {
+    lane.innerHTML = '';
+    lane.classList.add('folder-lane');
+    const spans = folderMembers(this.app.project, f.id)
+      .filter((t) => !t.hidden)
+      .flatMap((t) => t.clips.map((c) => [c.start, c.start + c.duration] as [number, number]))
+      .sort((a, b) => a[0] - b[0]);
+    const merged: [number, number][] = [];
+    for (const sp of spans) {
+      const last = merged[merged.length - 1];
+      if (last && sp[0] <= last[1] + 0.05) last[1] = Math.max(last[1], sp[1]);
+      else merged.push([...sp]);
+    }
+    for (const [a, b] of merged) {
+      const el = document.createElement('div');
+      el.className = 'folder-span';
+      el.dataset.from = String(a);
+      el.dataset.len = String(b - a);
+      el.style.left = `${a * this.px}px`;
+      el.style.width = `${Math.max(2, (b - a) * this.px)}px`;
+      lane.append(el);
+    }
+    // Routing-Ordner: Automation des Kanalzugs (Fader, Pan, Mute, Sends) wie bei einer Spur
+    const view = f.bus ? this.app.ui.autoView[f.id] : undefined;
+    lane.classList.toggle('auto-view', !!view);
+    if (view) {
+      const cv = document.createElement('canvas');
+      cv.className = 'auto-canvas';
+      cv.dataset.track = f.id;
+      lane.append(cv);
+    }
   }
 
   /** Clips einer Spur samt Fades und Crossfades zeichnen (spätere Clips liegen oben). */
@@ -383,6 +461,7 @@ export class EditWindow {
 
   /** Nur eine Spur neu aufbauen (beim Ziehen von Fades und Clip-Gain). */
   private refreshTrack(t: Track): void {
+    this.linkedSel = new Set(this.app.linkedClips(this.app.ui.selectedClipId).map((x) => x.clip.id));
     const lane = this.lanes.querySelector<HTMLElement>(`[data-track="${t.id}"] .lane`);
     if (!lane) return;
     this.fillLane(lane, t);
@@ -392,7 +471,7 @@ export class EditWindow {
   private renderClip(c: Clip, f: Fades, crossed: Set<string>): HTMLElement {
     const selected = this.app.ui.selectedClipId === c.id;
     const el = document.createElement('div');
-    el.className = 'clip' + (selected ? ' selected' : '');
+    el.className = 'clip' + (selected ? ' selected' : this.linkedSel.has(c.id) ? ' linked' : '');
     el.dataset.clip = c.id;
     el.style.left = `${c.start * this.px}px`;
     el.style.width = `${Math.max(2, c.duration * this.px)}px`;
@@ -829,7 +908,7 @@ export class EditWindow {
     }
     if (this.app.automationWriting) this.drawAutomation();
     // Nur die Meter der sichtbaren Spuren zeichnen (bei vielen Spuren liegt der Rest außerhalb)
-    const tracks = visibleTracks(this.app.project);
+    const tracks = shownTracks(this.app.project);
     const top = this.scroller.scrollTop;
     const first = Math.max(0, Math.floor(top / this.trackH) - 1);
     const last = Math.min(tracks.length, Math.ceil((top + this.scroller.clientHeight) / this.trackH) + 1);
@@ -860,7 +939,7 @@ export class EditWindow {
     /** Fade-, Crossfade- oder Clip-Gain-Griff, der gerade gezogen wird */
     let ce: ClipEdit | null = null;
     let start = { x: 0, y: 0, sl: 0, st: 0 };
-    let drag: { clip: Clip; el: HTMLElement; startTime: number; grabTime: number } | null = null;
+    let drag: { clip: Clip; el: HTMLElement; startTime: number; grabTime: number; link?: ClipLink; els: Map<string, HTMLElement> } | null = null;
     let pinch = { dist: 0, px: 0, time: 0, midX: 0, midY: 0, st: 0 };
     /** Was im Lineal angefasst wurde */
     let rul: RulerGrab | null = null;
@@ -973,11 +1052,19 @@ export class EditWindow {
       if (clipEl && this.app.ui.tool === 'grab' && !this.app.engine.recording) {
         const found = this.app.findClip(clipEl.dataset.clip!);
         if (found) {
-          drag = { clip: found.clip, el: clipEl, startTime: found.clip.start, grabTime: this.timeAt(e.clientX) };
+          // Edit-Gruppe: die Clips im selben Bereich auf den anderen Spuren gehen mit
+          const link = this.app.clipLink(found.clip.id);
+          const els = new Map<string, HTMLElement>();
+          for (const l of link?.clips ?? []) {
+            const x = this.lanes.querySelector<HTMLElement>(`.clip[data-clip="${l.clip.id}"]`);
+            if (x) els.set(l.clip.id, x);
+          }
+          drag = { clip: found.clip, el: clipEl, startTime: found.clip.start, grabTime: this.timeAt(e.clientX), link, els };
           this.app.ui.selectedClipId = found.clip.id;
           this.app.ui.selectedTrackId = found.track.id;
-          this.lanes.querySelectorAll('.clip.selected').forEach((x) => x.classList.remove('selected'));
+          this.lanes.querySelectorAll('.clip.selected, .clip.linked').forEach((x) => x.classList.remove('selected', 'linked'));
           clipEl.classList.add('selected');
+          for (const x of els.values()) x.classList.add('linked');
         }
       }
     });
@@ -1044,10 +1131,16 @@ export class EditWindow {
         this.app.setLoop(normalizeRange(a, this.app.snap(this.timeAt(e.clientX))), false);
       } else if (mode === 'clip' && drag) {
         const t = this.app.snap(drag.startTime + this.timeAt(e.clientX) - drag.grabTime);
-        const target = this.trackAt(e.clientY);
+        // Gruppen-Clips bleiben auf ihren Spuren; auf einen Ordner lässt sich nichts legen
+        const over = drag.link ? undefined : this.trackAt(e.clientY);
+        const target = over && over.kind !== 'folder' ? over : undefined;
         const before = this.app.findClip(drag.clip.id)?.track;
-        this.app.moveClip(drag.clip.id, t, target?.id ?? before!.id);
+        this.app.moveClip(drag.clip.id, t, target?.id ?? before!.id, drag.link);
         drag.el.style.left = `${drag.clip.start * this.px}px`;
+        for (const l of drag.link?.clips ?? []) {
+          const x = drag.els.get(l.clip.id);
+          if (x) x.style.left = `${l.clip.start * this.px}px`;
+        }
         if (this.app.ui.grid) {
           this.snapLine = drag.clip.start;
           this.drawGrid();
@@ -1105,7 +1198,7 @@ export class EditWindow {
       } else if (mode === 'tap' && e.type === 'pointerup') this.tap(e);
       autoTap = null;
       this.snapLine = null;
-      if (mode === 'clip' && drag) this.app.commitMove(drag.clip.id);
+      if (mode === 'clip' && drag) this.app.commitMove(drag.clip.id, drag.link);
       else this.drawGrid();
       drag = null;
       mode = 'none';
