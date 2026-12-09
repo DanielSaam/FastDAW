@@ -1,7 +1,7 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
 import { AudioEngine } from './audio/engine';
 import { download, encodeWav, renderMix } from './audio/export';
-import { type Clip, type Project, type Track, MAX_TRACKS, createProject, createTrack, normalizeProject, uid } from './model';
+import { type Clip, type Project, type Track, MAX_TRACKS, TRACK_WARN, createProject, createTrack, nextTrackIndex, normalizeProject, uid } from './model';
 import * as db from './storage/db';
 import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
 import { requestPersistence } from './storage/persist';
@@ -407,26 +407,39 @@ export class App {
 
   // ---------- Spuren ----------
 
-  addTrack(): void {
+  addTrack(): Track | null {
     if (this.project.tracks.length >= MAX_TRACKS) {
       this.setStatus(`Maximal ${MAX_TRACKS} Spuren`);
-      return;
+      return null;
     }
-    const used = new Set(this.project.tracks.map((t) => t.name));
-    let i = this.project.tracks.length;
-    while (used.has(`Audio ${i + 1}`)) i++;
-    const t = createTrack(i);
+    const t = createTrack(nextTrackIndex(this.project.tracks));
     this.project.tracks.push(t);
     this.ui.selectedTrackId = t.id;
+    const n = this.project.tracks.length;
+    // Weiche Grenze: nur ein Hinweis, die Spur wird trotzdem angelegt
+    if (n === TRACK_WARN || (n > TRACK_WARN && n % 8 === 0)) {
+      this.setStatus(`${n} Spuren: mit viel EQ und Kompressor kann es auf schwächeren Handys knacksen`);
+    }
     this.changed(true);
+    return t;
   }
 
-  removeTrack(id: string): void {
-    if (this.engine.playing) return;
-    this.project.tracks = this.project.tracks.filter((t) => t.id !== id);
-    if (this.ui.selectedTrackId === id) this.ui.selectedTrackId = this.project.tracks[0]?.id ?? null;
+  /** Spur samt Clips löschen. Während einer Aufnahme gesperrt. */
+  removeTrack(id: string): boolean {
+    if (this.engine.recording) {
+      this.setStatus('Während der Aufnahme kann keine Spur gelöscht werden');
+      return false;
+    }
+    const i = this.project.tracks.findIndex((t) => t.id === id);
+    if (i < 0) return false;
+    this.project.tracks.splice(i, 1);
+    if (this.ui.selectedTrackId === id) {
+      this.ui.selectedTrackId = this.project.tracks[Math.min(i, this.project.tracks.length - 1)]?.id ?? null;
+    }
+    if (this.ui.selectedClipId && !this.findClip(this.ui.selectedClipId)) this.ui.selectedClipId = null;
     this.changed(true);
     this.pruneAudio();
+    return true;
   }
 
   // ---------- Clips ----------
@@ -510,11 +523,11 @@ export class App {
 
   async importFiles(files: FileList | File[]): Promise<void> {
     await this.engine.resume();
-    let track = this.track(this.ui.selectedTrackId) ?? this.project.tracks[0];
+    let track: Track | undefined | null = this.track(this.ui.selectedTrackId) ?? this.project.tracks[0];
     for (const file of Array.from(files)) {
       if (!track) {
-        this.addTrack();
-        track = this.project.tracks[this.project.tracks.length - 1];
+        track = this.addTrack();
+        if (!track) break;
       }
       try {
         this.setStatus(`Importiere ${file.name}…`, true);

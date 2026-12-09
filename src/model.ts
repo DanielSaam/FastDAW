@@ -57,7 +57,23 @@ export interface Project {
   sections: Section[];
 }
 
-export const MAX_TRACKS = 8;
+/**
+ * Ab dieser Spuranzahl weist die App darauf hin, dass es auf schwächeren Handys eng werden kann
+ * (gemessen mit scripts/bench-tracks.mjs, siehe README). Kein festes Limit: wie viele Spuren
+ * gehen, hängt vom Gerät ab.
+ */
+export const TRACK_WARN = 16;
+
+/** Technische Obergrenze, nur gegen versehentliches Dauertippen. */
+export const MAX_TRACKS = 64;
+
+/** Nächster freier Standardname "Audio n" (wie in Pro Tools, Lücken werden nicht aufgefüllt). */
+export function nextTrackIndex(tracks: readonly Pick<Track, 'name'>[]): number {
+  const used = new Set(tracks.map((t) => t.name));
+  let i = tracks.length;
+  while (used.has(`Audio ${i + 1}`)) i++;
+  return i;
+}
 
 // Farben wie die Farbstreifen über den Kanalzügen
 export const TRACK_COLORS = [

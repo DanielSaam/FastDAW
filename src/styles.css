@@ -1299,6 +1299,14 @@ textarea {
   max-width: none;
   margin-left: 10px;
   border-left: 3px solid #15171a;
+  /* Bei vielen Kanälen bleibt die Master-Sektion rechts stehen, die Kanäle laufen darunter durch */
+  position: sticky;
+  right: 0;
+  z-index: 2;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.15),
+    -10px 0 0 #2a2d31,
+    -14px 0 10px rgba(0, 0, 0, 0.5);
   background:
     repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 2px),
     linear-gradient(90deg, #4c4740, #625c52 12%, #575148 50%, #49443c 88%, #3a3631);
@@ -2173,4 +2181,45 @@ textarea {
   .rotate-hint div {
     font-size: 64px;
   }
+}
+
+/* Bestätigungsdialog (Spur löschen) */
+.confirm-detail {
+  margin-bottom: 10px;
+  font-size: 13px;
+}
+
+.confirm-row {
+  justify-content: flex-end;
+}
+
+/* Leerer Einschub am Ende der Kanalzüge: neuen Kanal anlegen */
+.strip-add {
+  flex: 0 0 52px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-left: 1px;
+  border: 1px dashed #6e747c;
+  background: repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 3px), #2c2f34;
+  color: #a9adb3;
+  font: bold 10px var(--font-ui);
+  letter-spacing: 2px;
+}
+
+.strip-add b {
+  font-size: 26px;
+  line-height: 1;
+  letter-spacing: 0;
+}
+
+.strip-add span {
+  writing-mode: vertical-rl;
+}
+
+.strip-add:active {
+  background: #3a3e44;
+  color: #fff;
 }

@@ -4,7 +4,8 @@ import type { Track } from '../model';
 import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
 import { CompModule, CompPanel } from './comp';
 import { EqModule, EqPanel } from './eq';
-import { renameDialog } from './rename';
+import { DELETE, renameDialog } from './rename';
+import { confirmRemoveTrack } from './confirm';
 
 interface Strip {
   track: Track;
@@ -42,6 +43,11 @@ export class MixWindow {
   private masterFader: Fader;
   private masterLcd: HTMLElement;
   private key = '';
+  private addBtn: HTMLButtonElement;
+  /** Kanalzüge, die gerade im sichtbaren Bereich liegen: nur deren Meter werden gezeichnet */
+  private visible = new Set<Element>();
+  private observer: IntersectionObserver;
+  private scrollToEnd = false;
   /** Große EQ-Ansicht für einen Kanal */
   readonly eqPanel: EqPanel;
   /** Große Dynamics-Ansicht für einen Kanal */
@@ -81,6 +87,27 @@ export class MixWindow {
     const bed = document.createElement('div');
     bed.className = 'console-bed';
     bed.append(this.stripsEl, master);
+    this.observer = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.isIntersecting) this.visible.add(e.target);
+          else this.visible.delete(e.target);
+        }
+      },
+      { root: bed },
+    );
+
+    // Leerer Einschub am Ende der Kanalzüge: antippen legt einen neuen Kanal an
+    this.addBtn = document.createElement('button');
+    this.addBtn.className = 'strip-add';
+    this.addBtn.title = 'Neue Spur';
+    this.addBtn.setAttribute('aria-label', 'Neue Spur');
+    this.addBtn.innerHTML = '<b>+</b><span>KANAL</span>';
+    this.addBtn.onclick = () => {
+      // Flag vorher setzen: addTrack rendert sofort neu
+      this.scrollToEnd = true;
+      if (!app.addTrack()) this.scrollToEnd = false;
+    };
     const brand = document.createElement('div');
     brand.className = 'console-brand';
     brand.innerHTML = '<span>FASTDAW</span><small>SERIES 8 · CONSOLE</small>';
@@ -95,8 +122,20 @@ export class MixWindow {
     if (key !== this.key) {
       this.key = key;
       this.stripsEl.innerHTML = '';
+      this.observer.disconnect();
+      this.visible.clear();
       this.strips = p.tracks.map((t, i) => this.buildStrip(t, i));
-      for (const s of this.strips) this.stripsEl.append(s.el);
+      for (const s of this.strips) {
+        this.stripsEl.append(s.el);
+        this.observer.observe(s.el);
+      }
+      this.stripsEl.append(this.addBtn);
+      if (this.scrollToEnd) {
+        this.scrollToEnd = false;
+        // Ganz nach rechts: der neue Kanal steht dann direkt links neben dem Master
+        const bed = this.stripsEl.parentElement!;
+        requestAnimationFrame(() => (bed.scrollLeft = bed.scrollWidth));
+      }
     }
     for (const s of this.strips) {
       const t = p.tracks.find((x) => x.id === s.track.id)!;
@@ -191,7 +230,11 @@ export class MixWindow {
       app.changed();
     };
     name.onclick = async () => {
-      const v = await renameDialog(`Kanal ${index + 1} umbenennen`, strip.track.name);
+      const v = await renameDialog(`Kanal ${index + 1} umbenennen`, strip.track.name, { maxLength: 12, deletable: true });
+      if (v === DELETE) {
+        await confirmRemoveTrack(app, strip.track.id);
+        return;
+      }
       if (!v) return;
       strip.track.name = v;
       app.changed(true);
@@ -203,6 +246,8 @@ export class MixWindow {
   tick(dt: number): void {
     const e = this.app.engine;
     for (const s of this.strips) {
+      // Bei vielen Spuren liegen die meisten Kanalzüge außerhalb: deren Meter nicht zeichnen
+      if (!this.visible.has(s.el)) continue;
       const a = s.track.armed && e.micOpen ? e.inputMeter : e.meterFor(s.track.id) ?? null;
       s.vu.update(a, dt);
       s.dyn.meter(e.gainReduction(s.track.id), dt);

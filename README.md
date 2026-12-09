@@ -35,7 +35,10 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
 ## Funktionen (MVP)
 
-- **Edit-Fenster**: bis zu 8 Spuren, Clips mit Wellenform, Lineal in Takten, Edit-Cursor und Playhead
+- **Spuren**: kein festes Limit. **+ Neue Spur** im Edit-Fenster bzw. der **+ KANAL**-Einschub rechts im Mixer legt eine
+  Spur an; löschen mit **✕** im Spurkopf oder im Scribble-Strip-Dialog (**Löschen**), jeweils mit Rückfrage wie in
+  Pro Tools. Ab 16 Spuren kommt ein Hinweis, dass es auf schwächeren Handys eng werden kann (siehe *Performance*)
+- **Edit-Fenster**: Clips mit Wellenform, Lineal in Takten, Edit-Cursor und Playhead
   - Grabber (Clips verschieben, auch zwischen Spuren) und Selector (Cursor setzen)
   - Slip/Grid (Einrasten auf Taktschläge), Clip am Cursor trennen, Clip löschen
   - Ein Finger scrollt, zwei Finger zoomen (Pinch), Strg+Mausrad zoomt am Desktop
@@ -114,10 +117,33 @@ src/
   ui/transport.ts     Obere Leiste mit Transport und Zähler
   ui/session.ts       Session-Menü
   ui/locations.ts     Memory Locations (Marker- und Abschnittsliste)
+  ui/confirm.ts       Bestätigungsdialog (Spur löschen)
+scripts/
+  bench-tracks.mjs    Performance-Messung mit 8–32 Spuren
 public/
   recorder-worklet.js AudioWorklet für die Aufnahme
   sw.js               Service Worker (Offline-Cache)
 ```
+
+## Performance bei vielen Spuren
+
+Gemessen mit `node scripts/bench-tracks.mjs` (Dev-Server muss laufen). Jede Spur spielt einen Clip ab.
+„Audio“ ist die Rechenzeit der Kanalzüge im Verhältnis zur Echtzeit auf **einem** Desktop-Kern (Offline-Rendering
+mit denselben EQ-/Kompressor-Ketten wie live). „EQ+Comp“ = Hochpass, alle vier Bänder verstellt, Kompressor an.
+Die Bildrate wurde mit 6x gedrosselter CPU gemessen.
+
+| Spuren | Audio, EQ flach + Comp aus | Audio, EQ+Comp | Mixer fps (6x gedrosselt) | Edit fps (6x gedrosselt) |
+|---:|---:|---:|---:|---:|
+| 8  | 1,4 % | 5 %  | 58 | 60 |
+| 16 | 2,8 % | 11 % | 59 | 59 |
+| 24 | 4,6 % | 18 % | 42–49 | 50–56 |
+| 32 | 7,2 % | 25–28 % | 48–51 | 37–50 |
+
+Ein schwächeres Android-Handy rechnet grob 3- bis 5-mal langsamer als ein Desktop-Kern, und der Audiothread sollte
+unter etwa 60 % bleiben. Daraus folgt: **16 Spuren mit vollem EQ und Kompressor** gehen auch auf schwachen Geräten,
+**24** wird dort eng, **32** voll bearbeitete Spuren eher nur auf guten Handys. Spuren mit flachem EQ und
+ausgeschaltetem Kompressor kosten fast nichts: Bänder auf 0 dB, ein ausgeschalteter Hochpass und ein ausgeschalteter
+Kompressor werden aus der Kette genommen und rechnen nicht mit. Meter werden nur für sichtbare Kanäle gezeichnet.
 
 ## Bekannte Grenzen
 
