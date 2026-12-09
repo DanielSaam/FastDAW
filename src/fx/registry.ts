@@ -5,10 +5,11 @@
 import type { FxDef, FxParamDef, FxUnit } from './types';
 import { TAPE } from './tape';
 import { TUBE } from './tube';
+import { PROGEQ } from './progeq';
 
 export type { FxDef, FxParamDef, FxUnit } from './types';
 
-export const FX_REGISTRY: readonly FxDef[] = [TAPE, TUBE];
+export const FX_REGISTRY: readonly FxDef[] = [TAPE, TUBE, PROGEQ];
 
 /** Plätze im Rack einer Spur */
 export const MAX_FX = 6;

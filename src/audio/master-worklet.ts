@@ -1,0 +1,77 @@
+// AudioWorklet mit Bus-Kompressor und Limiter der Master-Sektion. Vite bündelt diese Datei samt
+// masterdsp.ts zu einem eigenen Skript (siehe masterchain.ts, Import mit ?worker&url).
+//
+// Reglerwerte kommen beim Anlegen über processorOptions (wichtig für den Export: dort muss der
+// erste Block schon stimmen) und danach per Nachricht. Bei report = true schickt der Prozessor
+// etwa 30-mal pro Sekunde die Pegelreduktion für die Anzeige zurück.
+import { BusCompDsp, LimiterDsp } from './masterdsp';
+
+declare const sampleRate: number;
+declare function registerProcessor(name: string, ctor: unknown): void;
+declare class AudioWorkletProcessor {
+  readonly port: MessagePort;
+  constructor(options?: unknown);
+}
+
+interface Options<P> {
+  processorOptions: { params: P; report: boolean };
+}
+
+interface Dsp<P> {
+  set(p: P): void;
+  reset(): void;
+  process(l: Float32Array, r: Float32Array, n: number): number;
+}
+
+function makeProcessor<P>(create: () => Dsp<P>) {
+  return class extends AudioWorkletProcessor {
+    private dsp: Dsp<P>;
+    private report: boolean;
+    private idle = true;
+    private gr = 0;
+    private count = 0;
+    private every = Math.round(sampleRate / 30);
+
+    constructor(options: Options<P>) {
+      super(options);
+      this.dsp = create();
+      this.dsp.set(options.processorOptions.params);
+      this.dsp.reset();
+      this.report = options.processorOptions.report;
+      this.port.onmessage = (e: MessageEvent<P>) => this.dsp.set(e.data);
+    }
+
+    process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+      const inp = inputs[0];
+      const out = outputs[0];
+      // Überbrückt: Eingang abgesteckt, nichts zu tun (kostet so gut wie keine Rechenzeit)
+      if (!inp || inp.length === 0) {
+        if (!this.idle) {
+          this.idle = true;
+          this.dsp.reset();
+          if (this.report) this.port.postMessage(0);
+        }
+        return true;
+      }
+      this.idle = false;
+      const l = out[0];
+      const r = out[1] ?? out[0];
+      l.set(inp[0]);
+      if (r !== l) r.set(inp[1] ?? inp[0]);
+      const gr = this.dsp.process(l, r, l.length);
+      if (this.report) {
+        if (gr > this.gr) this.gr = gr;
+        this.count += l.length;
+        if (this.count >= this.every) {
+          this.port.postMessage(this.gr);
+          this.gr = 0;
+          this.count = 0;
+        }
+      }
+      return true;
+    }
+  };
+}
+
+registerProcessor('bus-comp', makeProcessor(() => new BusCompDsp(sampleRate)));
+registerProcessor('bus-limiter', makeProcessor(() => new LimiterDsp(sampleRate)));

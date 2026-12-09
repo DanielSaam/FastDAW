@@ -3,6 +3,7 @@
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
 import { type FxUnit, normalizeRack } from './fx/registry';
+import { type MasterBus, createMaster, normalizeMaster } from './master';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
 
 export interface Clip {
@@ -43,6 +44,8 @@ export interface Project {
   bpm: number;
   beatsPerBar: number;
   masterDb: number;
+  /** Master-Sektion: Bus-Kompressor, FX-Rack, Stereobreite, Limiter */
+  master: MasterBus;
   tracks: Track[];
   /** Manueller Latenzausgleich in ms. null = automatisch schätzen */
   latencyMs: number | null;
@@ -112,6 +115,7 @@ export function createProject(): Project {
     bpm: 120,
     beatsPerBar: 4,
     masterDb: 0,
+    master: createMaster(),
     tracks: [0, 1, 2, 3].map(createTrack),
     latencyMs: null,
     metronome: false,
@@ -147,6 +151,7 @@ export function isAudible(p: Project, t: Track): boolean {
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
   p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx) }));
+  p.master = normalizeMaster(saved.master);
   p.loop = normalizeLoop(p.loop);
   p.loopOn = !!p.loopOn && p.loop !== null;
   p.punch = !!p.punch;

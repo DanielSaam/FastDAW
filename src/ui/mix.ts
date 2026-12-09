@@ -4,7 +4,8 @@ import type { Track } from '../model';
 import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
 import { CompModule, CompPanel } from './comp';
 import { EqModule, EqPanel } from './eq';
-import { FxModule } from './fx';
+import { FxModule, MASTER_RACK } from './fx';
+import { MasterModules, MasterPanel, PeakRmsMeter } from './master';
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
 
@@ -46,6 +47,11 @@ export class MixWindow {
   private masterVu: [VuMeter, VuMeter];
   private masterFader: Fader;
   private masterLcd: HTMLElement;
+  private masterMods: MasterModules;
+  private masterFx: FxModule;
+  private peakMeter: PeakRmsMeter;
+  /** Große Ansicht der Master-Sektion */
+  readonly masterPanel: MasterPanel;
   private key = '';
   private addBtn: HTMLButtonElement;
   /** Kanalzüge, die gerade im sichtbaren Bereich liegen: nur deren Meter werden gezeichnet */
@@ -77,13 +83,32 @@ export class MixWindow {
     const vus = document.createElement('div');
     vus.className = 'vu-pair';
     vus.append(this.masterVu[0].el, this.masterVu[1].el);
+
+    // Master-Stufen in Signalfluss-Reihenfolge von oben nach unten, rechts Fader und Peak/RMS-Meter
+    this.masterPanel = new MasterPanel(app);
+    this.masterMods = new MasterModules(() => this.masterPanel.open(), () => app.toggleMono());
+    this.masterFx = new FxModule(() => this.onFx(MASTER_RACK));
+    this.masterPanel.onFx = () => this.onFx(MASTER_RACK);
+    const procs = document.createElement('div');
+    procs.className = 'master-procs';
+    const fxRow = document.createElement('div');
+    fxRow.className = 'proc-row';
+    fxRow.append(this.masterFx.el, this.masterMods.mono);
+    procs.append(this.masterMods.comp, fxRow, this.masterMods.width, this.masterMods.limit);
+    this.peakMeter = new PeakRmsMeter();
     const fwrap = document.createElement('div');
     fwrap.className = 'fader-section';
-    fwrap.append(this.masterFader.el);
+    fwrap.append(this.masterFader.el, this.peakMeter.el);
+    const right = document.createElement('div');
+    right.className = 'master-out';
+    right.append(this.masterLcd, fwrap);
+    const body = document.createElement('div');
+    body.className = 'master-body';
+    body.append(procs, right);
     const plate = document.createElement('div');
     plate.className = 'scribble master-plate';
     plate.textContent = 'MASTER';
-    master.append(vus, this.masterLcd, fwrap, plate);
+    master.append(vus, body, plate);
     this.masterFader.onChange = (db) => {
       app.project.masterDb = db;
       this.masterLcd.textContent = formatDb(db);
@@ -119,7 +144,7 @@ export class MixWindow {
     brand.innerHTML = '<span>FASTDAW</span><small>SERIES 8 · CONSOLE</small>';
     this.eqPanel = new EqPanel(app);
     this.compPanel = new CompPanel(app);
-    this.el.append(brand, bed, this.eqPanel.el, this.compPanel.el);
+    this.el.append(brand, bed, this.eqPanel.el, this.compPanel.el, this.masterPanel.el);
   }
 
   render(): void {
@@ -171,6 +196,9 @@ export class MixWindow {
     }
     this.eqPanel.render();
     this.compPanel.render();
+    this.masterPanel.render();
+    this.masterMods.update(p.master, this.app.engine.mono);
+    this.masterFx.update(p.master.fx);
     this.masterFader.setDb(p.masterDb);
     this.masterLcd.textContent = formatDb(p.masterDb);
   }
@@ -269,5 +297,8 @@ export class MixWindow {
     this.compPanel.tick(dt);
     this.masterVu[0].update(e.masterMeters[0], dt);
     this.masterVu[1].update(e.masterMeters[1], dt);
+    this.peakMeter.update(e.masterMeters, dt);
+    this.masterMods.meter(e.bus.compGr, e.bus.limitGr, dt);
+    this.masterPanel.tick(dt);
   }
 }

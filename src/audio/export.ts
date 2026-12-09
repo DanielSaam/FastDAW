@@ -2,14 +2,17 @@
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
+import { MasterChain, loadMasterDsp } from './masterchain';
 import { type Project, dbToGain, isAudible, projectLength } from '../model';
 
 export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, sampleRate: number): Promise<AudioBuffer> {
   const length = Math.max(1, Math.ceil((projectLength(p) + 0.5) * sampleRate));
   const ctx = new OfflineAudioContext(2, length, sampleRate);
-  const master = ctx.createGain();
-  master.gain.value = dbToGain(p.masterDb);
-  master.connect(ctx.destination);
+  // Gleiche Master-Sektion wie live (Bus-Kompressor, Rack, Breite, Fader, Limiter); MONO ist nur Abhöre
+  const bus = new MasterChain(ctx, p.master, p.masterDb, false);
+  if (await loadMasterDsp(ctx)) bus.attachDsp();
+  bus.output.connect(ctx.destination);
+  const master = bus.input;
   for (const t of p.tracks) {
     if (!isAudible(p, t)) continue;
     const fader = ctx.createGain();
