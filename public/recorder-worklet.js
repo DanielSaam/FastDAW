@@ -10,6 +10,8 @@ class RecorderProcessor extends AudioWorkletProcessor {
     this.channels = 1;
     this.buffers = [new Float32Array(BLOCK)];
     this.fill = 0;
+    // Nach 'dispose' meldet process() Ende, sonst rechnet ein abgelegter Recorder ewig weiter
+    this.alive = true;
     this.port.onmessage = (e) => {
       // Ältere Aufrufer schicken nur 'start' / 'stop'
       const cmd = typeof e.data === 'string' ? e.data : e.data.cmd;
@@ -23,6 +25,9 @@ class RecorderProcessor extends AudioWorkletProcessor {
         this.flush();
         this.recording = false;
         this.port.postMessage({ type: 'done' });
+      } else if (cmd === 'dispose') {
+        this.recording = false;
+        this.alive = false;
       }
     };
   }
@@ -50,7 +55,7 @@ class RecorderProcessor extends AudioWorkletProcessor {
         if (++this.fill === BLOCK) this.flush();
       }
     }
-    return true;
+    return this.alive;
   }
 }
 

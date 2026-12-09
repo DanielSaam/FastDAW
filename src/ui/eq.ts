@@ -112,6 +112,7 @@ export class EqModule {
   private canvas: HTMLCanvasElement;
   private led: HTMLElement;
   private key = '';
+  private eq: ChannelEq | null = null;
 
   constructor(onOpen: () => void) {
     this.el = document.createElement('button');
@@ -122,12 +123,20 @@ export class EqModule {
     this.canvas = document.createElement('canvas');
     this.el.append(this.canvas);
     this.el.onclick = onOpen;
+    // Größe ändert sich (Narrow Mix, Drehen, Mixer erst sichtbar): neu zeichnen. Die Größe nicht
+    // in update() abfragen: Das erzwingt bei jedem Rendern des Mixers ein Layout je Kanalzug.
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        if (this.eq) drawEqCurve(this.canvas, this.eq, { mini: true });
+      }).observe(this.canvas);
+    }
   }
 
   update(eq: ChannelEq): void {
-    const key = JSON.stringify(eq) + this.canvas.clientWidth;
+    const key = JSON.stringify(eq);
     if (key === this.key) return;
     this.key = key;
+    this.eq = eq;
     // LED nur an, wenn der EQ wirklich eingreift
     this.led.classList.toggle('on', !isEqFlat(eq));
     this.el.classList.toggle('eq-out', !eq.on);

@@ -33,6 +33,8 @@ function makeProcessor<P>(create: () => Dsp<P>) {
     private gr = 0;
     private count = 0;
     private every = Math.round(sampleRate / 30);
+    /** false nach dispose (Nachricht null): process() meldet dann Ende, der Knoten wird freigegeben */
+    private alive = true;
 
     constructor(options: Options<P>) {
       super(options);
@@ -40,10 +42,14 @@ function makeProcessor<P>(create: () => Dsp<P>) {
       this.dsp.set(options.processorOptions.params);
       this.dsp.reset();
       this.report = options.processorOptions.report;
-      this.port.onmessage = (e: MessageEvent<P>) => this.dsp.set(e.data);
+      this.port.onmessage = (e: MessageEvent<P | null>) => {
+        if (e.data === null) this.alive = false;
+        else this.dsp.set(e.data);
+      };
     }
 
     process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
+      if (!this.alive) return false;
       const inp = inputs[0];
       const out = outputs[0];
       // Überbrückt: Eingang abgesteckt, nichts zu tun (kostet so gut wie keine Rechenzeit)

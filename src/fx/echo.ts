@@ -58,6 +58,8 @@ class EchoProcessor implements FxProcessor {
   private wet: GainNode;
   private dry: GainNode;
   private wow: GainNode;
+  /** LFOs für Wow und Flutter, laufen bis dispose() */
+  private lfos: OscillatorNode[] = [];
   private flutter: GainNode;
   private params: Record<string, number> = {};
   private bpm = 120;
@@ -98,10 +100,22 @@ class EchoProcessor implements FxProcessor {
       g.gain.value = 0;
       o.connect(g).connect(this.delay.delayTime);
       o.start();
+      this.lfos.push(o);
       return g;
     };
     this.wow = lfo(0.55);
     this.flutter = lfo(6.3);
+  }
+
+  dispose(): void {
+    for (const o of this.lfos) {
+      o.stop();
+      o.disconnect();
+    }
+    // Rückkopplung auftrennen, sonst hält sich die Schleife selbst
+    this.fb.disconnect();
+    this.input.disconnect();
+    this.output.disconnect();
   }
 
   setTempo(bpm: number): void {

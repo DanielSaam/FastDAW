@@ -124,6 +124,15 @@ class ChorusProcessor implements FxProcessor {
     }
   }
 
+  dispose(): void {
+    for (const o of [this.shimmerOsc, ...this.lines.map((l) => l.osc)]) {
+      o.stop();
+      o.disconnect();
+    }
+    this.input.disconnect();
+    this.output.disconnect();
+  }
+
   private setMode(mode: number): void {
     if (mode === this.mode) return;
     this.mode = mode;

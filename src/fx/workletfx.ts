@@ -19,6 +19,7 @@ export class WorkletFx implements FxProcessor {
   private report: boolean;
   private ready = false;
   private applied = false;
+  private disposed = false;
 
   constructor(private ctx: BaseAudioContext, private name: string) {
     this.input = ctx.createGain();
@@ -34,7 +35,7 @@ export class WorkletFx implements FxProcessor {
 
   /** Knoten erst anlegen, wenn Worklet geladen und die ersten Reglerwerte da sind (Export!) */
   private attach(): void {
-    if (this.node || !this.ready || !this.applied) return;
+    if (this.node || !this.ready || !this.applied || this.disposed) return;
     const n = new AudioWorkletNode(this.ctx, this.name, {
       numberOfInputs: 1,
       numberOfOutputs: 1,
@@ -49,6 +50,17 @@ export class WorkletFx implements FxProcessor {
     this.input.disconnect();
     this.input.connect(n).connect(this.output);
     this.node = n;
+  }
+
+  /** Prozessor beenden: Er meldet sonst "weiter rechnen" und liefe ohne Verbindung ewig mit. */
+  dispose(): void {
+    this.disposed = true;
+    this.input.disconnect();
+    if (!this.node) return;
+    this.node.port.onmessage = null;
+    this.node.port.postMessage(null);
+    this.node.disconnect();
+    this.node = null;
   }
 
   apply(p: Record<string, number>): void {

@@ -26,7 +26,7 @@ import {
   stepFromNorm,
   stepToNorm,
 } from '../master';
-import { RotaryKnob } from './controls';
+import { type ElementSize, RotaryKnob, observeSize } from './controls';
 
 // ---------- GR-Zeigerinstrument ----------
 
@@ -48,11 +48,13 @@ export class GrNeedle {
   private h = 0;
   private shown = 0;
   private drawn = -1;
+  private size: ElementSize;
 
   constructor(private big = false) {
     this.el = document.createElement('div');
     this.el.className = `gr-needle${big ? ' gr-needle-big' : ''}`;
     this.canvas = document.createElement('canvas');
+    this.size = observeSize(this.canvas);
     this.el.append(this.canvas);
   }
 
@@ -65,8 +67,7 @@ export class GrNeedle {
   }
 
   private ensureFace(): boolean {
-    const w = this.canvas.clientWidth;
-    const h = this.canvas.clientHeight;
+    const { w, h } = this.size;
     if (!w || !h) return false;
     if (this.face && w === this.w && h === this.h) return true;
     const dpr = window.devicePixelRatio || 1;
@@ -189,6 +190,7 @@ export class PeakRmsMeter {
   private clipLeds: HTMLElement[];
   private data = new Float32Array(1024);
   private ch: MeterChannel[] = [0, 1].map(() => ({ rms: 0, peak: 0, hold: -100, holdTime: 0, clip: false }));
+  private size: ElementSize;
   private key = '';
 
   constructor() {
@@ -196,6 +198,7 @@ export class PeakRmsMeter {
     this.el.className = 'peak-meter';
     this.el.innerHTML = '<button class="clip-row" aria-label="Clip-Anzeige zurücksetzen"><i></i><i></i></button><canvas></canvas><div class="peak-legend">PK<br>RMS</div>';
     this.canvas = this.el.querySelector('canvas')!;
+    this.size = observeSize(this.canvas);
     this.clipLeds = [...this.el.querySelectorAll<HTMLElement>('.clip-row i')];
     this.el.querySelector<HTMLButtonElement>('.clip-row')!.onclick = () => this.resetClip();
     this.el.title = 'Peak/RMS · CLIP antippen zum Zurücksetzen';
@@ -242,8 +245,7 @@ export class PeakRmsMeter {
   }
 
   private draw(): void {
-    const w = this.canvas.clientWidth;
-    const h = this.canvas.clientHeight;
+    const { w, h } = this.size;
     if (!w || !h) return;
     const rmsIdx = this.ch.map((c) => PeakRmsMeter.level(c.rms > 0 ? 20 * Math.log10(c.rms) : -100));
     const holdIdx = this.ch.map((c) => PeakRmsMeter.level(c.hold));

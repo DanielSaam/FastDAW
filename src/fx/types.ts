@@ -46,6 +46,12 @@ export interface FxProcessor {
   setTempo?(bpm: number): void;
   /** Aktuelle Pegelreduktion in dB (Dynamik-Module), für das Meter auf der Frontplatte */
   readonly reduction?: number;
+  /**
+   * Modul fliegt raus (Rack, Spur gelöscht, Session gewechselt). Pflicht für alles, was von selbst
+   * weiterläuft: gestartete Oszillatoren (LFOs) und Worklet-Knoten rechnen sonst ewig weiter,
+   * auch ohne Verbindung, und halten die übrige Kette am Leben.
+   */
+  dispose?(): void;
 }
 
 /** Gruppe in der Auswahlliste (siehe FX_CATEGORIES in registry.ts) */

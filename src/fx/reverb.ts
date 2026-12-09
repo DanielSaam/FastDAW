@@ -70,6 +70,14 @@ class ReverbProcessor implements FxProcessor {
     }, IR_DEBOUNCE);
   }
 
+  /** Anstehende Neuberechnung der Impulsantwort verwerfen (das Modul ist weg). */
+  dispose(): void {
+    if (this.timer !== null) clearTimeout(this.timer);
+    this.timer = null;
+    this.input.disconnect();
+    this.output.disconnect();
+  }
+
   /** Neue Impulsantwort in einen frischen Convolver laden und überblenden */
   private swap(type: number, decay: number, smooth: boolean): void {
     const ctx = this.ctx;

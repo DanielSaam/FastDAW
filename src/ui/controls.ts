@@ -5,6 +5,36 @@
 import { faderDbToPos, faderPosToDb } from '../fader';
 export { faderDbToPos, faderPosToDb };
 
+/**
+ * Größe eines Elements (CSS-Pixel), nachgeführt per ResizeObserver. Für Anzeigen, die jedes Bild
+ * zeichnen: clientWidth dort abzufragen erzwingt nach jeder Stiländerung (Fader, Knöpfe) ein
+ * neues Layout, bei 24 Kanalzügen also 24 Layouts pro Bild.
+ */
+export interface ElementSize {
+  readonly w: number;
+  readonly h: number;
+}
+
+export function observeSize(el: HTMLElement): ElementSize {
+  if (typeof ResizeObserver === 'undefined') {
+    return {
+      get w() {
+        return el.clientWidth;
+      },
+      get h() {
+        return el.clientHeight;
+      },
+    };
+  }
+  const size = { w: 0, h: 0 };
+  new ResizeObserver(() => {
+    // Im Callback ist das Layout frisch, die Abfrage kostet nichts
+    size.w = el.clientWidth;
+    size.h = el.clientHeight;
+  }).observe(el);
+  return size;
+}
+
 export function formatDb(db: number): string {
   if (db <= -100 || db === -Infinity) return '-∞';
   const v = Math.round(db * 10) / 10;
@@ -238,11 +268,13 @@ export class VuMeter {
   private w = 0;
   private h = 0;
   private radius = 0;
+  private size: ElementSize;
 
   constructor(label = 'VU') {
     this.el = document.createElement('div');
     this.el.className = 'vu';
     this.canvas = document.createElement('canvas');
+    this.size = observeSize(this.canvas);
     this.peakLed = document.createElement('div');
     this.peakLed.className = 'led peak-led';
     this.peakLed.title = 'Peak';
@@ -252,8 +284,7 @@ export class VuMeter {
 
   private ensureFace(): boolean {
     const dpr = window.devicePixelRatio || 1;
-    const w = this.canvas.clientWidth;
-    const h = this.canvas.clientHeight;
+    const { w, h } = this.size;
     if (!w || !h) return false;
     if (this.face && w === this.w && h === this.h) return true;
     this.w = w;
