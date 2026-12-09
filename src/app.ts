@@ -7,6 +7,16 @@ import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage
 import { requestPersistence } from './storage/persist';
 import { dropPeaks } from './audio/peaks';
 import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from './clips';
+import {
+  type Marker,
+  type Range,
+  type Section,
+  adjacentLocation,
+  createMarker,
+  createSection,
+  loopStartPosition,
+  normalizeRange,
+} from './timeline';
 
 export type Tool = 'grab' | 'select';
 export type View = 'edit' | 'mix';
@@ -146,19 +156,35 @@ export class App {
     return this.engine.playing ? this.engine.position() : this.ui.cursor;
   }
 
+  /** Loop-Bereich, falls Loop Playback aktiv ist. */
+  private get activeLoop(): Range | null {
+    return this.project.loopOn ? this.project.loop : null;
+  }
+
+  /**
+   * Startet die Wiedergabe ab `from` (mit Loop, falls aktiv). Beim Drücken von Play beginnt
+   * der Loop wie in Pro Tools am Loop-Anfang, außer der Cursor steht schon darin. Beim
+   * Springen während der Wiedergabe (fromCursor=false) läuft sie ab dem Ziel in den Loop hinein.
+   */
+  private startPlayback(from: number, fromCursor = true): void {
+    const loop = this.activeLoop;
+    this.engine.play(this.project, loop && fromCursor ? loopStartPosition(from, loop) : from, loop);
+  }
+
   async togglePlay(): Promise<void> {
     if (this.loading) return this.setStatus('Aufnahmen werden noch geladen…');
     await this.engine.resume();
     if (this.engine.recording) return this.stop();
     if (this.engine.playing) this.stop();
     else {
-      this.engine.play(this.project, this.ui.cursor);
+      this.startPlayback(this.ui.cursor);
       this.lockScreen(true);
       this.emit();
     }
   }
 
   async stop(): Promise<void> {
+    this.clearPunchWatch();
     if (this.engine.recording) await this.finishRecording();
     else if (this.engine.playing) this.engine.stop();
     // Wie in Pro Tools: nach Stop springt der Cursor zurück an den Startpunkt
@@ -169,8 +195,13 @@ export class App {
   /** Cursor setzen; läuft die Wiedergabe, springt sie dorthin. */
   locate(t: number): void {
     this.ui.cursor = Math.max(0, t);
-    if (this.engine.playing && !this.engine.recording) this.engine.play(this.project, this.ui.cursor);
+    if (this.engine.playing && !this.engine.recording) this.startPlayback(this.ui.cursor, false);
     this.emit();
+  }
+
+  /** Läuft die Wiedergabe, mit geänderten Loop-Einstellungen an aktueller Stelle weiterspielen. */
+  private replay(): void {
+    if (this.engine.playing && !this.engine.recording) this.startPlayback(this.engine.position(), false);
   }
 
   rewindToStart(): void {
@@ -187,6 +218,107 @@ export class App {
     this.emit();
   }
 
+  // ---------- Loop / Punch ----------
+
+  get barLength(): number {
+    return (60 / this.project.bpm) * this.project.beatsPerBar;
+  }
+
+  /** Loop-Bereich setzen (null löscht ihn). commit=false beim Ziehen, true beim Loslassen. */
+  setLoop(range: Range | null, commit = true): void {
+    this.project.loop = range ? normalizeRange(range.start, range.end) : null;
+    if (!this.project.loop) this.project.loopOn = false;
+    if (commit) {
+      this.replay();
+      this.changed();
+    } else this.emit();
+  }
+
+  /**
+   * Loop Playback an/aus. Gibt es noch keinen Bereich, nimmt es den gewählten Clip oder
+   * vier Takte ab dem Takt unter dem Cursor.
+   */
+  toggleLoop(): void {
+    const p = this.project;
+    if (!p.loop) {
+      const sel = this.findClip(this.ui.selectedClipId)?.clip;
+      const bar = this.barLength;
+      const from = Math.floor(this.ui.cursor / bar + 1e-6) * bar;
+      p.loop = sel ? normalizeRange(sel.start, sel.start + sel.duration) : { start: from, end: from + 4 * bar };
+      this.setStatus('Loop-Bereich: im Lineal aufziehen oder an den Enden ziehen');
+    }
+    p.loopOn = !p.loopOn && p.loop !== null;
+    this.replay();
+    this.changed();
+  }
+
+  togglePunch(): void {
+    if (this.engine.recording) return;
+    this.project.punch = !this.project.punch;
+    if (this.project.punch && !this.project.loop) this.setStatus('Punch: erst einen Bereich im Lineal aufziehen');
+    this.changed();
+  }
+
+  /** Punch-In aktiv und ein Bereich vorhanden. */
+  get punchRange(): Range | null {
+    return this.project.punch ? this.project.loop : null;
+  }
+
+  private punchTimer: number | null = null;
+
+  private clearPunchWatch(): void {
+    if (this.punchTimer !== null) clearInterval(this.punchTimer);
+    this.punchTimer = null;
+  }
+
+  // ---------- Marker & Abschnitte ----------
+
+  /** Marker an der aktuellen Position (Cursor bzw. Playhead) setzen. */
+  addMarker(time = this.position): Marker {
+    const m = createMarker(this.project.markers, this.snap(time));
+    this.project.markers.push(m);
+    this.setStatus(`${m.name} gesetzt`);
+    this.changed();
+    return m;
+  }
+
+  /** Abschnitt aus dem Loop-Bereich anlegen. */
+  addSection(name: string, range = this.project.loop): Section | null {
+    if (!range) {
+      this.setStatus('Erst einen Bereich im Lineal aufziehen');
+      return null;
+    }
+    const s = createSection(this.project.sections, name, range);
+    this.project.sections.push(s);
+    this.changed();
+    return s;
+  }
+
+  removeMarker(id: string): void {
+    this.project.markers = this.project.markers.filter((m) => m.id !== id);
+    this.changed();
+  }
+
+  removeSection(id: string): void {
+    this.project.sections = this.project.sections.filter((s) => s.id !== id);
+    this.changed();
+  }
+
+  /** Zu einem Abschnitt springen: wird zum Loop-Bereich, Cursor an den Anfang (wie eine Memory Location mit Auswahl). */
+  selectSection(s: Section): void {
+    this.project.loop = { start: s.start, end: s.end };
+    this.ui.cursor = s.start;
+    if (this.engine.playing && !this.engine.recording) this.startPlayback(s.start);
+    this.changed();
+  }
+
+  /** Zum nächsten/vorigen Marker oder Abschnittsanfang springen. */
+  jumpLocation(dir: 1 | -1): void {
+    const t = adjacentLocation(this.project.markers, this.project.sections, this.position, dir);
+    if (t === null) this.setStatus(dir > 0 ? 'Kein Marker danach' : 'Kein Marker davor');
+    else this.locate(t);
+  }
+
   async toggleRecord(): Promise<void> {
     if (this.loading) return this.setStatus('Aufnahmen werden noch geladen…');
     await this.engine.resume();
@@ -197,11 +329,21 @@ export class App {
       this.setStatus('Erst eine Spur scharf schalten (REC am Kanalzug)');
       return;
     }
+    const punch = this.punchRange;
     try {
-      this.recordFrom = this.ui.cursor;
-      await this.engine.startRecording(this.project, this.ui.cursor, this.project.countIn);
+      this.recordFrom = punch ? punch.start : this.ui.cursor;
+      this.recordTo = punch ? punch.end : Infinity;
+      // Punch-In läuft immer mit einem Takt Vorlauf, den man schon hört
+      const preRoll = punch || this.project.countIn ? 1 : 0;
+      await this.engine.startRecording(this.project, this.recordFrom, preRoll, this.project.countIn);
       this.lockScreen(true);
-      this.setStatus(`Aufnahme auf ${armed.name}…`, true);
+      if (punch) {
+        this.setStatus(`Punch-In auf ${armed.name}: Takt ${this.barAt(punch.start)}–${this.barAt(punch.end)}`, true);
+        // Am Ende des Bereichs automatisch stoppen
+        this.punchTimer = window.setInterval(() => {
+          if (this.engine.position() >= this.recordTo + 0.05) void this.stop();
+        }, 30);
+      } else this.setStatus(`Aufnahme auf ${armed.name}…`, true);
     } catch (e) {
       console.error(e);
       this.setStatus('Kein Mikrofonzugriff: ' + (e as Error).message);
@@ -209,6 +351,13 @@ export class App {
   }
 
   private recordFrom = 0;
+  private recordTo = Infinity;
+
+  /** Taktnummer (ab 1, mit Bruchteil) für Meldungen. */
+  private barAt(t: number): string {
+    const b = t / this.barLength + 1;
+    return Math.abs(b - Math.round(b)) < 0.01 ? String(Math.round(b)) : b.toFixed(1);
+  }
 
   private async finishRecording(): Promise<void> {
     const armed = this.project.tracks.find((t) => t.armed);
@@ -217,7 +366,7 @@ export class App {
     const id = uid();
     this.engine.buffers.set(id, res.buffer);
     // Alles vor dem Aufnahmestartpunkt (Vorzähler, Latenz-Überhang) abschneiden
-    const { start, offset, duration } = trimTake(res.start, res.buffer.duration, this.recordFrom);
+    const { start, offset, duration } = trimTake(res.start, res.buffer.duration, this.recordFrom, this.recordTo);
     if (duration <= 0.01) return;
     const n = armed.clips.length + 1;
     const clip: Clip = { id: uid(), bufferId: id, name: `${armed.name}_${String(n).padStart(2, '0')}`, start, offset, duration };

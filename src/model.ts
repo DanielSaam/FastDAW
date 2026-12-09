@@ -2,6 +2,7 @@
 // Die Audiodaten selbst liegen getrennt (siehe storage/db.ts), Clips verweisen nur per bufferId.
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
+import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
 
 export interface Clip {
   id: string;
@@ -44,6 +45,16 @@ export interface Project {
   latencyMs: number | null;
   metronome: boolean;
   countIn: boolean;
+  /** Loop-Bereich (Timeline-Auswahl im Lineal), null = keiner */
+  loop: Range | null;
+  /** Loop Playback: Wiedergabe wiederholt den Loop-Bereich */
+  loopOn: boolean;
+  /** Punch-In: Aufnahme nur innerhalb des Loop-Bereichs, mit einem Takt Vorlauf */
+  punch: boolean;
+  /** Memory Locations: benannte Positionen */
+  markers: Marker[];
+  /** Benannte, farbige Songabschnitte */
+  sections: Section[];
 }
 
 export const MAX_TRACKS = 8;
@@ -85,6 +96,11 @@ export function createProject(): Project {
     latencyMs: null,
     metronome: false,
     countIn: false,
+    loop: null,
+    loopOn: false,
+    punch: false,
+    markers: [],
+    sections: [],
   };
 }
 
@@ -111,5 +127,10 @@ export function isAudible(p: Project, t: Track): boolean {
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
   p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp) }));
+  p.loop = normalizeLoop(p.loop);
+  p.loopOn = !!p.loopOn && p.loop !== null;
+  p.punch = !!p.punch;
+  p.markers = normalizeMarkers(p.markers);
+  p.sections = normalizeSections(p.sections);
   return p;
 }

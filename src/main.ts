@@ -2,6 +2,7 @@ import './styles.css';
 import { App } from './app';
 import { EditWindow } from './ui/edit';
 import { MixWindow } from './ui/mix';
+import { LocationsPanel } from './ui/locations';
 import { SessionPanel } from './ui/session';
 import { TransportBar } from './ui/transport';
 
@@ -16,13 +17,15 @@ async function boot(): Promise<void> {
   const edit = new EditWindow(app);
   const mix = new MixWindow(app);
   const session = new SessionPanel(app);
+  const locations = new LocationsPanel(app);
+  edit.onLocations = () => locations.open();
   const transport = new TransportBar(app, { zoom: (f) => edit.zoom(f), menu: () => session.open() });
   const main = document.createElement('main');
   main.append(edit.el, mix.el);
   const rotate = document.createElement('div');
   rotate.className = 'rotate-hint';
   rotate.innerHTML = '<div>⟲</div><p>Bitte das Gerät ins Querformat drehen</p>';
-  root.append(transport.el, main, session.el, rotate);
+  root.append(transport.el, main, session.el, locations.el, rotate);
 
   let lastView = '';
   const render = (structural: boolean) => {
@@ -81,6 +84,12 @@ async function boot(): Promise<void> {
       app.rewindToStart();
     } else if (e.key.toLowerCase() === 'r' && !mod) {
       app.toggleRecord();
+    } else if (e.key.toLowerCase() === 'l' && !mod) {
+      app.toggleLoop();
+    } else if (e.key.toLowerCase() === 'm' && !mod) {
+      app.addMarker();
+    } else if (e.key === ',' || e.key === '.') {
+      app.jumpLocation(e.key === '.' ? 1 : -1);
     }
   });
 

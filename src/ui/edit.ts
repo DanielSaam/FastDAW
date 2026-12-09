@@ -4,9 +4,16 @@ import type { App } from '../app';
 import type { Clip, Track } from '../model';
 import { LedMeter } from './controls';
 import { getPeaks, peakColumns } from '../audio/peaks';
+import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange, sectionAt } from '../timeline';
+import { DELETE, renameDialog } from './rename';
 
 const HEADER_W = 156;
-const RULER_H = 34;
+/** Marker-Lineal (Marker + Abschnitte) oben, darunter Takte mit Loop-Bereich */
+const MARK_H = 20;
+const RULER_H = 46;
+/** Fangbereich (px) für Marker und Loop-Enden beim Antippen */
+const HIT_PX = 16;
+const LONG_PRESS_MS = 550;
 const MIN_PX = 4;
 const MAX_PX = 400;
 /** Breite einer Wellenform-Kachel in CSS-Pixeln */
@@ -20,6 +27,10 @@ export class EditWindow {
   private lanes: HTMLElement;
   private playhead: HTMLElement;
   private cursorLine: HTMLElement;
+  private loopShade: HTMLElement;
+  private corner: HTMLElement;
+  /** Öffnet die Memory-Locations-Liste (setzt main.ts) */
+  onLocations: () => void = () => {};
   private meters = new Map<string, LedMeter>();
   private trackH = 78;
   private tileCache = new Map<string, HTMLCanvasElement>();
@@ -40,13 +51,33 @@ export class EditWindow {
     this.playhead.className = 'playhead';
     this.cursorLine = document.createElement('div');
     this.cursorLine.className = 'edit-cursor';
+    this.loopShade = document.createElement('div');
+    this.loopShade.className = 'loop-shade';
     const corner = document.createElement('div');
     corner.className = 'ruler-corner';
-    corner.innerHTML = '<span>BARS|BEATS</span>';
+    // Wie die Lineal-Namen links in Pro Tools, hier mit den Tasten für die Timeline
+    corner.innerHTML = `
+      <div class="rc-row rc-markers">
+        <span class="rc-label">MARKER</span>
+        <button class="rc-btn" data-act="marker" title="Marker an der aktuellen Position setzen" aria-label="Marker setzen">+</button>
+        <button class="rc-btn" data-act="locs" title="Memory Locations" aria-label="Memory Locations">☰</button>
+      </div>
+      <div class="rc-row rc-bars">
+        <button class="rc-btn rc-loop" data-act="loop" title="Loop Playback">LOOP</button>
+        <button class="rc-btn rc-punch" data-act="punch" title="Punch-In: nur im Loop-Bereich aufnehmen">PUNCH</button>
+      </div>`;
+    corner.addEventListener('click', (e) => {
+      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      if (act === 'marker') app.addMarker();
+      else if (act === 'locs') this.onLocations();
+      else if (act === 'loop') app.toggleLoop();
+      else if (act === 'punch') app.togglePunch();
+    });
+    this.corner = corner;
     const rulerRow = document.createElement('div');
     rulerRow.className = 'ruler-row';
     rulerRow.append(corner, this.ruler);
-    this.content.append(rulerRow, this.lanes, this.cursorLine, this.playhead);
+    this.content.append(rulerRow, this.lanes, this.loopShade, this.cursorLine, this.playhead);
     this.scroller.append(this.content);
     this.el.append(this.scroller);
     this.scroller.addEventListener('scroll', () => {
@@ -90,7 +121,6 @@ export class EditWindow {
     this.lanes.append(add);
     for (const id of [...this.meters.keys()]) if (!project.tracks.some((t) => t.id === id)) this.meters.delete(id);
     this.updateCursor();
-    this.drawRuler();
     this.updateTiles(true);
     void ui;
   }
@@ -123,8 +153,11 @@ export class EditWindow {
   }
 
   private projectEnd(): number {
-    let end = 0;
-    for (const t of this.app.project.tracks) for (const c of t.clips) end = Math.max(end, c.start + c.duration);
+    const p = this.app.project;
+    let end = p.loop?.end ?? 0;
+    for (const t of p.tracks) for (const c of t.clips) end = Math.max(end, c.start + c.duration);
+    for (const m of p.markers) end = Math.max(end, m.time);
+    for (const s of p.sections) end = Math.max(end, s.end);
     return end;
   }
 
@@ -290,11 +323,95 @@ export class EditWindow {
     cv.style.left = `${this.scroller.scrollLeft + HEADER_W}px`;
     const g = cv.getContext('2d')!;
     g.scale(dpr, dpr);
+    const sl = this.scroller.scrollLeft;
+    const X = (t: number) => t * this.px - sl;
+
+    // --- Marker-Lineal: Abschnitte als farbige Balken, Marker als gelbe Fähnchen ---
+    const mg = g.createLinearGradient(0, 0, 0, MARK_H);
+    mg.addColorStop(0, '#b4b4b0');
+    mg.addColorStop(1, '#a3a39f');
+    g.fillStyle = mg;
+    g.fillRect(0, 0, w, MARK_H);
+    g.font = 'bold 10px Tahoma, Verdana, sans-serif';
+    g.textBaseline = 'middle';
+    for (const s of project.sections) {
+      const x0 = X(s.start), x1 = X(s.end);
+      if (x1 < 0 || x0 > w) continue;
+      g.fillStyle = s.color;
+      g.fillRect(x0, 2, x1 - x0, MARK_H - 4);
+      g.fillStyle = 'rgba(255,255,255,0.35)';
+      g.fillRect(x0, 2, x1 - x0, 1);
+      g.fillStyle = 'rgba(0,0,0,0.55)';
+      g.fillRect(x0, 2, 1, MARK_H - 4);
+      g.save();
+      g.beginPath();
+      g.rect(Math.max(0, x0) + 3, 0, Math.max(0, x1 - Math.max(0, x0) - 6), MARK_H);
+      g.clip();
+      g.fillStyle = '#fff';
+      g.fillText(s.name.toUpperCase(), Math.max(0, x0) + 4, MARK_H / 2 + 0.5);
+      g.restore();
+    }
+    const markers = [...project.markers].sort((a, b) => a.time - b.time);
+    markers.forEach((m, i) => {
+      const x = Math.round(X(m.time));
+      const next = markers[i + 1] ? X(markers[i + 1].time) : w + 200;
+      if (next < -10 || x > w + 10) return;
+      // Fähnchen: gelbes Rechteck mit Spitze nach unten, wie die Marker in Pro Tools
+      g.fillStyle = '#f3d23b';
+      g.strokeStyle = '#3a3000';
+      g.lineWidth = 1;
+      g.beginPath();
+      g.moveTo(x - 5, 2.5);
+      g.lineTo(x + 5, 2.5);
+      g.lineTo(x + 5, MARK_H - 8);
+      g.lineTo(x, MARK_H - 2.5);
+      g.lineTo(x - 5, MARK_H - 8);
+      g.closePath();
+      g.fill();
+      g.stroke();
+      g.save();
+      g.beginPath();
+      g.rect(x + 7, 0, Math.max(0, next - x - 10), MARK_H);
+      g.clip();
+      g.fillStyle = 'rgba(243,210,59,0.9)';
+      const tw = g.measureText(m.name).width;
+      g.fillRect(x + 6, 4, tw + 6, MARK_H - 8);
+      g.fillStyle = '#1b1600';
+      g.fillText(m.name, x + 9, MARK_H / 2 + 0.5);
+      g.restore();
+    });
+    g.fillStyle = '#6d6d6a';
+    g.fillRect(0, MARK_H - 1, w, 1);
+
+    // --- Takt-Lineal ---
+    const top = MARK_H;
+    const h = RULER_H - MARK_H;
     g.fillStyle = '#c9c9c4';
-    g.fillRect(0, 0, w, RULER_H);
+    g.fillRect(0, top, w, h);
+    const loop = project.loop;
+    if (loop) {
+      const x0 = X(loop.start), x1 = X(loop.end);
+      const col = this.loopColor();
+      g.fillStyle = col + '33';
+      g.fillRect(x0, top, x1 - x0, h);
+      g.fillStyle = col;
+      g.fillRect(x0, top + 1, x1 - x0, 5);
+      // Griffe an den Enden (Dreiecke, wie die Auswahl-Marker im Lineal)
+      g.beginPath();
+      g.moveTo(x0, top);
+      g.lineTo(x0 + 9, top);
+      g.lineTo(x0, top + 12);
+      g.closePath();
+      g.moveTo(x1, top);
+      g.lineTo(x1 - 9, top);
+      g.lineTo(x1, top + 12);
+      g.closePath();
+      g.fill();
+      g.fillRect(Math.round(x0), top, 1, h);
+      g.fillRect(Math.round(x1) - 1, top, 1, h);
+    }
     const beat = 60 / project.bpm;
     const bar = beat * project.beatsPerBar;
-    const sl = this.scroller.scrollLeft;
     // Taktlabels ausdünnen, wenn weit herausgezoomt
     let every = 1;
     while (bar * this.px * every < 44) every *= 2;
@@ -306,20 +423,42 @@ export class EditWindow {
       const x = b * bar * this.px - sl;
       if (b % every === 0) {
         g.fillStyle = '#222';
-        g.fillRect(Math.round(x), 4, 1, RULER_H - 4);
-        g.fillText(String(b + 1), x + 3, 4);
+        g.fillRect(Math.round(x), top + 7, 1, h - 7);
+        g.fillText(String(b + 1), x + 3, top + 8);
       }
       if (beat * this.px > 10) {
         g.fillStyle = '#555';
-        for (let k = 1; k < project.beatsPerBar; k++) g.fillRect(Math.round(x + k * beat * this.px), RULER_H - 8, 1, 8);
+        for (let k = 1; k < project.beatsPerBar; k++) g.fillRect(Math.round(x + k * beat * this.px), RULER_H - 6, 1, 6);
       }
     }
     g.fillStyle = '#888';
     g.fillRect(0, RULER_H - 1, w, 1);
   }
 
+  /** Farbe des Loop-Bereichs: rot bei Punch, grün bei Loop Playback, sonst blau (Auswahl). */
+  private loopColor(): string {
+    const p = this.app.project;
+    return p.punch ? '#c62a1f' : p.loopOn ? '#2c8a2c' : '#3d63b0';
+  }
+
+  /** Loop-Bereich über den Spuren, Tasten im Lineal-Eck und Lineal aktualisieren. */
+  updateTimeline(): void {
+    const p = this.app.project;
+    const loop = p.loop;
+    this.loopShade.style.display = loop ? 'block' : 'none';
+    if (loop) {
+      this.loopShade.style.left = `${HEADER_W + loop.start * this.px}px`;
+      this.loopShade.style.width = `${(loop.end - loop.start) * this.px}px`;
+      this.loopShade.style.setProperty('--lc', this.loopColor());
+    }
+    this.corner.querySelector('.rc-loop')!.classList.toggle('on', p.loopOn);
+    this.corner.querySelector('.rc-punch')!.classList.toggle('on', p.punch);
+    this.drawRuler();
+  }
+
   updateCursor(): void {
     this.cursorLine.style.left = `${HEADER_W + this.app.ui.cursor * this.px}px`;
+    this.updateTimeline();
   }
 
   /** Wird pro Animationsframe aufgerufen: Playhead, Auto-Scroll, Meter. */
@@ -350,12 +489,22 @@ export class EditWindow {
 
   private installGestures(): void {
     const pointers = new Map<number, { x: number; y: number }>();
-    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' = 'none';
+    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' | 'select' | 'ruler' = 'none';
     let start = { x: 0, y: 0, sl: 0, st: 0 };
     let drag: { clip: Clip; el: HTMLElement; startTime: number; grabTime: number } | null = null;
     let pinch = { dist: 0, px: 0, time: 0, midX: 0, midY: 0, st: 0 };
+    /** Was im Lineal angefasst wurde */
+    let rul: RulerGrab | null = null;
+    let rulMoved = false;
+    let longPress: number | null = null;
+    /** Langes Drücken im Lineal erkannt, Aktion folgt beim Loslassen */
+    let held = false;
     const sc = this.scroller;
 
+    const cancelLongPress = () => {
+      if (longPress !== null) clearTimeout(longPress);
+      longPress = null;
+    };
     const dist = () => {
       const [a, b] = [...pointers.values()];
       return Math.hypot(a.x - b.x, a.y - b.y);
@@ -364,16 +513,28 @@ export class EditWindow {
       const [a, b] = [...pointers.values()];
       return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
     };
+    /** Laufende Lineal-Geste übernehmen (z. B. wenn ein zweiter Finger zum Zoomen kommt). */
+    const commitRuler = () => {
+      if (rul && rulMoved) {
+        if (rul.kind === 'marker') this.app.changed();
+        else if (rul.kind === 'loop') this.app.setLoop(this.app.project.loop, true);
+      }
+      rul = null;
+      rulMoved = false;
+    };
 
     sc.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('.track-head, .add-track')) return;
+      if ((e.target as HTMLElement).closest('.track-head, .add-track, .ruler-corner')) return;
       sc.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.gestureActive = true;
       if (pointers.size === 2) {
-        // Zweiter Finger: laufenden Clip-Drag abbrechen und in den Pinch-Zoom wechseln
+        // Zweiter Finger: laufenden Drag abbrechen und in den Pinch-Zoom wechseln
+        cancelLongPress();
         if (drag) this.app.emit(true);
         drag = null;
+        if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
+        commitRuler();
         mode = 'pinch';
         const m = mid();
         pinch = { dist: dist(), px: this.px, time: this.timeAt(m.x), midX: m.x, midY: m.y, st: sc.scrollTop };
@@ -381,6 +542,26 @@ export class EditWindow {
       }
       if (pointers.size > 2) return;
       start = { x: e.clientX, y: e.clientY, sl: sc.scrollLeft, st: sc.scrollTop };
+      const r = sc.getBoundingClientRect();
+      if (e.clientY - r.top < RULER_H) {
+        mode = 'ruler';
+        rulMoved = false;
+        held = false;
+        rul = this.rulerGrab(e.clientX, e.clientY - r.top);
+        // Langes Drücken im Marker-Lineal: Marker/Abschnitt bearbeiten bzw. Marker setzen
+        const inLoop = rul.kind === 'loopNew' && !!this.app.project.loop && rul.time >= this.app.project.loop.start && rul.time < this.app.project.loop.end;
+        if (rul.kind === 'marker' || rul.kind === 'section' || rul.kind === 'markEmpty' || inLoop) {
+          // Beim Halten nur vibrieren; der Dialog öffnet erst nach dem Loslassen, sonst würde
+          // das Loslassen gleich etwas im Dialog antippen
+          longPress = window.setTimeout(() => {
+            longPress = null;
+            if (mode !== 'ruler' || rulMoved || !rul) return;
+            held = true;
+            navigator.vibrate?.(15);
+          }, LONG_PRESS_MS);
+        }
+        return;
+      }
       mode = 'tap';
       const clipEl = (e.target as HTMLElement).closest<HTMLElement>('.clip');
       if (clipEl && this.app.ui.tool === 'grab' && !this.app.engine.recording) {
@@ -413,10 +594,23 @@ export class EditWindow {
       }
       const dx = e.clientX - start.x;
       const dy = e.clientY - start.y;
-      if (mode === 'tap' && Math.hypot(dx, dy) > 8) mode = drag ? 'clip' : 'pan';
+      if (mode === 'ruler' && rul) {
+        if (!rulMoved && Math.abs(dx) < 8) return;
+        rulMoved = true;
+        cancelLongPress();
+        this.dragRuler(rul, this.timeAt(e.clientX), start.sl - dx);
+        return;
+      }
+      if (mode === 'tap' && Math.hypot(dx, dy) > 8) {
+        // Selector: Ziehen wählt einen Zeitbereich (wird zum Loop-Bereich), Grabber: Clip/Scrollen
+        mode = drag ? 'clip' : this.app.ui.tool === 'select' ? 'select' : 'pan';
+      }
       if (mode === 'pan') {
         sc.scrollLeft = start.sl - dx;
         sc.scrollTop = start.st - dy;
+      } else if (mode === 'select') {
+        const a = this.app.snap(this.timeAt(start.x));
+        this.app.setLoop(normalizeRange(a, this.app.snap(this.timeAt(e.clientX))), false);
       } else if (mode === 'clip' && drag) {
         const t = this.app.snap(drag.startTime + this.timeAt(e.clientX) - drag.grabTime);
         const target = this.trackAt(e.clientY);
@@ -435,6 +629,7 @@ export class EditWindow {
       if (!pointers.has(e.pointerId)) return;
       pointers.delete(e.pointerId);
       if (sc.hasPointerCapture(e.pointerId)) sc.releasePointerCapture(e.pointerId);
+      cancelLongPress();
       if (mode === 'pinch') {
         if (pointers.size === 0) {
           mode = 'none';
@@ -442,6 +637,15 @@ export class EditWindow {
         }
         return;
       }
+      if (mode === 'ruler') {
+        if (rul && !rulMoved && e.type === 'pointerup') {
+          const g = rul;
+          if (held) window.setTimeout(() => this.holdRuler(g), 60);
+          else this.tapRuler(g);
+        }
+        commitRuler();
+      }
+      if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
       if (mode === 'tap' && e.type === 'pointerup') this.tap(e);
       if (mode === 'clip' && drag) this.app.commitMove(drag.clip.id);
       drag = null;
@@ -449,6 +653,8 @@ export class EditWindow {
       this.gestureActive = false;
     };
     sc.addEventListener('pointerup', end);
+    // Android: langes Drücken soll kein Kontextmenü öffnen
+    sc.addEventListener('contextmenu', (e) => e.preventDefault());
     sc.addEventListener('pointercancel', end);
 
     // Mausrad: Strg/Pinch-Trackpad zoomt, sonst normales Scrollen
@@ -468,14 +674,93 @@ export class EditWindow {
     );
   }
 
+  /** Bestimmt, was ein Finger im Lineal anfasst. y relativ zur Oberkante des Lineals. */
+  private rulerGrab(clientX: number, y: number): RulerGrab {
+    const p = this.app.project;
+    const t = this.timeAt(clientX);
+    const tol = HIT_PX / this.px;
+    if (y < MARK_H) {
+      const m = markerNear(p.markers, t, tol);
+      if (m) return { kind: 'marker', marker: m, offset: t - m.time, time: t };
+      const s = sectionAt(p.sections, t);
+      if (s) return { kind: 'section', section: s, time: t };
+      return { kind: 'markEmpty', time: t };
+    }
+    const loop = p.loop;
+    if (loop) {
+      const dS = Math.abs(t - loop.start), dE = Math.abs(t - loop.end);
+      // Das nähere Ende gewinnt; bei sehr kurzem Loop zählt die Seite, auf der man tippt
+      if (Math.min(dS, dE) <= tol) {
+        const edge = dS < dE || (dS === dE && t < loop.start) ? 'start' : 'end';
+        return { kind: 'loop', anchor: edge === 'start' ? loop.end : loop.start, time: t };
+      }
+    }
+    return { kind: 'loopNew', time: t };
+  }
+
+  /** Ziehen im Lineal: Marker verschieben, Loop-Enden ziehen oder neuen Bereich aufziehen. */
+  private dragRuler(g: RulerGrab, t: number, panTo: number): void {
+    const app = this.app;
+    if (g.kind === 'marker') {
+      g.marker.time = Math.max(0, app.snap(t - g.offset));
+      this.drawRuler();
+    } else if (g.kind === 'loop') {
+      app.setLoop(normalizeRange(g.anchor, app.snap(t)), false);
+    } else if (g.kind === 'loopNew') {
+      const anchor = app.snap(g.time);
+      const r = normalizeRange(anchor, app.snap(t));
+      if (r) {
+        // Ab jetzt wie ein Loop-Ende weiterziehen
+        Object.assign(g, { kind: 'loop', anchor });
+        app.setLoop(r, false);
+      }
+    } else {
+      // Abschnitte und leere Stellen im Marker-Lineal: scrollen wie im Spurbereich
+      this.scroller.scrollLeft = panTo;
+    }
+  }
+
+  private tapRuler(g: RulerGrab): void {
+    if (g.kind === 'marker') this.app.locate(g.marker.time);
+    else if (g.kind === 'section') this.app.selectSection(g.section);
+    else this.app.locate(this.app.snap(g.time));
+  }
+
+  /** Langes Drücken: Marker/Abschnitt bearbeiten, Marker setzen oder Abschnitt aus dem Loop. */
+  private holdRuler(g: RulerGrab): void {
+    if (g.kind === 'marker') void this.editMarker(g.marker);
+    else if (g.kind === 'section') void this.editSection(g.section);
+    else if (g.kind === 'markEmpty') this.app.addMarker(g.time);
+    else void this.newSection();
+  }
+
+  private async editMarker(m: Marker): Promise<void> {
+    const v = await renameDialog('Marker umbenennen', m.name, { maxLength: 24, deletable: true, mixedCase: true });
+    if (v === DELETE) this.app.removeMarker(m.id);
+    else if (v) {
+      m.name = v;
+      this.app.changed();
+    }
+  }
+
+  private async editSection(s: Section): Promise<void> {
+    const v = await renameDialog('Abschnitt umbenennen', s.name, { maxLength: 24, deletable: true, mixedCase: true });
+    if (v === DELETE) this.app.removeSection(s.id);
+    else if (v) {
+      s.name = v;
+      this.app.changed();
+    }
+  }
+
+  /** Langes Drücken auf den Loop-Bereich: daraus einen Abschnitt machen. */
+  private async newSection(): Promise<void> {
+    const name = await renameDialog('Abschnitt aus Loop-Bereich', '', { maxLength: 24, presets: SECTION_PRESETS, mixedCase: true });
+    if (typeof name === 'string') this.app.addSection(name);
+  }
+
   private tap(e: PointerEvent): void {
     const target = e.target as HTMLElement;
-    const r = this.scroller.getBoundingClientRect();
     const t = this.app.snap(this.timeAt(e.clientX));
-    if (e.clientY - r.top < RULER_H) {
-      this.app.locate(t);
-      return;
-    }
     const track = this.trackAt(e.clientY);
     const clipEl = target.closest<HTMLElement>('.clip');
     this.app.ui.selectedClipId = clipEl?.dataset.clip ?? null;
@@ -496,3 +781,11 @@ export class EditWindow {
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 }
+
+type RulerGrab =
+  | { kind: 'marker'; marker: Marker; offset: number; time: number }
+  | { kind: 'section'; section: Section; time: number }
+  | { kind: 'markEmpty'; time: number }
+  /** anchor = das feste Ende, das andere folgt dem Finger */
+  | { kind: 'loop'; anchor: number; time: number }
+  | { kind: 'loopNew'; time: number };
