@@ -1,11 +1,15 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
 import { type Project, type Track, dbToGain, isAudible } from '../model';
+import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 
 interface Channel {
   input: GainNode;
   eq: EqChain;
+  comp: CompChain;
+  /** Aktuelle Reihenfolge: Kompressor vor dem EQ */
+  preEq: boolean;
   fader: GainNode;
   mute: GainNode;
   pan: StereoPannerNode;
@@ -99,6 +103,11 @@ export class AudioEngine {
     return this.channels.get(trackId)?.meter;
   }
 
+  /** Pegelreduktion des Kanal-Kompressors in dB (positiv). */
+  gainReduction(trackId: string): number {
+    return this.channels.get(trackId)?.comp.reduction ?? 0;
+  }
+
   /** Gleicht die Kanalzüge mit dem Projekt ab (Lautstärke, Pan, Mute/Solo). */
   sync(p: Project): void {
     const ids = new Set(p.tracks.map((t) => t.id));
@@ -106,6 +115,7 @@ export class AudioEngine {
       if (!ids.has(id)) {
         ch.pan.disconnect();
         ch.eq.disconnect();
+        ch.comp.output.disconnect();
         this.channels.delete(id);
       }
     }
@@ -113,6 +123,11 @@ export class AudioEngine {
       const ch = this.channels.get(t.id) ?? this.createChannel(t);
       if (ch.eq.model !== t.eq.model) this.rebuildEq(ch, t);
       else ch.eq.apply(t.eq);
+      ch.comp.apply(t.comp);
+      if (ch.preEq !== t.comp.preEq) {
+        ch.preEq = t.comp.preEq;
+        wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fader);
+      }
       const now = this.ctx.currentTime;
       ch.fader.gain.setTargetAtTime(dbToGain(t.volumeDb), now, 0.01);
       ch.pan.pan.setTargetAtTime(t.pan, now, 0.01);
@@ -124,26 +139,25 @@ export class AudioEngine {
   private createChannel(t: Track): Channel {
     const input = this.ctx.createGain();
     const eq = new EqChain(this.ctx, t.eq);
+    const comp = new CompChain(this.ctx, t.comp);
     const fader = this.ctx.createGain();
     const mute = this.ctx.createGain();
     const pan = this.ctx.createStereoPanner();
     const meter = this.makeAnalyser();
-    input.connect(eq.input);
-    eq.output.connect(fader).connect(mute).connect(pan).connect(this.master);
+    const preEq = t.comp.preEq;
+    wireDynamics(input, eq, comp, preEq, fader);
+    fader.connect(mute).connect(pan).connect(this.master);
     mute.connect(meter);
-    const ch = { input, eq, fader, mute, pan, meter };
+    const ch: Channel = { input, eq, comp, preEq, fader, mute, pan, meter };
     this.channels.set(t.id, ch);
     return ch;
   }
 
   /** Anderes EQ-Modell gewählt: Kette mit den neuen Bändern einsetzen. */
   private rebuildEq(ch: Channel, t: Track): void {
-    const eq = new EqChain(this.ctx, t.eq);
-    ch.input.disconnect();
     ch.eq.disconnect();
-    ch.input.connect(eq.input);
-    eq.output.connect(ch.fader);
-    ch.eq = eq;
+    ch.eq = new EqChain(this.ctx, t.eq);
+    wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fader);
   }
 
   /** Aktuelle (hörbare) Wiedergabeposition in Sekunden. */

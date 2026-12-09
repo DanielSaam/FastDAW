@@ -10,6 +10,7 @@ function session() {
   p.tracks[1].eq.bands[3].gain = 4.5;
   p.tracks[1].eq.bands[3].bell = true;
   p.tracks[2].eq.on = false;
+  p.tracks[1].comp = { ...p.tracks[1].comp, on: true, preEq: true, ratio: 8, threshold: -30 };
   p.tracks[0].clips.push({ id: 'c1', bufferId: 'a1', name: 'Gitarre', start: 1, offset: 0, duration: 0.5 });
   p.tracks[2].clips.push({ id: 'c2', bufferId: 'a2', name: 'Bass', start: 0, offset: 0.1, duration: 0.2 });
   const a1 = { id: 'a1', sampleRate: 48000, channels: [Float32Array.from({ length: 1001 }, (_, i) => Math.sin(i / 7))] };
@@ -32,6 +33,7 @@ describe('Backup', () => {
     expect(back.project.tracks[2].clips[0]).toEqual(p.tracks[2].clips[0]);
     expect(back.project.tracks[1].eq).toEqual(p.tracks[1].eq);
     expect(back.project.tracks[2].eq.on).toBe(false);
+    expect(back.project.tracks[1].comp).toEqual(p.tracks[1].comp);
     expect(back.audio.map((a) => [a.id, a.sampleRate, a.channels.length])).toEqual([
       ['a1', 48000, 1],
       ['a2', 44100, 2],

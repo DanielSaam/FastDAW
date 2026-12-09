@@ -2,6 +2,7 @@
 import type { App } from '../app';
 import type { Track } from '../model';
 import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
+import { CompModule, CompPanel } from './comp';
 import { EqModule, EqPanel } from './eq';
 import { renameDialog } from './rename';
 
@@ -12,6 +13,7 @@ interface Strip {
   knob: Knob;
   vu: VuMeter;
   eq: EqModule;
+  dyn: CompModule;
   dbLcd: HTMLElement;
   panLcd: HTMLElement;
   rec: HTMLButtonElement;
@@ -42,6 +44,8 @@ export class MixWindow {
   private key = '';
   /** Große EQ-Ansicht für einen Kanal */
   readonly eqPanel: EqPanel;
+  /** Große Dynamics-Ansicht für einen Kanal */
+  readonly compPanel: CompPanel;
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -81,7 +85,8 @@ export class MixWindow {
     brand.className = 'console-brand';
     brand.innerHTML = '<span>FASTDAW</span><small>SERIES 8 · CONSOLE</small>';
     this.eqPanel = new EqPanel(app);
-    this.el.append(brand, bed, this.eqPanel.el);
+    this.compPanel = new CompPanel(app);
+    this.el.append(brand, bed, this.eqPanel.el, this.compPanel.el);
   }
 
   render(): void {
@@ -109,8 +114,14 @@ export class MixWindow {
       s.name.value = t.name;
       s.el.style.setProperty('--c', t.color);
       s.eq.update(t.eq);
+      s.dyn.update(t.comp);
+      // Modulreihenfolge im Kanalzug folgt dem Signalweg: PRE EQ = DYN über dem EQ
+      const dynFirst = s.dyn.el.nextElementSibling === s.eq.el;
+      if (t.comp.preEq && !dynFirst) s.eq.el.before(s.dyn.el);
+      else if (!t.comp.preEq && dynFirst) s.eq.el.after(s.dyn.el);
     }
     this.eqPanel.render();
+    this.compPanel.render();
     this.masterFader.setDb(p.masterDb);
     this.masterLcd.textContent = formatDb(p.masterDb);
   }
@@ -126,6 +137,7 @@ export class MixWindow {
 
     const vu = new VuMeter();
     const eq = new EqModule(() => this.eqPanel.open(strip.track.id));
+    const dyn = new CompModule(() => this.compPanel.open(strip.track.id));
     const knob = new Knob('PAN');
     const panLcd = document.createElement('div');
     panLcd.className = 'lcd lcd-small';
@@ -156,9 +168,9 @@ export class MixWindow {
     num.className = 'channel-num';
     num.textContent = String(index + 1);
 
-    el.append(vu.el, eq.el, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
+    el.append(vu.el, eq.el, dyn.el, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
 
-    const strip: Strip = { track, el, fader, knob, vu, eq, dbLcd, panLcd, rec, solo, mute, name };
+    const strip: Strip = { track, el, fader, knob, vu, eq, dyn, dbLcd, panLcd, rec, solo, mute, name };
     fader.onChange = (db) => {
       strip.track.volumeDb = db;
       dbLcd.textContent = formatDb(db);
@@ -193,7 +205,9 @@ export class MixWindow {
     for (const s of this.strips) {
       const a = s.track.armed && e.micOpen ? e.inputMeter : e.meterFor(s.track.id) ?? null;
       s.vu.update(a, dt);
+      s.dyn.meter(e.gainReduction(s.track.id), dt);
     }
+    this.compPanel.tick(dt);
     this.masterVu[0].update(e.masterMeters[0], dt);
     this.masterVu[1].update(e.masterMeters[1], dt);
   }

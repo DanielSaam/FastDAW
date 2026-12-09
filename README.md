@@ -48,6 +48,15 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - wirkt live, im Bounce to Disk und wird mit Session und Backup gespeichert
 
   ![Kanal-EQ](docs/eq-phone.png)
+- **Kanal-Kompressor** im Stil einer britischen Dynamics-Sektion: Ratio, Threshold, Attack, Release, Make-up,
+  DYN IN und GR-LED-Kette (1–20 dB)
+  - standardmäßig hinter dem EQ; die Taste **PRE EQ** legt ihn davor. Die Reihenfolge von EQ- und DYN-Modul
+    im Kanalzug folgt dem Signalweg
+  - DYN-Modul im Kanalzug zeigt die Pegelreduktion, antippen öffnet die große Ansicht mit Kennlinie
+  - Auto-Make-up wie bei `DynamicsCompressorNode` üblich, MAKE-UP regelt zusätzlich nach
+  - wirkt live, im Bounce to Disk und wird mit Session und Backup gespeichert
+
+  ![Kanal-Kompressor](docs/comp-phone.png)
 - **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -76,12 +85,15 @@ src/
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
   audio/export.ts     Offline-Mixdown und WAV-Encoder
   audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
+  audio/compchain.ts  Kanal-Kompressor und Verdrahtung PRE/POST EQ (live und offline)
+  comp.ts             Kompressor-Regelbereiche, Kennlinie, GR-Stufen
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
   storage/db.ts       IndexedDB
   ui/controls.ts      Fader, Drehregler, VU-Meter, LED-Kette
   ui/edit.ts          Edit-Fenster mit Touch-Gesten
   ui/mix.ts           Mix-Fenster (Konsole)
   ui/eq.ts            EQ-Modul im Kanalzug und große EQ-Ansicht
+  ui/comp.ts          DYN-Modul mit GR-LEDs und große Dynamics-Ansicht
   ui/transport.ts     Obere Leiste mit Transport und Zähler
   ui/session.ts       Session-Menü
 public/
