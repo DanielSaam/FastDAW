@@ -12,6 +12,11 @@ export default tseslint.config(
     languageOptions: { globals: globals.browser },
   },
   {
+    // Node-Skripte, deren page.evaluate-Callbacks im Browser laufen
+    files: ['scripts/**/*.mjs'],
+    languageOptions: { globals: { ...globals.node, ...globals.browser } },
+  },
+  {
     files: ['public/sw.js'],
     languageOptions: { globals: globals.serviceworker },
   },

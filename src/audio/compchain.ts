@@ -3,7 +3,8 @@
 //   input ─┬─ DynamicsCompressor ─ Make-up ─ wet ─┬─ output
 //          └──────────────── dry ────────────────┘
 //
-// DYN IN blendet zwischen wet und dry über (klickfrei).
+// DYN IN blendet zwischen wet und dry über (klickfrei). Danach wird der Kompressor vom Eingang
+// getrennt, damit ein ausgeschalteter Kompressor keine Rechenzeit kostet (wichtig bei vielen Spuren).
 import { type ChannelComp, compNodeSettings } from '../comp';
 import type { EqChain } from './eqchain';
 
@@ -16,6 +17,8 @@ export class CompChain {
   private dry: GainNode;
   private key = '';
   private on = false;
+  private wetConnected = false;
+  private bypassTimer: ReturnType<typeof setTimeout> | null = null;
 
   constructor(private ctx: BaseAudioContext, c: ChannelComp) {
     this.input = ctx.createGain();
@@ -24,7 +27,7 @@ export class CompChain {
     this.makeup = ctx.createGain();
     this.wet = ctx.createGain();
     this.dry = ctx.createGain();
-    this.input.connect(this.node).connect(this.makeup).connect(this.wet).connect(this.output);
+    this.node.connect(this.makeup).connect(this.wet).connect(this.output);
     this.input.connect(this.dry).connect(this.output);
     this.apply(c, false);
   }
@@ -47,8 +50,39 @@ export class CompChain {
     this.node.attack.value = s.attack;
     this.node.release.value = s.release;
     set(this.makeup.gain, s.makeupGain);
+    if (c.on) {
+      if (this.bypassTimer !== null) clearTimeout(this.bypassTimer);
+      this.bypassTimer = null;
+      this.connectWet(true);
+    } else if (this.wetConnected && this.bypassTimer === null) {
+      if (!smooth) this.connectWet(false);
+      else
+        this.bypassTimer = setTimeout(() => {
+          this.bypassTimer = null;
+          this.connectWet(false);
+        }, 120);
+    }
     set(this.wet.gain, c.on ? 1 : 0);
     set(this.dry.gain, c.on ? 0 : 1);
+  }
+
+  /** Rechnet der Kompressor gerade (Eingang verbunden)? */
+  get active(): boolean {
+    return this.wetConnected;
+  }
+
+  private connectWet(on: boolean): void {
+    if (on === this.wetConnected) return;
+    if (on) this.input.connect(this.node);
+    else this.input.disconnect(this.node);
+    this.wetConnected = on;
+  }
+
+  /** Vor dem Wegwerfen: anstehendes Abtrennen abbrechen. */
+  dispose(): void {
+    if (this.bypassTimer !== null) clearTimeout(this.bypassTimer);
+    this.bypassTimer = null;
+    this.output.disconnect();
   }
 
   /** Aktuelle Pegelreduktion in dB (positiv), 0 wenn überbrückt. */

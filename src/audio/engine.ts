@@ -128,7 +128,7 @@ export class AudioEngine {
       if (!ids.has(id)) {
         ch.pan.disconnect();
         ch.eq.disconnect();
-        ch.comp.output.disconnect();
+        ch.comp.dispose();
         this.channels.delete(id);
       }
     }

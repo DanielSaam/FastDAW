@@ -6,6 +6,7 @@ import { LedMeter } from './controls';
 import { getPeaks, peakColumns } from '../audio/peaks';
 import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange, sectionAt } from '../timeline';
 import { DELETE, renameDialog } from './rename';
+import { confirmRemoveTrack } from './confirm';
 
 const HEADER_W = 156;
 /** Marker-Lineal (Marker + Abschnitte) oben, darunter Takte mit Loop-Bereich */
@@ -33,6 +34,7 @@ export class EditWindow {
   onLocations: () => void = () => {};
   private meters = new Map<string, LedMeter>();
   private trackH = 78;
+  private scrollToEnd = false;
   private tileCache = new Map<string, HTMLCanvasElement>();
   private tileFrame: number | null = null;
 
@@ -116,9 +118,18 @@ export class EditWindow {
     const add = document.createElement('button');
     add.className = 'add-track hw-flat';
     add.textContent = '+ Neue Spur';
-    add.onclick = () => this.app.addTrack();
+    add.onclick = () => {
+      // Flag vorher setzen: addTrack rendert sofort neu
+      this.scrollToEnd = true;
+      if (!this.app.addTrack()) this.scrollToEnd = false;
+    };
     add.style.width = `${HEADER_W}px`;
     this.lanes.append(add);
+    if (this.scrollToEnd) {
+      this.scrollToEnd = false;
+      // Neue Spur sichtbar machen (bei vielen Spuren liegt sie unterhalb des Bildschirms)
+      this.scroller.scrollTop = this.scroller.scrollHeight;
+    }
     for (const id of [...this.meters.keys()]) if (!project.tracks.some((t) => t.id === id)) this.meters.delete(id);
     this.updateCursor();
     this.updateTiles(true);
@@ -196,7 +207,7 @@ export class EditWindow {
         t.mute = !t.mute;
         this.app.changed(true);
       } else if (act === 'del') {
-        if (t.clips.length === 0 || confirm(`Spur "${t.name}" mit allen Clips löschen?`)) this.app.removeTrack(t.id);
+        void confirmRemoveTrack(this.app, t.id);
       } else {
         this.app.ui.selectedTrackId = t.id;
         this.app.emit(true);
@@ -476,7 +487,13 @@ export class EditWindow {
       }
       if (x + 200 > this.content.clientWidth - HEADER_W) this.content.style.width = `${HEADER_W + x + viewW}px`;
     }
-    for (const t of this.app.project.tracks) {
+    // Nur die Meter der sichtbaren Spuren zeichnen (bei vielen Spuren liegt der Rest außerhalb)
+    const tracks = this.app.project.tracks;
+    const top = this.scroller.scrollTop;
+    const first = Math.max(0, Math.floor(top / this.trackH) - 1);
+    const last = Math.min(tracks.length, Math.ceil((top + this.scroller.clientHeight) / this.trackH) + 1);
+    for (let i = first; i < last; i++) {
+      const t = tracks[i];
       const m = this.meters.get(t.id);
       const a = t.armed && e.micOpen ? e.inputMeter : e.meterFor(t.id) ?? null;
       m?.update(a, dt);
