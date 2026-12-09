@@ -243,7 +243,8 @@ export class App {
     if (anyArmed) {
       this.engine.resume().then(() => this.engine.openMic()).catch((e) => this.setStatus('Kein Mikrofonzugriff: ' + e.message));
     }
-    this.changed();
+    // structural: Das Edit-Fenster zeichnet die Spurköpfe (R/S/M) nur bei strukturellen Änderungen neu
+    this.changed(true);
   }
 
   private lockScreen(on: boolean): void {
