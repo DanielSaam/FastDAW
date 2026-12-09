@@ -1,9 +1,11 @@
 // Session-Menü: Name, Tempo, Taktart, Import, Bounce, Latenzausgleich, neue Session.
 import type { App } from '../app';
+import { formatBytes, storageStatus } from '../storage/persist';
 
 export class SessionPanel {
   readonly el: HTMLElement;
   private fileInput: HTMLInputElement;
+  private backupInput: HTMLInputElement;
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -33,17 +35,44 @@ export class SessionPanel {
           <p class="hint">Zum Messen Kopfhörer abziehen und Lautstärke aufdrehen: Das Handy spielt Klicks ab und hört sie mit dem Mikrofon wieder. Der gemessene Wert wird übernommen.</p>
           <p class="hint measure-result"></p>
         </fieldset>
+        <fieldset>
+          <legend>Sicherung</legend>
+          <div class="panel-row">
+            <button class="hw-flat" data-act="backup">Backup speichern</button>
+            <button class="hw-flat" data-act="restore">Backup laden…</button>
+            <button class="hw-flat" data-act="persist">Dauerhaft speichern</button>
+          </div>
+          <p class="hint storage-info"></p>
+          <p class="hint">Das Backup (.fastdaw) enthält die Session mit allen Aufnahmen in voller Qualität. Laden ersetzt die aktuelle Session.</p>
+        </fieldset>
         <div class="panel-row">
           <button class="hw-flat danger" data-act="new">Neue Session</button>
         </div>
-        <p class="hint">Alles wird automatisch im Browser gespeichert (IndexedDB).</p>
       </div>`;
     this.fileInput = document.createElement('input');
     this.fileInput.type = 'file';
     this.fileInput.accept = 'audio/*,.wav,.mp3,.ogg,.m4a,.flac';
     this.fileInput.multiple = true;
     this.fileInput.hidden = true;
-    this.el.append(this.fileInput);
+    this.backupInput = document.createElement('input');
+    this.backupInput.type = 'file';
+    // Kein accept-Filter: Android kennt die Endung .fastdaw nicht und würde die Datei sonst ausgrauen
+    this.backupInput.hidden = true;
+    this.el.append(this.fileInput, this.backupInput);
+    this.backupInput.onchange = async () => {
+      const file = this.backupInput.files?.[0];
+      this.backupInput.value = '';
+      if (!file) return;
+      if (!confirm(`Backup "${file.name}" laden? Die aktuelle Session wird dabei ersetzt.`)) return;
+      try {
+        await app.importBackup(file);
+        this.close();
+      } catch (err) {
+        console.error(err);
+        app.setStatus('Backup nicht geladen: ' + (err as Error).message);
+        this.close();
+      }
+    };
     this.fileInput.onchange = () => {
       // FileList ist "live" und wird durch value = "" geleert, daher vorher kopieren
       const files = Array.from(this.fileInput.files ?? []);
@@ -65,7 +94,10 @@ export class SessionPanel {
     name.onchange = () => ((app.project.name = name.value.trim() || 'Session'), app.changed());
     bpm.onchange = () => {
       const n = Number(bpm.value);
-      if (n >= 30 && n <= 300) (app.project.bpm = n), app.changed(true);
+      if (n >= 30 && n <= 300) {
+        app.project.bpm = n;
+        app.changed(true);
+      }
     };
     beats.onchange = () => ((app.project.beatsPerBar = Number(beats.value)), app.changed(true));
     auto.onchange = () => {
@@ -81,6 +113,14 @@ export class SessionPanel {
     this.el.addEventListener('click', async (e) => {
       const act = (e.target as HTMLElement).closest('button')?.dataset.act;
       if (act === 'import') this.fileInput.click();
+      else if (act === 'backup') {
+        this.close();
+        await app.exportBackup();
+      } else if (act === 'restore') this.backupInput.click();
+      else if (act === 'persist') {
+        await app.ensurePersistent();
+        await this.showStorage(true);
+      }
       else if (act === 'bounce') {
         this.close();
         await app.exportWav();
@@ -111,11 +151,26 @@ export class SessionPanel {
 
   open(): void {
     this.sync();
+    void this.showStorage(false);
     this.el.classList.remove('hidden');
   }
 
   close(): void {
     this.el.classList.add('hidden');
+  }
+
+  private async showStorage(asked: boolean): Promise<void> {
+    const el = this.el.querySelector('.storage-info')!;
+    const btn = this.el.querySelector<HTMLButtonElement>('[data-act=persist]')!;
+    const st = await storageStatus();
+    btn.hidden = !st.supported || st.persisted;
+    const used = st.usage !== null ? ` Belegt: ${formatBytes(st.usage)}` + (st.quota ? ` von ${formatBytes(st.quota)}.` : '.') : '';
+    if (!st.supported) el.textContent = `Dieser Browser kann dauerhaften Speicher nicht zusichern. Regelmäßig ein Backup speichern.${used}`;
+    else if (st.persisted) el.textContent = `✓ Speicher ist dauerhaft: der Browser löscht die Session nicht von selbst.${used}`;
+    else
+      el.textContent =
+        (asked ? 'Der Browser hat abgelehnt. ' : '⚠ Speicher ist nicht dauerhaft: Android kann die Session bei Platzmangel löschen. ') +
+        `Abhilfe: FastDAW über das Browser-Menü als App installieren, dann erneut versuchen. Bis dahin Backups speichern.${used}`;
   }
 
   /** Öffnet direkt den Datei-Dialog (z.B. vom Edit-Fenster aus). */

@@ -3,46 +3,14 @@
 import type { App } from '../app';
 import type { Clip, Track } from '../model';
 import { LedMeter } from './controls';
+import { getPeaks, peakColumns } from '../audio/peaks';
 
 const HEADER_W = 156;
 const RULER_H = 34;
 const MIN_PX = 4;
 const MAX_PX = 400;
-
-interface Peaks {
-  min: Float32Array;
-  max: Float32Array;
-  block: number;
-  sampleRate: number;
-}
-
-const peakCache = new Map<string, Peaks>();
-
-function peaksFor(id: string, buf: AudioBuffer): Peaks {
-  let p = peakCache.get(id);
-  if (p) return p;
-  const block = 128;
-  const n = Math.ceil(buf.length / block);
-  const min = new Float32Array(n);
-  const max = new Float32Array(n);
-  for (let c = 0; c < buf.numberOfChannels; c++) {
-    const d = buf.getChannelData(c);
-    for (let i = 0; i < n; i++) {
-      let lo = min[i], hi = max[i];
-      const end = Math.min(d.length, (i + 1) * block);
-      for (let j = i * block; j < end; j++) {
-        const v = d[j];
-        if (v < lo) lo = v;
-        if (v > hi) hi = v;
-      }
-      min[i] = lo;
-      max[i] = hi;
-    }
-  }
-  p = { min, max, block, sampleRate: buf.sampleRate };
-  peakCache.set(id, p);
-  return p;
-}
+/** Breite einer Wellenform-Kachel in CSS-Pixeln */
+const TILE = 512;
 
 export class EditWindow {
   readonly el: HTMLElement;
@@ -54,7 +22,8 @@ export class EditWindow {
   private cursorLine: HTMLElement;
   private meters = new Map<string, LedMeter>();
   private trackH = 78;
-  private canvasCache = new Map<string, HTMLCanvasElement>();
+  private tileCache = new Map<string, HTMLCanvasElement>();
+  private tileFrame: number | null = null;
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -80,7 +49,10 @@ export class EditWindow {
     this.content.append(rulerRow, this.lanes, this.cursorLine, this.playhead);
     this.scroller.append(this.content);
     this.el.append(this.scroller);
-    this.scroller.addEventListener('scroll', () => this.drawRuler());
+    this.scroller.addEventListener('scroll', () => {
+      this.drawRuler();
+      this.scheduleTiles();
+    });
     this.installGestures();
     new ResizeObserver(() => this.render()).observe(this.scroller);
   }
@@ -109,9 +81,7 @@ export class EditWindow {
     const avail = this.scroller.clientHeight - RULER_H;
     this.trackH = Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, project.tracks.length))));
     this.lanes.innerHTML = '';
-    const used = new Set<string>();
-    project.tracks.forEach((t, i) => this.lanes.append(this.renderTrack(t, i, used)));
-    for (const k of this.canvasCache.keys()) if (!used.has(k)) this.canvasCache.delete(k);
+    project.tracks.forEach((t, i) => this.lanes.append(this.renderTrack(t, i)));
     const add = document.createElement('button');
     add.className = 'add-track hw-flat';
     add.textContent = '+ Neue Spur';
@@ -121,7 +91,35 @@ export class EditWindow {
     for (const id of [...this.meters.keys()]) if (!project.tracks.some((t) => t.id === id)) this.meters.delete(id);
     this.updateCursor();
     this.drawRuler();
+    this.updateTiles(true);
     void ui;
+  }
+
+  private zoomTimer: number | null = null;
+
+  /**
+   * Schneller Zwischenschritt beim Zoomen: nur Breite und Clip-Positionen anpassen, die
+   * vorhandenen Wellenform-Canvases werden per CSS gestreckt. Scharf neu gezeichnet wird
+   * erst, wenn die Geste kurz ruht.
+   */
+  private relayout(): void {
+    const viewW = this.scroller.clientWidth - HEADER_W;
+    const total = Math.max(Math.max(60, this.projectEnd() + 30) * this.px, viewW);
+    this.content.style.width = `${HEADER_W + total}px`;
+    const byId = new Map<string, Clip>();
+    for (const t of this.app.project.tracks) for (const c of t.clips) byId.set(c.id, c);
+    this.lanes.querySelectorAll<HTMLElement>('.clip').forEach((el) => {
+      const c = byId.get(el.dataset.clip!);
+      if (!c) return;
+      el.style.left = `${c.start * this.px}px`;
+      el.style.width = `${Math.max(2, c.duration * this.px)}px`;
+    });
+    this.updateCursor();
+    if (this.zoomTimer !== null) clearTimeout(this.zoomTimer);
+    this.zoomTimer = window.setTimeout(() => {
+      this.zoomTimer = null;
+      this.render();
+    }, 180);
   }
 
   private projectEnd(): number {
@@ -130,7 +128,7 @@ export class EditWindow {
     return end;
   }
 
-  private renderTrack(t: Track, index: number, used: Set<string>): HTMLElement {
+  private renderTrack(t: Track, index: number): HTMLElement {
     const { ui } = this.app;
     const row = document.createElement('div');
     row.className = 'track-row' + (ui.selectedTrackId === t.id ? ' selected' : '');
@@ -158,9 +156,13 @@ export class EditWindow {
     head.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest('button')?.dataset.act;
       if (act === 'rec') this.app.toggleArm(t.id);
-      else if (act === 'solo') (t.solo = !t.solo), this.app.changed(true);
-      else if (act === 'mute') (t.mute = !t.mute), this.app.changed(true);
-      else if (act === 'del') {
+      else if (act === 'solo') {
+        t.solo = !t.solo;
+        this.app.changed(true);
+      } else if (act === 'mute') {
+        t.mute = !t.mute;
+        this.app.changed(true);
+      } else if (act === 'del') {
         if (t.clips.length === 0 || confirm(`Spur "${t.name}" mit allen Clips löschen?`)) this.app.removeTrack(t.id);
       } else {
         this.app.ui.selectedTrackId = t.id;
@@ -170,12 +172,12 @@ export class EditWindow {
 
     const lane = document.createElement('div');
     lane.className = 'lane';
-    for (const c of t.clips) lane.append(this.renderClip(c, used));
+    for (const c of t.clips) lane.append(this.renderClip(c));
     row.append(head, lane);
     return row;
   }
 
-  private renderClip(c: Clip, used: Set<string>): HTMLElement {
+  private renderClip(c: Clip): HTMLElement {
     const el = document.createElement('div');
     el.className = 'clip' + (this.app.ui.selectedClipId === c.id ? ' selected' : '');
     el.dataset.clip = c.id;
@@ -184,42 +186,92 @@ export class EditWindow {
     const label = document.createElement('div');
     label.className = 'clip-name';
     label.textContent = c.name;
-    el.append(label);
-    const buf = this.app.engine.buffers.get(c.bufferId);
-    if (buf) {
-      const h = this.trackH - 18;
-      const w = Math.min(8000, Math.max(1, Math.round(c.duration * this.px)));
-      const key = `${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}`;
-      used.add(key);
-      let cv = this.canvasCache.get(key);
-      if (!cv) {
-        cv = this.drawWave(c, buf, w, h);
-        this.canvasCache.set(key, cv);
-      }
-      el.append(cv);
-    }
+    const wave = document.createElement('div');
+    wave.className = 'wave';
+    el.append(label, wave);
     return el;
   }
 
-  private drawWave(c: Clip, buf: AudioBuffer, w: number, h: number): HTMLCanvasElement {
-    const cv = document.createElement('canvas');
-    cv.className = 'wave';
-    cv.width = w;
-    cv.height = h;
-    const g = cv.getContext('2d')!;
-    const pk = peaksFor(c.bufferId, buf);
-    const blocksPerPx = (c.duration * pk.sampleRate) / pk.block / w;
-    const first = (c.offset * pk.sampleRate) / pk.block;
-    const mid = h / 2;
-    g.fillStyle = 'rgba(10,20,10,0.85)';
-    for (let x = 0; x < w; x++) {
-      const a = Math.floor(first + x * blocksPerPx);
-      const b = Math.max(a + 1, Math.floor(first + (x + 1) * blocksPerPx));
-      let lo = 0, hi = 0;
-      for (let i = a; i < b && i < pk.min.length; i++) {
-        if (pk.min[i] < lo) lo = pk.min[i];
-        if (pk.max[i] > hi) hi = pk.max[i];
+  private scheduleTiles(): void {
+    if (this.tileFrame !== null) return;
+    this.tileFrame = requestAnimationFrame(() => {
+      this.tileFrame = null;
+      this.updateTiles(false);
+    });
+  }
+
+  /**
+   * Zeichnet die Wellenform-Kacheln, die im sichtbaren Bereich (plus Rand) liegen, und
+   * entfernt weit entfernte. So hängt der Aufwand nur von der Bildschirmbreite ab, nicht
+   * von Clip-Länge oder Zoom, und die Wellenform bleibt auch stark hineingezoomt scharf.
+   */
+  private updateTiles(full: boolean): void {
+    const viewW = Math.max(1, this.scroller.clientWidth - HEADER_W);
+    const sl = this.scroller.scrollLeft;
+    const keepFrom = sl - viewW * 2;
+    const keepTo = sl + viewW * 3;
+    const drawFrom = sl - viewW * 0.5;
+    const drawTo = sl + viewW * 1.5;
+    const h = this.trackH - 18;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const byId = new Map<string, Clip>();
+    for (const t of this.app.project.tracks) for (const c of t.clips) byId.set(c.id, c);
+    const used = new Set<string>();
+    this.lanes.querySelectorAll<HTMLElement>('.clip').forEach((el) => {
+      const c = byId.get(el.dataset.clip!);
+      const wave = el.querySelector<HTMLElement>('.wave');
+      const buf = c && this.app.engine.buffers.get(c.bufferId);
+      if (!c || !wave || !buf) return;
+      const left = c.start * this.px;
+      const w = Math.max(1, Math.round(c.duration * this.px));
+      const base = `${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|`;
+      const tiles = Math.ceil(w / TILE);
+      const present = new Map<number, HTMLCanvasElement>();
+      for (const cv of wave.querySelectorAll('canvas')) present.set(Number(cv.dataset.tile), cv);
+      for (let i = 0; i < tiles; i++) {
+        const x0 = left + i * TILE;
+        const tw = Math.min(TILE, w - i * TILE);
+        const key = base + i;
+        if (x0 + tw < keepFrom || x0 > keepTo) {
+          present.get(i)?.remove();
+          this.tileCache.delete(key);
+          continue;
+        }
+        if (present.has(i)) {
+          used.add(key);
+          continue;
+        }
+        if (x0 + tw < drawFrom || x0 > drawTo) continue;
+        let cv = this.tileCache.get(key);
+        if (!cv) {
+          cv = this.drawTile(c, buf, i * TILE, tw, w, h, dpr);
+          cv.dataset.tile = String(i);
+          // Prozentangaben, damit die Kacheln beim Pinch-Zoom mit dem Clip mitskalieren
+          cv.style.left = `${((i * TILE) / w) * 100}%`;
+          cv.style.width = `${(tw / w) * 100}%`;
+          this.tileCache.set(key, cv);
+        }
+        used.add(key);
+        wave.append(cv);
       }
+    });
+    if (full) for (const k of [...this.tileCache.keys()]) if (!used.has(k)) this.tileCache.delete(k);
+  }
+
+  private drawTile(c: Clip, buf: AudioBuffer, x0: number, tw: number, w: number, h: number, dpr: number): HTMLCanvasElement {
+    const cv = document.createElement('canvas');
+    const W = Math.max(1, Math.round(tw * dpr));
+    const H = Math.max(1, Math.round(h * dpr));
+    cv.width = W;
+    cv.height = H;
+    const g = cv.getContext('2d')!;
+    const sr = buf.sampleRate;
+    const spp = (c.duration * sr) / (w * dpr);
+    const cols = peakColumns(getPeaks(c.bufferId, buf), c.offset * sr + x0 * dpr * spp, spp, W);
+    const mid = H / 2;
+    g.fillStyle = 'rgba(10,20,10,0.85)';
+    for (let x = 0; x < W; x++) {
+      const lo = cols[x * 2], hi = cols[x * 2 + 1];
       g.fillRect(x, mid - hi * mid, 1, Math.max(1, (hi - lo) * mid));
     }
     return cv;
@@ -351,7 +403,7 @@ export class EditWindow {
         const px = Math.min(MAX_PX, Math.max(MIN_PX, (pinch.px * dist()) / pinch.dist));
         if (px !== this.app.ui.pxPerSec) {
           this.app.ui.pxPerSec = px;
-          this.render();
+          this.relayout();
         }
         const r = sc.getBoundingClientRect();
         sc.scrollLeft = pinch.time * px - (m.x - r.left - HEADER_W);
@@ -408,7 +460,7 @@ export class EditWindow {
         const t = this.timeAt(e.clientX);
         const px = Math.min(MAX_PX, Math.max(MIN_PX, this.px * Math.exp(-e.deltaY / 200)));
         this.app.ui.pxPerSec = px;
-        this.render();
+        this.relayout();
         const r = sc.getBoundingClientRect();
         sc.scrollLeft = t * px - (e.clientX - r.left - HEADER_W);
       },

@@ -26,7 +26,7 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
   return ctx.startRendering();
 }
 
-export function encodeWav(buf: AudioBuffer): Blob {
+export function encodeWav(buf: Pick<AudioBuffer, 'numberOfChannels' | 'length' | 'sampleRate' | 'getChannelData'>): Blob {
   const ch = buf.numberOfChannels;
   const len = buf.length;
   const bytes = 44 + len * ch * 2;

@@ -31,7 +31,8 @@ export function faderPosToDb(pos: number): number {
 }
 
 export function faderDbToPos(db: number): number {
-  if (db <= -100 || db === -Infinity) return 0;
+  // Unterer Bereich reicht bis -130 dB (siehe faderPosToDb); -999 ist der gespeicherte Wert für -∞
+  if (db <= -130) return 0;
   for (let i = 1; i < FADER_TABLE.length; i++) {
     const [p1, d1] = FADER_TABLE[i];
     if (db <= d1) {

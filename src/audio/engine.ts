@@ -1,5 +1,6 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
 import { type Project, type Track, dbToGain, isAudible } from '../model';
+import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 
 interface Channel {
   input: GainNode;
@@ -199,8 +200,7 @@ export class AudioEngine {
   private startMetronome(p: Project, from: number, t0: number): void {
     this.stopMetronome();
     this.metroProject = p;
-    const beat = 60 / p.bpm;
-    this.nextBeat = Math.ceil(from / beat - 1e-6);
+    this.nextBeat = firstBeatIndex(from, p.bpm);
     const startPos = from;
     const tick = () => {
       const proj = this.metroProject!;
@@ -210,8 +210,7 @@ export class AudioEngine {
         const when = t0 + (this.nextBeat * beatLen - startPos);
         if (when > horizon) break;
         if (when >= this.ctx.currentTime - 0.01) {
-          const beatInBar = ((this.nextBeat % proj.beatsPerBar) + proj.beatsPerBar) % proj.beatsPerBar;
-          this.click(when, beatInBar === 0);
+          this.click(when, beatInBar(this.nextBeat, proj.beatsPerBar) === 0);
         }
         this.nextBeat++;
       }
@@ -310,19 +309,12 @@ export class AudioEngine {
     await done;
     this._recording = false;
     this.stop();
-    const length = this.recChunks.reduce((n, c) => n + c.length, 0);
-    if (length === 0) return null;
-    const buffer = new AudioBuffer({ length, numberOfChannels: 1, sampleRate: this.ctx.sampleRate });
-    const data = buffer.getChannelData(0);
-    let o = 0;
-    for (const c of this.recChunks) {
-      data.set(c, o);
-      o += c.length;
-    }
+    const samples = concatChunks(this.recChunks);
     this.recChunks = [];
-    // Das erste Sample kam zur Kontextzeit recFirstTime an. Gehört hat der Musiker zu dem
-    // Zeitpunkt aber Audio, das um die Roundtrip-Latenz früher abgespielt wurde.
-    const start = pos0 + (this.recFirstTime - t0) - latencyMs / 1000;
+    if (samples.length === 0) return null;
+    const buffer = new AudioBuffer({ length: samples.length, numberOfChannels: 1, sampleRate: this.ctx.sampleRate });
+    buffer.copyToChannel(samples, 0);
+    const start = takeStart(pos0, t0, this.recFirstTime, latencyMs);
     return { buffer, start };
   }
 
@@ -354,31 +346,8 @@ export class AudioEngine {
     this.recorder!.port.postMessage('stop');
     await done;
     loud.disconnect();
-    const sr = this.ctx.sampleRate;
-    const all = new Float32Array(this.recChunks.reduce((n, c) => n + c.length, 0));
-    let o = 0;
-    for (const c of this.recChunks) {
-      all.set(c, o);
-      o += c.length;
-    }
+    const all = concatChunks(this.recChunks);
     this.recChunks = [];
-    let peak = 0;
-    for (const v of all) peak = Math.max(peak, Math.abs(v));
-    if (peak < 0.02) return null;
-    const thr = peak * 0.4;
-    const delays: number[] = [];
-    for (const t of times) {
-      const from = Math.max(0, Math.floor((t - this.recFirstTime) * sr));
-      const to = Math.min(all.length, from + Math.floor(interval * 0.9 * sr));
-      for (let i = from; i < to; i++) {
-        if (Math.abs(all[i]) > thr) {
-          delays.push((i / sr + this.recFirstTime - t) * 1000);
-          break;
-        }
-      }
-    }
-    if (delays.length < 3) return null;
-    delays.sort((a, b) => a - b);
-    return Math.round(delays[Math.floor(delays.length / 2)]);
+    return detectLatency(all, this.ctx.sampleRate, this.recFirstTime, times, interval);
   }
 }
