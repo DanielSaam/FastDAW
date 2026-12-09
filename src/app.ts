@@ -3,6 +3,7 @@ import { AudioEngine } from './audio/engine';
 import { download, encodeWav, renderMix } from './audio/export';
 import { type Clip, type Project, type Track, MAX_TRACKS, createProject, createTrack, uid } from './model';
 import * as db from './storage/db';
+import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from './clips';
 
 export type Tool = 'grab' | 'select';
 export type View = 'edit' | 'mix';
@@ -166,13 +167,7 @@ export class App {
     const id = uid();
     this.engine.buffers.set(id, res.buffer);
     // Alles vor dem Aufnahmestartpunkt (Vorzähler, Latenz-Überhang) abschneiden
-    let start = res.start;
-    let offset = 0;
-    if (start < this.recordFrom) {
-      offset = this.recordFrom - start;
-      start = this.recordFrom;
-    }
-    const duration = res.buffer.duration - offset;
+    const { start, offset, duration } = trimTake(res.start, res.buffer.duration, this.recordFrom);
     if (duration <= 0.01) return;
     const n = armed.clips.length + 1;
     const clip: Clip = { id: uid(), bufferId: id, name: `${armed.name}_${String(n).padStart(2, '0')}`, start, offset, duration };
@@ -244,27 +239,12 @@ export class App {
   }
 
   snap(t: number): number {
-    if (!this.ui.grid) return t;
-    const beat = 60 / this.project.bpm;
-    return Math.round(t / beat) * beat;
+    return this.ui.grid ? snapToBeat(t, this.project.bpm) : t;
   }
 
   /** Überschreibt einen Bereich auf einer Spur (wie beim Aufnehmen/Verschieben in Pro Tools). */
   replaceRange(track: Track, from: number, to: number, except?: string): void {
-    const out: Clip[] = [];
-    for (const c of track.clips) {
-      const end = c.start + c.duration;
-      if (c.id === except || end <= from || c.start >= to) {
-        out.push(c);
-        continue;
-      }
-      if (c.start < from) out.push({ ...c, duration: from - c.start });
-      if (end > to) {
-        const cut = to - c.start;
-        out.push({ ...c, id: c.start < from ? uid() : c.id, start: to, offset: c.offset + cut, duration: end - to });
-      }
-    }
-    track.clips = out;
+    track.clips = replaceRange(track.clips, from, to, except);
   }
 
   moveClip(clipId: string, start: number, trackId: string): void {
@@ -296,11 +276,10 @@ export class App {
       : this.project.tracks.filter((x) => x.id === this.ui.selectedTrackId);
     let did = false;
     for (const track of tracks) {
-      const clip = track.clips.find((c) => t > c.start + 0.005 && t < c.start + c.duration - 0.005);
+      const clip = clipAt(track.clips, t);
       if (!clip) continue;
-      const cut = t - clip.start;
-      const right: Clip = { ...clip, id: uid(), start: t, offset: clip.offset + cut, duration: clip.duration - cut };
-      clip.duration = cut;
+      const [left, right] = splitClip(clip, t);
+      clip.duration = left.duration;
       track.clips.push(right);
       this.ui.selectedClipId = right.id;
       did = true;

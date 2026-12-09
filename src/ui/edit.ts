@@ -158,9 +158,13 @@ export class EditWindow {
     head.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest('button')?.dataset.act;
       if (act === 'rec') this.app.toggleArm(t.id);
-      else if (act === 'solo') (t.solo = !t.solo), this.app.changed(true);
-      else if (act === 'mute') (t.mute = !t.mute), this.app.changed(true);
-      else if (act === 'del') {
+      else if (act === 'solo') {
+        t.solo = !t.solo;
+        this.app.changed(true);
+      } else if (act === 'mute') {
+        t.mute = !t.mute;
+        this.app.changed(true);
+      } else if (act === 'del') {
         if (t.clips.length === 0 || confirm(`Spur "${t.name}" mit allen Clips löschen?`)) this.app.removeTrack(t.id);
       } else {
         this.app.ui.selectedTrackId = t.id;

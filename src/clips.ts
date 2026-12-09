@@ -1,0 +1,60 @@
+// Reine Clip-Logik ohne DOM und Audio, damit sie sich einfach testen lässt.
+import { type Clip, uid } from './model';
+
+/** Rastet eine Zeit auf den nächsten Taktschlag ein (Grid-Modus). */
+export function snapToBeat(t: number, bpm: number): number {
+  const beat = 60 / bpm;
+  return Math.round(t / beat) * beat;
+}
+
+/**
+ * Überschreibt den Bereich [from, to) (wie beim Aufnehmen/Verschieben in Pro Tools):
+ * Clips darin verschwinden, angeschnittene Clips werden gekürzt bzw. geteilt.
+ * Der Clip mit der id `except` bleibt unangetastet.
+ */
+export function replaceRange(clips: Clip[], from: number, to: number, except?: string): Clip[] {
+  const out: Clip[] = [];
+  for (const c of clips) {
+    const end = c.start + c.duration;
+    if (c.id === except || end <= from || c.start >= to) {
+      out.push(c);
+      continue;
+    }
+    if (c.start < from) out.push({ ...c, duration: from - c.start });
+    if (end > to) {
+      const cut = to - c.start;
+      out.push({ ...c, id: c.start < from ? uid() : c.id, start: to, offset: c.offset + cut, duration: end - to });
+    }
+  }
+  return out;
+}
+
+/** Mindestabstand zum Clip-Rand, damit beim Trennen keine winzigen Reste entstehen. */
+const SPLIT_MARGIN = 0.005;
+
+/** Findet den Clip, der an Position t getrennt werden kann. */
+export function clipAt(clips: Clip[], t: number): Clip | undefined {
+  return clips.find((c) => t > c.start + SPLIT_MARGIN && t < c.start + c.duration - SPLIT_MARGIN);
+}
+
+/**
+ * Trennt einen Clip bei Timeline-Position t ("Separate").
+ * Gibt [links, rechts] zurück; der linke Teil behält die id.
+ */
+export function splitClip(clip: Clip, t: number): [Clip, Clip] {
+  const cut = t - clip.start;
+  return [
+    { ...clip, duration: cut },
+    { ...clip, id: uid(), start: t, offset: clip.offset + cut, duration: clip.duration - cut },
+  ];
+}
+
+/** Schneidet einen frisch aufgenommenen Take vorne ab, falls er vor dem Aufnahmestartpunkt beginnt. */
+export function trimTake(start: number, length: number, recordFrom: number): { start: number; offset: number; duration: number } {
+  let offset = 0;
+  if (start < recordFrom) {
+    offset = recordFrom - start;
+    start = recordFrom;
+  }
+  return { start, offset, duration: length - offset };
+}

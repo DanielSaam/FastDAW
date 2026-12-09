@@ -1,0 +1,93 @@
+import { describe, expect, it } from 'vitest';
+import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from '../src/clips';
+import type { Clip } from '../src/model';
+
+const clip = (id: string, start: number, duration: number, offset = 0): Clip => ({
+  id,
+  bufferId: 'b-' + id,
+  name: id,
+  start,
+  offset,
+  duration,
+});
+
+describe('replaceRange', () => {
+  it('lässt Clips außerhalb des Bereichs unverändert', () => {
+    const a = clip('a', 0, 2);
+    const b = clip('b', 5, 2);
+    expect(replaceRange([a, b], 2, 5)).toEqual([a, b]);
+  });
+
+  it('entfernt Clips, die komplett im Bereich liegen', () => {
+    expect(replaceRange([clip('a', 1, 1)], 0, 3)).toEqual([]);
+  });
+
+  it('kürzt einen Clip, der hinten in den Bereich ragt', () => {
+    const [c] = replaceRange([clip('a', 0, 4)], 3, 10);
+    expect(c).toMatchObject({ id: 'a', start: 0, offset: 0, duration: 3 });
+  });
+
+  it('schneidet vorne ab und verschiebt den Offset', () => {
+    const [c] = replaceRange([clip('a', 2, 4, 1)], 0, 3);
+    expect(c).toMatchObject({ id: 'a', start: 3, offset: 2, duration: 3 });
+  });
+
+  it('teilt einen Clip, der den Bereich überspannt, in zwei Teile mit eigenen ids', () => {
+    const out = replaceRange([clip('a', 0, 10)], 4, 6);
+    expect(out).toHaveLength(2);
+    expect(out[0]).toMatchObject({ id: 'a', start: 0, offset: 0, duration: 4 });
+    expect(out[1]).toMatchObject({ start: 6, offset: 6, duration: 4, bufferId: 'b-a' });
+    expect(out[1].id).not.toBe('a');
+  });
+
+  it('ignoriert den Clip mit der except-id', () => {
+    const moved = clip('m', 2, 2);
+    const other = clip('o', 0, 10);
+    const out = replaceRange([moved, other], 2, 4, 'm');
+    expect(out).toContain(moved);
+    expect(out.filter((c) => c.bufferId === 'b-o').map((c) => [c.start, c.duration])).toEqual([
+      [0, 2],
+      [4, 6],
+    ]);
+  });
+
+  it('verändert das Eingabe-Array nicht', () => {
+    const input = [clip('a', 0, 10)];
+    const copy = structuredClone(input);
+    replaceRange(input, 2, 3);
+    expect(input).toEqual(copy);
+  });
+});
+
+describe('splitClip / clipAt', () => {
+  it('trennt an der richtigen Stelle und hält das Audio lückenlos', () => {
+    const c = clip('a', 2, 6, 1);
+    const [l, r] = splitClip(c, 5);
+    expect(l).toMatchObject({ id: 'a', start: 2, offset: 1, duration: 3 });
+    expect(r).toMatchObject({ start: 5, offset: 4, duration: 3 });
+    expect(l.offset + l.duration).toBeCloseTo(r.offset);
+  });
+
+  it('findet keinen Clip direkt am Rand', () => {
+    const c = clip('a', 2, 6);
+    expect(clipAt([c], 2)).toBeUndefined();
+    expect(clipAt([c], 8)).toBeUndefined();
+    expect(clipAt([c], 4)).toBe(c);
+  });
+});
+
+describe('snapToBeat', () => {
+  it('rastet bei 120 BPM auf halbe Sekunden ein', () => {
+    expect(snapToBeat(1.2, 120)).toBeCloseTo(1.0);
+    expect(snapToBeat(1.3, 120)).toBeCloseTo(1.5);
+  });
+});
+
+describe('trimTake', () => {
+  it('schneidet Vorzähler/Latenz-Überhang vor dem Startpunkt ab', () => {
+    expect(trimTake(-0.25, 5, 0)).toEqual({ start: 0, offset: 0.25, duration: 4.75 });
+  });
+  it('lässt einen Take ab dem Startpunkt unverändert', () => {
+    expect(trimTake(3, 5, 2)).toEqual({ start: 3, offset: 0, duration: 5 });
+  });
+});
