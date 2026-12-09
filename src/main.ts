@@ -6,6 +6,7 @@ import { FxPanel } from './ui/fx';
 import { LocationsPanel } from './ui/locations';
 import { SessionPanel } from './ui/session';
 import { TransportBar } from './ui/transport';
+import { confirmDialog } from './ui/confirm';
 
 async function boot(): Promise<void> {
   const app = new App();
@@ -64,8 +65,17 @@ async function boot(): Promise<void> {
   };
   requestAnimationFrame(loop);
 
-  // Aufnahmen erst nach dem ersten Bild laden, damit die App sofort bedienbar aussieht
-  void app.loadAudio();
+  // Aufnahmen erst nach dem ersten Bild laden, damit die App sofort bedienbar aussieht. Danach
+  // nachsehen, ob eine Aufnahme durch Absturz oder beendeten Tab nicht fertig wurde.
+  void app.loadAudio().then(async () => {
+    const take = await app.pendingTake();
+    if (!take) return;
+    const secs = take.channels[0].length / take.info.sampleRate;
+    const when = new Date(take.info.startedAt).toLocaleString('de-DE', { dateStyle: 'short', timeStyle: 'short' });
+    const detail = `${secs.toFixed(1)} s auf „${take.info.trackName}“ vom ${when} wurden nicht fertig gespeichert (Absturz oder App beendet). Abbrechen verwirft die Aufnahme.`;
+    if (await confirmDialog('Aufnahme wiederherstellen?', detail, { ok: 'Wiederherstellen' })) await app.restoreTake(take);
+    else await app.discardTake();
+  });
 
   // Browser erlauben Audio erst nach einer Nutzeraktion
   const unlock = () => app.engine.resume();

@@ -14,13 +14,21 @@ import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain'
 import { TrackPanner, channelInput } from './panner';
 import { masterLatency, planPdc } from './pdc';
 import { calibrateShaperLatency } from '../fx/shaper';
+import { Ticker } from './ticker';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
 
 /** So weit im Voraus (s) wird der nächste Loop-Durchlauf geplant. */
-const LOOP_LOOKAHEAD = 0.6;
-/** So weit im Voraus (s) plant das Metronom seine Klicks. */
-const CLICK_LOOKAHEAD = 0.12;
+const LOOP_LOOKAHEAD = 1;
+/**
+ * So weit im Voraus (s) plant das Metronom seine Klicks. Großzügig, damit ein Ruckler der
+ * Oberfläche keinen Klick verschluckt; Stop und Metronom-Aus sagen geplante Klicks wieder ab.
+ */
+const CLICK_LOOKAHEAD = 0.3;
+/** Takt des Schedulers (ms) */
+const TICK_MS = 25;
+/** So lange wartet stopRecording höchstens auf den Recorder (ms), z. B. bei angehaltenem Kontext */
+const REC_STOP_TIMEOUT = 1500;
 
 interface Channel {
   input: GainNode;
@@ -124,7 +132,18 @@ export class AudioEngine {
   private segments: Segment[] = [];
   private loop: Range | null = null;
   private project: Project | null = null;
-  private scheduler: number | null = null;
+  private ticker = new Ticker();
+  /** Geplante Metronom-Klicks, die noch nicht erklungen sind (Stop / Metronom-Aus sagt sie ab) */
+  private pendingClicks: { osc: OscillatorNode; when: number }[] = [];
+
+  /**
+   * Wird gerufen, wenn Wiedergabe oder Aufnahme von außen abbrechen: Der Audio-Kontext hält an
+   * (Anruf, App im Hintergrund, Audiogerät weg) oder der Eingang verschwindet (USB-Interface
+   * abgezogen, Mikrofonrecht entzogen). Die App stoppt dann sauber und behält den Take.
+   */
+  onInterrupt: ((reason: string) => void) | null = null;
+  /** Neue Blöcke der laufenden Aufnahme (je Kanal), für die Sicherung während der Aufnahme */
+  onRecData: ((data: Float32Array[]) => void) | null = null;
 
   // Metronom
   private clickGain: GainNode;
@@ -176,6 +195,11 @@ export class AudioEngine {
     this.clickGain = this.ctx.createGain();
     this.clickGain.gain.value = 0.5;
     this.clickGain.connect(this.ctx.destination);
+    // Hält der Kontext an, während etwas läuft, die App benachrichtigen (sonst stünde der Transport
+    // auf "läuft", während nichts mehr zu hören ist, und eine Aufnahme bekäme eine Lücke)
+    this.ctx.addEventListener('statechange', () => {
+      if (this.ctx.state !== 'running' && (this._playing || this._recording)) this.onInterrupt?.('Audio wurde vom System unterbrochen');
+    });
   }
 
   private makeAnalyser(): AnalyserNode {
@@ -565,7 +589,7 @@ export class AudioEngine {
       for (const param of AUTO_PARAMS) this.syncParam(ch, t, param, now);
     }
     this.pump();
-    this.scheduler = window.setInterval(() => this.pump(), 25);
+    this.ticker.start(TICK_MS, () => this.pump());
   }
 
   /** Plant den nächsten Loop-Durchlauf und anstehende Metronom-Klicks. */
@@ -700,8 +724,22 @@ export class AudioEngine {
   }
 
   private stopScheduler(): void {
-    if (this.scheduler !== null) clearInterval(this.scheduler);
-    this.scheduler = null;
+    this.ticker.stop();
+    this.cancelClicks();
+  }
+
+  /** Geplante Metronom-Klicks absagen, die noch nicht begonnen haben. */
+  private cancelClicks(): void {
+    const now = this.ctx.currentTime;
+    for (const c of this.pendingClicks) {
+      if (c.when <= now) continue;
+      try {
+        c.osc.stop();
+      } catch {
+        /* schon gestoppt */
+      }
+    }
+    this.pendingClicks = [];
   }
 
   private stopSources(): void {
@@ -732,7 +770,7 @@ export class AudioEngine {
         this.clicked.set(seg, Math.max(0, firstBeatIndex(pos, p.bpm) - firstBeatIndex(seg.from, p.bpm)));
       }
       this.pump();
-    }
+    } else this.cancelClicks();
   }
 
   private scheduleClicks(p: Project, horizon: number): void {
@@ -747,14 +785,19 @@ export class AudioEngine {
         const when = seg.at + (i * beat - seg.from);
         // Das Metronom läuft am Master vorbei: um die Laufzeit der Kanalzüge verzögern, damit es
         // genau mit der Musik kommt
-        if (when >= this.ctx.currentTime - 0.01) this.click(when + this.chainLatency, beatInBar(i, p.beatsPerBar) === 0);
+        if (when >= this.ctx.currentTime - 0.01) {
+          const at = when + this.chainLatency;
+          this.pendingClicks.push({ osc: this.click(at, beatInBar(i, p.beatsPerBar) === 0), when: at });
+        }
       }
       this.clicked.set(seg, done);
     }
+    const now = this.ctx.currentTime;
+    if (this.pendingClicks.length > 32) this.pendingClicks = this.pendingClicks.filter((c) => c.when > now);
   }
 
   /** Kurzer Klick, wie ein klassisches Studio-Metronom (Bar-Eins höher). */
-  click(when: number, accent: boolean, dest: AudioNode = this.clickGain): void {
+  click(when: number, accent: boolean, dest: AudioNode = this.clickGain): OscillatorNode {
     const osc = this.ctx.createOscillator();
     const env = this.ctx.createGain();
     osc.type = 'square';
@@ -765,6 +808,7 @@ export class AudioEngine {
     osc.connect(env).connect(dest);
     osc.start(when);
     osc.stop(when + 0.06);
+    return osc;
   }
 
   // ---------- Aufnahme ----------
@@ -790,6 +834,15 @@ export class AudioEngine {
       await this.ctx.audioWorklet.addModule(`${import.meta.env.BASE_URL}recorder-worklet.js`);
       this.workletLoaded = true;
     }
+    // Eingang verschwindet (USB-Interface abgezogen, Recht entzogen): laufende Aufnahme beenden
+    const stream = this.micStream;
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener('ended', () => {
+        if (this.micStream !== stream) return;
+        if (this._recording) this.onInterrupt?.('Eingang getrennt');
+        else this.closeMic();
+      });
+    }
     this.micSource = this.ctx.createMediaStreamSource(this.micStream);
     const got = this.micStream.getAudioTracks()[0]?.getSettings().channelCount ?? 1;
     this.recChannels = channels === 2 && got >= 2 ? 2 : 1;
@@ -807,6 +860,7 @@ export class AudioEngine {
         // Ältere Worklets schicken einen einzelnen Kanal
         const data: Float32Array[] = Array.isArray(m.data) ? m.data : [m.data];
         data.forEach((d, c) => (this.recChunks[c] ??= []).push(d));
+        if (this._recording) this.onRecData?.(data);
       } else if (m.type === 'done') this.recDone?.();
     };
     this.micSource.connect(this.recorder);
@@ -865,9 +919,14 @@ export class AudioEngine {
   async stopRecording(latencyMs: number): Promise<RecordResult | null> {
     const t0 = this.startCtxTime;
     const pos0 = this.startPos;
-    const done = new Promise<void>((r) => (this.recDone = r));
-    this.recorder!.port.postMessage({ cmd: 'stop' });
-    await done;
+    if (this.recorder) {
+      // Der Recorder schickt seinen letzten Block und 'done'. Hängt der Kontext (vom System
+      // angehalten), nicht ewig warten: dann zählt, was schon da ist.
+      const done = new Promise<void>((r) => (this.recDone = r));
+      this.recorder.port.postMessage({ cmd: 'stop' });
+      await Promise.race([done, new Promise((r) => setTimeout(r, REC_STOP_TIMEOUT))]);
+      this.recDone = null;
+    }
     this._recording = false;
     this.stop();
     const chans = this.recChunks.map(concatChunks);
@@ -882,11 +941,37 @@ export class AudioEngine {
   }
 
   /**
+   * Timeline-Position des ersten Samples der laufenden Aufnahme (wie stopRecording sie berechnet),
+   * sobald der Recorder seinen Startzeitpunkt gemeldet hat; sonst null.
+   */
+  recordingStart(latencyMs: number): number | null {
+    if (!this._recording || this.recFirstTime === 0) return null;
+    return takeStart(this.startPos, this.startCtxTime, this.recFirstTime, latencyMs) - this.chainLatency;
+  }
+
+  /** Kanalzahl der laufenden Aufnahme */
+  get recordingChannels(): 1 | 2 {
+    return this.recChannels;
+  }
+
+  /**
    * Misst die Roundtrip-Latenz per Loopback: Klicks über den Lautsprecher abspielen und
    * über das Mikrofon wieder einfangen. Auf Android funktioniert das mit dem eingebauten
    * Lautsprecher + Mikrofon. Ergebnis in ms oder null, wenn nichts erkannt wurde.
    */
   async measureLatency(): Promise<number | null> {
+    this.measuring = true;
+    try {
+      return await this.runLatencyMeasurement();
+    } finally {
+      this.measuring = false;
+    }
+  }
+
+  /** Läuft gerade eine Latenzmessung (Mikrofon offen, ohne scharfe Spur)? */
+  measuring = false;
+
+  private async runLatencyMeasurement(): Promise<number | null> {
     await this.openMic(this.micWant);
     const clicks = 6;
     const interval = 0.4;

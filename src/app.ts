@@ -11,6 +11,7 @@ import { type SessionInfo, copyName, mostRecent, uniqueName } from './sessions';
 import { requestPersistence } from './storage/persist';
 import { dropPeaks } from './audio/peaks';
 import { History } from './history';
+import { TakeSaver } from './recovery';
 import {
   AUTO_MODE_LABEL,
   AUTO_PARAMS,
@@ -83,6 +84,8 @@ export interface ClipLink {
 
 export class App {
   engine = new AudioEngine();
+  /** Sichert die laufende Aufnahme alle paar Sekunden in IndexedDB (Absturz, Tab beendet) */
+  private takeSaver = new TakeSaver();
   project: Project = createProject();
   ui: UiState = {
     view: 'edit',
@@ -108,6 +111,7 @@ export class App {
 
   /** Lädt nur die Session-Daten (schnell); die Aufnahmen folgen mit loadAudio(). */
   async init(): Promise<void> {
+    this.watchAudio();
     try {
       const saved = await db.loadLastProject();
       if (saved) {
@@ -128,6 +132,27 @@ export class App {
     void this.engine.loadMasterDsp().then(() => this.engine.sync(this.project));
     // Ohne Dialog in Chrome; bleibt es abgelehnt, fragen wir nach Aufnahme/Import erneut
     void this.ensurePersistent();
+  }
+
+  /**
+   * Unterbrechungen von außen: Audio vom System angehalten, Eingang getrennt, Audiogerät
+   * gewechselt. Wiedergabe bzw. Aufnahme stoppen sauber, der Take bleibt erhalten.
+   */
+  private watchAudio(): void {
+    this.engine.onInterrupt = (reason) => {
+      const wasRecording = this.engine.recording;
+      void this.stop().then(() => this.setStatus(wasRecording ? `${reason}: Aufnahme beendet, der Take ist gespeichert` : `${reason}: Wiedergabe gestoppt`));
+    };
+    this.engine.onRecData = (data) => {
+      this.takeSaver.push(data);
+      if (this.takeSaver.waitingForStart) {
+        const start = this.engine.recordingStart(this.latencyMs());
+        if (start !== null) this.takeSaver.setStart(start);
+      }
+    };
+    navigator.mediaDevices?.addEventListener?.('devicechange', () => {
+      if (this.engine.micOpen || this.engine.playing) this.setStatus('Audiogerät gewechselt: vor der nächsten Aufnahme die Latenz neu messen');
+    });
   }
 
   /**
@@ -203,6 +228,8 @@ export class App {
       else this.commitHistory();
     }
     this.engine.sync(this.project);
+    // Keine scharfe Spur mehr (gelöscht, ausgeblendet, Session gewechselt): Mikrofon schließen
+    if (this.engine.micOpen && !this.engine.recording && !this.engine.measuring && !this.project.tracks.some((t) => t.armed && !t.hidden)) this.engine.closeMic();
     this.emit(structural);
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => this.save(), 600);
@@ -725,6 +752,17 @@ export class App {
       // Punch-In läuft immer mit einem Takt Vorlauf, den man schon hört
       const preRoll = punch || this.project.countIn ? 1 : 0;
       await this.engine.startRecording(this.project, this.recordFrom, preRoll, this.project.countIn, armed.stereo ? 2 : 1);
+      this.takeSaver.begin({
+        sessionId: this.project.id,
+        trackId: armed.id,
+        trackName: armed.name,
+        start: null,
+        recordFrom: this.recordFrom,
+        recordTo: Number.isFinite(this.recordTo) ? this.recordTo : null,
+        sampleRate: this.engine.ctx.sampleRate,
+        channels: this.engine.recordingChannels,
+        startedAt: Date.now(),
+      });
       this.lockScreen(true);
       // Stereo-Spur, aber der Eingang liefert nur einen Kanal: mono auf beide Seiten
       const monoNote = armed.stereo && !this.engine.micStereo ? ' (Eingang nur mono)' : '';
@@ -753,22 +791,72 @@ export class App {
   private async finishRecording(): Promise<void> {
     const armed = this.project.tracks.find((t) => t.armed);
     const res = await this.engine.stopRecording(this.latencyMs());
-    if (!res || !armed) return;
+    this.takeSaver.flush();
+    if (!res || !armed) {
+      await this.takeSaver.finish();
+      return;
+    }
+    const clip = await this.placeTake(armed, res.buffer, res.start, this.recordFrom, this.recordTo);
+    // Erst wenn der Take sicher gespeichert ist, die Sicherung verwerfen
+    await this.takeSaver.finish();
+    if (clip) this.setStatus(`Aufgenommen: ${clip.name} (${clip.duration.toFixed(1)} s, Latenzausgleich ${this.latencyMs()} ms)`);
+  }
+
+  /**
+   * Legt einen Take als Clip auf die Spur: alles vor dem Aufnahmestartpunkt (Vorzähler,
+   * Latenz-Überhang) und hinter dem Punch-Ende fällt weg, darunterliegendes Material wird ersetzt.
+   */
+  private async placeTake(track: Track, buffer: AudioBuffer, takeAt: number, from: number, to: number): Promise<Clip | null> {
+    const { start, offset, duration } = trimTake(takeAt, buffer.duration, from, to);
+    if (duration <= 0.01) return null;
     const id = uid();
-    this.engine.buffers.set(id, res.buffer);
-    // Alles vor dem Aufnahmestartpunkt (Vorzähler, Latenz-Überhang) abschneiden
-    const { start, offset, duration } = trimTake(res.start, res.buffer.duration, this.recordFrom, this.recordTo);
-    if (duration <= 0.01) return;
-    const n = armed.clips.length + 1;
-    const clip: Clip = { id: uid(), bufferId: id, name: `${armed.name}_${String(n).padStart(2, '0')}`, start, offset, duration };
-    this.replaceRange(armed, start, start + duration);
-    armed.clips.push(clip);
+    this.engine.buffers.set(id, buffer);
+    const n = track.clips.length + 1;
+    const clip: Clip = { id: uid(), bufferId: id, name: `${track.name}_${String(n).padStart(2, '0')}`, start, offset, duration };
+    this.replaceRange(track, start, start + duration);
+    track.clips.push(clip);
     this.ui.selectedClipId = clip.id;
-    this.ui.selectedTrackId = armed.id;
-    await db.saveAudio(id, res.buffer);
+    this.ui.selectedTrackId = track.id;
+    await db.saveAudio(id, buffer);
     void this.ensurePersistent();
-    this.setStatus(`Aufgenommen: ${clip.name} (${duration.toFixed(1)} s, Latenzausgleich ${this.latencyMs()} ms)`);
     this.changed(true);
+    return clip;
+  }
+
+  /** Beim Start: Gibt es eine Aufnahme, die durch Absturz oder beendeten Tab nicht fertig wurde? */
+  async pendingTake(): Promise<{ info: db.TakeInfo; channels: Float32Array[] } | null> {
+    try {
+      const take = await db.takeLoad();
+      if (take && take.channels[0]?.length) return take;
+      if (take) await db.takeClear();
+    } catch (e) {
+      console.warn('Aufnahme-Sicherung nicht lesbar', e);
+    }
+    return null;
+  }
+
+  /**
+   * Gesicherte Aufnahme wiederherstellen: auf die ursprüngliche Spur, wenn diese Session sie noch
+   * hat, sonst auf eine neue Spur. Ohne bekannte Startposition beginnt sie am Aufnahmestartpunkt.
+   */
+  async restoreTake(take: { info: db.TakeInfo; channels: Float32Array[] }): Promise<void> {
+    const { info, channels } = take;
+    const buffer = new AudioBuffer({ length: channels[0].length, numberOfChannels: channels.length, sampleRate: info.sampleRate });
+    channels.forEach((c, i) => buffer.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+    let track = info.sessionId === this.project.id ? this.track(info.trackId) : undefined;
+    if (!track || track.kind === 'folder') {
+      track = this.addTrack(channels.length === 2) ?? undefined;
+      if (!track) return this.setStatus('Kein Platz für eine weitere Spur: Aufnahme bleibt gesichert');
+      track.name = info.trackName.slice(0, 12);
+    }
+    const clip = await this.placeTake(track, buffer, info.start ?? info.recordFrom, info.recordFrom, info.recordTo ?? Infinity);
+    await db.takeClear();
+    this.setStatus(clip ? `Aufnahme wiederhergestellt: ${clip.name} (${clip.duration.toFixed(1)} s)` : 'Gesicherte Aufnahme war leer');
+  }
+
+  /** Gesicherte Aufnahme verwerfen */
+  async discardTake(): Promise<void> {
+    await db.takeClear();
   }
 
   latencyMs(): number {
