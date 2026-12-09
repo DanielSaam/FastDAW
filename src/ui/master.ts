@@ -27,6 +27,7 @@ import {
   stepToNorm,
 } from '../master';
 import { type ElementSize, RotaryKnob, observeSize } from './controls';
+import { readPeak } from '../audio/meter';
 
 // ---------- GR-Zeigerinstrument ----------
 
@@ -223,6 +224,8 @@ export class PeakRmsMeter {
       }
       // RMS mit ~300 ms Integrationszeit, Spitze sofort
       const rms = Math.sqrt(sum / this.data.length);
+      // Spitze und Clip-LED: alles seit dem letzten Bild, auch bei niedriger Bildrate
+      peak = Math.max(peak, readPeak(a));
       c.rms += (rms - c.rms) * (1 - Math.exp(-dt / 0.3));
       c.peak = peak;
       const pdb = peak > 0 ? 20 * Math.log10(peak) : -100;

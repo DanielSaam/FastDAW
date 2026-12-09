@@ -15,6 +15,7 @@ import { TrackPanner, channelInput } from './panner';
 import { masterLatency, planPdc } from './pdc';
 import { calibrateShaperLatency } from '../fx/shaper';
 import { Ticker } from './ticker';
+import { METER_FFT } from './meter';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
 
@@ -212,7 +213,8 @@ export class AudioEngine {
 
   private makeAnalyser(): AnalyserNode {
     const a = this.ctx.createAnalyser();
-    a.fftSize = 1024;
+    // Langes Fenster, damit readPeak (audio/meter.ts) auch bei niedriger Bildrate keine Spitze verpasst
+    a.fftSize = METER_FFT;
     a.smoothingTimeConstant = 0;
     return a;
   }

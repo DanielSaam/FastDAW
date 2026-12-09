@@ -3,6 +3,7 @@
 
 // Fader-Kennlinie liegt in fader.ts (auch die Automation braucht sie)
 import { faderDbToPos, faderPosToDb } from '../fader';
+import { readPeak } from '../audio/meter';
 export { faderDbToPos, faderPosToDb };
 
 /**
@@ -396,6 +397,8 @@ export class VuMeter {
       if (a > peak) peak = a;
     }
     const rms = Math.sqrt(sum / this.data.length);
+    // Peak-LED: Spitze seit dem letzten Bild, lückenlos (das RMS-Fenster oben ist kürzer)
+    peak = Math.max(peak, readPeak(analyser));
     return [rms > 0 ? 20 * Math.log10(rms) - VU_REF_DBFS : VU_MIN - 5, peak];
   }
 
@@ -462,7 +465,6 @@ export class LedMeter {
   readonly el: HTMLElement;
   /** Eine LED-Kette je Kanal: eine bei Mono-Spuren, zwei schmale bei Stereo-Spuren */
   private cols: { leds: HTMLElement[]; level: number }[] = [];
-  private data = new Float32Array(512);
   private static readonly STEPS = [-42, -36, -30, -24, -18, -12, -9, -6, -3, -1];
 
   constructor() {
@@ -494,11 +496,8 @@ export class LedMeter {
     this.setChannels(list.length >= 2 ? 2 : 1);
     this.cols.forEach((col, c) => {
       const analyser = list[c] ?? null;
-      let peak = 0;
-      if (analyser) {
-        analyser.getFloatTimeDomainData(this.data);
-        for (const v of this.data) peak = Math.max(peak, Math.abs(v));
-      }
+      // Spitze seit dem letzten Bild, lückenlos (audio/meter.ts)
+      const peak = analyser ? readPeak(analyser) : 0;
       // schneller Anstieg, langsamer Abfall wie ein PPM
       col.level = peak > col.level ? peak : col.level * Math.exp(-dt / 0.35);
       const db = col.level > 0 ? 20 * Math.log10(col.level) : -100;
