@@ -3,7 +3,7 @@ import { AUX_COUNT, createReturns, returnActive, sendLive } from '../aux';
 import { createMaster } from '../master';
 import { AUTO_PARAMS, type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, isSendParam, staticValue, valueAt } from '../automation';
 import { clipGainDb, trackFades } from '../fades';
-import { type Project, type Track, dbToGain, isBus, outputOf } from '../model';
+import { type Project, type Track, dbToGain, isBus, nestDepth, outputOf } from '../model';
 import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
@@ -253,9 +253,11 @@ export class AudioEngine {
     // Nach Undo oder Laden ist es ein neues Objekt: Loop-Durchläufe und Automation planen danach
     if (this._playing) this.project = p;
     // Ausgeblendete Spuren sind inaktiv: kein Kanalzug, keine Wiedergabe. Einfache Ordner sind nur
-    // Ordnung und haben keinen; Routing-Ordner (Bus) zuerst, damit ihre Spuren dort einstecken können.
+    // Ordnung und haben keinen; Routing-Ordner (Bus) zuerst, damit ihre Spuren dort einstecken können,
+    // äußere vor inneren (ein Routing-Ordner im Routing-Ordner steckt im äußeren).
     const active = p.tracks.filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)));
-    active.sort((a, b) => Number(isBus(b)) - Number(isBus(a)));
+    const rank = (t: Track) => (isBus(t) ? nestDepth(p.tracks, t) : 100);
+    active.sort((a, b) => rank(a) - rank(b));
     const live = new Map(active.map((t) => [t.id, t]));
     for (const [id, ch] of this.channels) {
       const t = live.get(id);

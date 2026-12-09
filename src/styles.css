@@ -4679,9 +4679,16 @@ button.th-name {
   opacity: 0.35;
 }
 
-/* Spuren in einem Ordner: Streifen in der Ordnerfarbe am Spurkopf, leicht eingerückt */
-.track-row.in-folder .th-color {
-  border-left: 5px solid var(--fc, #7d6bb0);
+/* Spuren in Ordnern: je Ordner-Ebene ein Streifen in der Ordnerfarbe am Spurkopf, leicht eingerückt */
+.th-nest {
+  display: flex;
+  flex-shrink: 0;
+}
+
+.th-nest i {
+  width: 5px;
+  background: var(--fc, #7d6bb0);
+  border-right: 1px solid rgba(0, 0, 0, 0.35);
 }
 
 /* Übersicht der Clips im Ordner */
@@ -4825,4 +4832,111 @@ button.th-name {
     margin: 4px 0;
     font-size: 11px;
   }
+}
+
+/* ---------- Spuren umsortieren ---------- */
+
+/* Griff = Farbstreifen am Spurkopf, etwas breiter und mit Riffeln, damit ihn der Daumen trifft */
+.th-grip {
+  width: 14px;
+  flex-shrink: 0;
+  touch-action: none;
+  cursor: grab;
+  background:
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.28) 0 1px, rgba(255, 255, 255, 0.22) 1px 2px, transparent 2px 4px) center / 6px 40% no-repeat,
+    var(--c);
+}
+
+.reorder-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 60;
+  margin: -16px 0 0 -40px;
+  padding: 6px 10px 6px 14px;
+  max-width: 160px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  font: bold 13px var(--font-ui);
+  color: #111;
+  background: linear-gradient(90deg, var(--c) 0 8px, #e6e6e2 8px);
+  border: 1px solid #222;
+  border-radius: 2px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  opacity: 0.92;
+}
+
+.reorder-ghost.folder::before {
+  content: '▾ ';
+}
+
+.reorder-ghost.bad {
+  background: linear-gradient(90deg, var(--c) 0 8px, #f0b4b0 8px);
+  text-decoration: line-through;
+}
+
+.reorder-line {
+  position: fixed;
+  z-index: 59;
+  background: #ffb400;
+  box-shadow: 0 0 6px #ffb400, 0 0 0 1px #000;
+  pointer-events: none;
+}
+
+.reorder-y {
+  height: 4px;
+}
+
+.reorder-x {
+  width: 4px;
+}
+
+.reorder-src {
+  opacity: 0.45;
+}
+
+.drop-into {
+  outline: 3px solid #ffb400;
+  outline-offset: -3px;
+}
+
+body.reordering,
+body.reordering * {
+  cursor: grabbing !important;
+}
+
+/* Scribble-Strip mit Farbkante der Spur (wie ein Stück Farbband unter dem Namensschild) */
+.strip .scribble {
+  box-shadow: inset 0 1px 2px #000, 0 1px 0 rgba(255, 255, 255, 0.15), inset 0 -3px 0 var(--c, #ccc);
+  padding-bottom: 5px;
+}
+
+/* ---------- Farbwahl ---------- */
+
+.color-box {
+  width: min(360px, calc(100% - 16px));
+}
+
+.color-grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: 4px;
+  margin-bottom: 8px;
+}
+
+.color-swatch {
+  aspect-ratio: 1.35;
+  min-height: 30px;
+  padding: 0;
+  border: 1px solid #333;
+  border-radius: 2px;
+  background: var(--sc);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4), inset 0 -2px 0 rgba(0, 0, 0, 0.25);
+}
+
+.color-swatch.on {
+  outline: 3px solid #111;
+  outline-offset: 1px;
 }

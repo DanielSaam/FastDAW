@@ -6,8 +6,10 @@ import { popupMenu } from './menu';
 import { confirmRemoveTrack } from './confirm';
 import { DELETE, renameDialog } from './rename';
 import { folderDialog, groupDialog } from './groups';
+import { colorDialog } from './color';
+import { canNest, insideFolder } from '../model';
 
-type TrackAct = 'rename' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'collapse';
+type TrackAct = 'rename' | 'color' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'into' | 'collapse';
 
 /** Neue Spur: erst fragen, ob mono oder stereo (wie "New Track" in Pro Tools). */
 export async function chooseNewTrack(app: App, anchor: HTMLElement): Promise<boolean> {
@@ -41,13 +43,16 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
   const items = folder
     ? [
         { label: 'Umbenennen…', value: 'rename' as const },
+        { label: 'Farbe…', value: 'color' as const },
         { label: t.collapsed ? 'Aufklappen' : 'Zuklappen', value: 'collapse' as const },
         { label: 'Ordner bearbeiten…', value: 'folder' as const, sep: true },
+        { label: t.folderId ? `In Ordner: ${app.track(t.folderId)?.name ?? ''}…` : 'In Ordner…', value: 'into' as const },
         { label: group ? `Gruppe ${app.groupLetter(t)}: ${group.name}…` : 'Gruppe…', value: 'group' as const },
         { label: 'Ordner löschen…', value: 'delete' as const, sep: true, cls: 'danger', disabled: busy },
       ]
     : [
         { label: 'Umbenennen…', value: 'rename' as const },
+        { label: 'Farbe…', value: 'color' as const },
         { label: 'Mono', value: 'mono' as const, checked: !t.stereo, disabled: busy, sep: true },
         { label: 'Stereo', value: 'stereo' as const, checked: t.stereo, disabled: busy },
         { label: group ? `Gruppe ${app.groupLetter(t)}: ${group.name}…` : 'Gruppe…', value: 'group' as const, sep: true },
@@ -64,7 +69,9 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
       t.name = name;
       app.changed(true);
     }
-  } else if (v === 'mono' || v === 'stereo') app.setTrackStereo(trackId, v === 'stereo');
+  } else if (v === 'color') await colorDialog(app, trackId);
+  else if (v === 'into') await chooseFolder(app, anchor, trackId);
+  else if (v === 'mono' || v === 'stereo') app.setTrackStereo(trackId, v === 'stereo');
   else if (v === 'bounce') await bounceDialog(app, trackId);
   else if (v === 'hide') app.hideTrack(trackId);
   else if (v === 'collapse') app.toggleFolder(trackId);
@@ -79,11 +86,12 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
 async function chooseFolder(app: App, anchor: HTMLElement, trackId: string): Promise<void> {
   const t = app.track(trackId);
   if (!t) return;
-  const folders = app.project.tracks.filter((x) => x.kind === 'folder');
+  // Ein Ordner kann in einen anderen, aber nicht in sich selbst oder zu tief
+  const folders = app.project.tracks.filter((x) => x.kind === 'folder' && x.id !== t.id && !insideFolder(app.project.tracks, x, t.id));
   const v = await popupMenu<string>(
     anchor,
     [
-      ...folders.map((f) => ({ label: `${f.name}${f.bus ? ' (Bus)' : ''}`, value: f.id, checked: t.folderId === f.id })),
+      ...folders.map((f) => ({ label: `${f.name}${f.bus ? ' (Bus)' : ''}`, value: f.id, checked: t.folderId === f.id, disabled: !canNest(app.project.tracks, t, f.id) })),
       { label: 'Kein Ordner', value: '', checked: !t.folderId, sep: folders.length > 0 },
       { label: 'Neuer Ordner…', value: 'new', sep: true },
       { label: 'Neuer Routing-Ordner (Bus)…', value: 'bus' },

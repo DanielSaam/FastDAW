@@ -8,7 +8,7 @@ import { MasterChain, loadMasterDsp } from './masterchain';
 import { AUTO_PARAMS, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
 import { clipVoice } from './clipgain';
 import { clipGainDb, trackFades } from '../fades';
-import { type Project, type Track, isBus, outputOf, projectLength } from '../model';
+import { type Project, type Track, isBus, nestDepth, outputOf, projectLength } from '../model';
 import { rackTail } from '../fx/registry';
 import { scheduleLane } from './automation';
 import { TrackPanner, channelInput } from './panner';
@@ -177,9 +177,13 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
   const sends = returns.map((r) => r.input);
   // Routing-Ordner wie live: eigener Kanalzug (EQ, DYN, FX, Fader, Sends), die Spuren laufen hinein
   const busIn = new Map<string, AudioNode>();
-  for (const f of p.tracks) {
-    if (!isBus(f) || !audibleStatic(p, f)) continue;
-    busIn.set(f.id, channelChain(ctx, p, f, postFader(ctx, f, master, 0, sends)));
+  // Äußere zuerst: ein Routing-Ordner im Routing-Ordner läuft in den äußeren
+  const buses = p.tracks.filter((f) => isBus(f) && audibleStatic(p, f)).sort((a, b) => nestDepth(p.tracks, a) - nestDepth(p.tracks, b));
+  for (const f of buses) {
+    const out = outputOf(p, f);
+    const dest = out !== null ? busIn.get(out) : master;
+    if (!dest) continue;
+    busIn.set(f.id, channelChain(ctx, p, f, postFader(ctx, f, dest, 0, sends)));
   }
   for (const t of p.tracks) {
     if (t.kind === 'folder' || !audibleStatic(p, t)) continue;

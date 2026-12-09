@@ -72,3 +72,26 @@ export function relativeDb(base: number, leaderBase: number, leaderNow: number):
 export function clipsInRange(clips: readonly Clip[], start: number, end: number): Clip[] {
   return clips.filter((c) => c.start < end - 1e-4 && c.start + c.duration > start + 1e-4);
 }
+
+/** So weit (s) darf die Kante eines Clips auf einer verlinkten Spur höchstens danebenliegen */
+export const EDGE_TOL = 1;
+
+/**
+ * Edit-Gruppe bei Fades: der Clip einer verlinkten Spur, dessen Anfang (side 'in') bzw. Ende
+ * ('out') der Kante edge am nächsten liegt, höchstens tol entfernt (und nie mehr als die halbe
+ * Länge des Clips, sonst wäre es die falsche Kante). Mehrspurig aufgenommene und gemeinsam
+ * geschnittene Clips (Drums) liegen ohnehin auf denselben Kanten.
+ */
+export function edgePartner(clips: readonly Clip[], edge: number, side: 'in' | 'out', tol = EDGE_TOL): Clip | undefined {
+  let best: Clip | undefined;
+  let bestD = Infinity;
+  for (const c of clips) {
+    const at = side === 'in' ? c.start : c.start + c.duration;
+    const d = Math.abs(at - edge);
+    if (d <= tol && d <= c.duration / 2 && d < bestD) {
+      best = c;
+      bestD = d;
+    }
+  }
+  return best;
+}

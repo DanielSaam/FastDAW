@@ -11,7 +11,7 @@
 //
 // Reine Logik ohne Web Audio, damit testbar. Audio: audio/auxbus.ts.
 import { type FxUnit, createUnit, normalizeRack, rackTail } from './fx/registry';
-import { type MonitorSource, folderOf, monitorAudible } from './monitor';
+import { type MonitorSource, ancestors, monitorAudible } from './monitor';
 
 export const AUX_COUNT = 2;
 export const AUX_LETTERS = ['A', 'B'] as const;
@@ -150,9 +150,9 @@ export function mixTail(p: { bpm: number; tracks: readonly (SendSource & { fx: F
   let tracks = 0;
   for (const t of p.tracks) {
     if (!monitorAudible(p.tracks, t)) continue;
-    // Eine Spur im Routing-Ordner klingt zusätzlich durch dessen Rack aus
-    const f = folderOf(p.tracks, t) as (SendSource & { fx: FxUnit[]; bus?: boolean }) | undefined;
-    tracks = Math.max(tracks, rackTail(t.fx, p.bpm) + (f?.bus ? rackTail(f.fx, p.bpm) : 0));
+    // Eine Spur im Routing-Ordner klingt zusätzlich durch dessen Rack aus (und das äußerer Routing-Ordner)
+    const chain = ancestors(p.tracks, t) as (SendSource & { fx: FxUnit[]; bus?: boolean })[];
+    tracks = Math.max(tracks, rackTail(t.fx, p.bpm) + chain.reduce((sum, f) => sum + (f.bus ? rackTail(f.fx, p.bpm) : 0), 0));
   }
   let returns = 0;
   p.returns.forEach((r, i) => {
