@@ -134,6 +134,29 @@ describe('Bus-Kompressor (DSP)', () => {
 });
 
 describe('Limiter (DSP)', () => {
+  it('True Peak: auch die Spitzen zwischen den Samples bleiben unter der Decke', () => {
+    // Sinus bei fs/4 mit 45° Phase: alle Samples liegen bei ±0,707 · A, die echte Spitze bei A
+    const run = () => {
+      const lim = new LimiterDsp(SR);
+      lim.set({ gain: 0, ceiling: -1 });
+      lim.reset();
+      const n = 128 * 40;
+      const x = new Float32Array(n).map((_, i) => 1.2 * Math.sin((Math.PI / 2) * i + Math.PI / 4));
+      const l = x.slice();
+      const r = x.slice();
+      for (let o = 0; o < n; o += 128) lim.process(l.subarray(o, o + 128), r.subarray(o, o + 128));
+      // Echte Spitze des Ausgangs: Amplitude der fs/4-Schwingung aus zwei benachbarten Samples
+      let tp = 0;
+      for (let i = n / 2; i < n - 1; i++) tp = Math.max(tp, Math.hypot(l[i], l[i + 1]));
+      return { tp, sample: Math.max(...l.subarray(n / 2).map(Math.abs)) };
+    };
+    const ceil = Math.pow(10, -1 / 20);
+    const { tp, sample } = run();
+    expect(sample).toBeLessThanOrEqual(ceil + 1e-6);
+    // Ohne True-Peak läge die echte Spitze bei ceil / 0,707 = +3 dB über der Decke
+    expect(20 * Math.log10(tp / ceil)).toBeLessThan(0.1);
+  });
+
   it('nichts geht über die Decke, auch bei harten Spitzen', () => {
     const lim = new LimiterDsp(SR);
     lim.set({ gain: 12, ceiling: -1 });

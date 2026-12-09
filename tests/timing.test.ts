@@ -122,8 +122,8 @@ describe('Laufzeitausgleich (PDC)', () => {
     const p = createProject();
     expect(masterLatency(p, SR)).toBe(0);
     p.master.limiter.on = true;
-    expect(masterLatency(p, SR)).toBe(71);
+    expect(masterLatency(p, SR)).toBe(75);
     p.master.fx = [createUnit('tape')];
-    expect(masterLatency(p, SR)).toBe(71 + L);
+    expect(masterLatency(p, SR)).toBe(75 + L);
   });
 });

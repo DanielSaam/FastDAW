@@ -66,6 +66,15 @@ export const LIMIT_GAIN: Range = { min: 0, max: 12, def: 0 };
 export const LIMIT_CEILING: Range = { min: -6, max: 0, def: -0.3 };
 /** Vorausschau des Limiters (s): so früh sieht er eine Spitze kommen */
 export const LIMIT_LOOKAHEAD = 0.0015;
+/**
+ * True-Peak-Erkennung: Der Limiter schätzt die Spitzen zwischen den Samples (4-fach überabgetastet,
+ * wie ein True-Peak-Meter nach ITU-R BS.1770). Dafür sieht er diese Zahl Samples zusätzlich voraus.
+ */
+export const LIMIT_TP_DELAY = 4;
+/** Gesamte Laufzeit des Limiters in Samples bei Rate sr */
+export function limiterLatency(sr: number): number {
+  return Math.max(1, Math.round(LIMIT_LOOKAHEAD * sr)) - 1 + LIMIT_TP_DELAY;
+}
 /** Rücklaufzeit des Limiters (s) */
 export const LIMIT_RELEASE = 0.08;
 

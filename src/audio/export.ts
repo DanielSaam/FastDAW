@@ -1,4 +1,5 @@
-// Mixdown: rendert die Session offline (schneller als Echtzeit) und kodiert sie als 16-Bit-WAV.
+// Mixdown: rendert die Session offline (schneller als Echtzeit) und kodiert sie als WAV
+// (16 Bit mit Dither, 24 Bit oder 32 Bit Float).
 import { AUX_COUNT, mixTail, returnActive, sendLive } from '../aux';
 import { ChannelSends, ReturnChain } from './auxbus';
 import { CompChain, wireDynamics } from './compchain';
@@ -223,32 +224,76 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
   return dropHead(await ctx.startRendering(), lat);
 }
 
-export function encodeWav(buf: Pick<AudioBuffer, 'numberOfChannels' | 'length' | 'sampleRate' | 'getChannelData'>): Blob {
+/** Exportformat: 16 Bit (mit Dither), 24 Bit oder 32 Bit Gleitkomma */
+export type WavBits = 16 | 24 | 32;
+export const WAV_FORMATS: { bits: WavBits; label: string }[] = [
+  { bits: 16, label: '16 Bit (Dither)' },
+  { bits: 24, label: '24 Bit' },
+  { bits: 32, label: '32 Bit Float' },
+];
+
+export interface WavOptions {
+  bits?: WavBits;
+  /** Zufallsquelle 0 … 1 für den Dither (Tests); Standard Math.random */
+  random?: () => number;
+}
+
+/**
+ * WAV-Datei aus einem gerenderten Mix. 16 Bit bekommt TPDF-Dither (Dreiecksrauschen, ±1 LSB):
+ * Leise Ausklänge zerfallen dann in gleichmäßiges Rauschen statt in verzerrte Stufen. 24 Bit
+ * braucht das nicht (Rauschteppich -144 dB), 32 Bit Float speichert den Mix verlustfrei.
+ */
+export function encodeWav(buf: Pick<AudioBuffer, 'numberOfChannels' | 'length' | 'sampleRate' | 'getChannelData'>, opts: WavOptions = {}): Blob {
+  const bits = opts.bits ?? 16;
+  const rnd = opts.random ?? Math.random;
+  const float = bits === 32;
   const ch = buf.numberOfChannels;
   const len = buf.length;
-  const bytes = 44 + len * ch * 2;
-  const view = new DataView(new ArrayBuffer(bytes));
+  const bps = bits / 8;
+  const dataBytes = len * ch * bps;
+  // Gleitkomma: fmt mit cbSize und ein fact-Chunk, wie es die Spezifikation verlangt
+  const fmtSize = float ? 18 : 16;
+  const header = 12 + 8 + fmtSize + (float ? 12 : 0) + 8;
+  const view = new DataView(new ArrayBuffer(header + dataBytes));
   const str = (o: number, s: string) => [...s].forEach((c, i) => view.setUint8(o + i, c.charCodeAt(0)));
   str(0, 'RIFF');
-  view.setUint32(4, bytes - 8, true);
+  view.setUint32(4, header + dataBytes - 8, true);
   str(8, 'WAVE');
   str(12, 'fmt ');
-  view.setUint32(16, 16, true);
-  view.setUint16(20, 1, true); // PCM
+  view.setUint32(16, fmtSize, true);
+  view.setUint16(20, float ? 3 : 1, true); // 3 = IEEE-Float, 1 = PCM
   view.setUint16(22, ch, true);
   view.setUint32(24, buf.sampleRate, true);
-  view.setUint32(28, buf.sampleRate * ch * 2, true);
-  view.setUint16(32, ch * 2, true);
-  view.setUint16(34, 16, true);
-  str(36, 'data');
-  view.setUint32(40, len * ch * 2, true);
+  view.setUint32(28, buf.sampleRate * ch * bps, true);
+  view.setUint16(32, ch * bps, true);
+  view.setUint16(34, bits, true);
+  let o = 36;
+  if (float) {
+    view.setUint16(36, 0, true);
+    str(38, 'fact');
+    view.setUint32(42, 4, true);
+    view.setUint32(46, len, true);
+    o = 50;
+  }
+  str(o, 'data');
+  view.setUint32(o + 4, dataBytes, true);
+  o += 8;
   const data = Array.from({ length: ch }, (_, i) => buf.getChannelData(i));
-  let o = 44;
   for (let i = 0; i < len; i++) {
     for (let c = 0; c < ch; c++) {
-      const s = Math.max(-1, Math.min(1, data[c][i]));
-      view.setInt16(o, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-      o += 2;
+      const x = data[c][i];
+      const s = Number.isFinite(x) ? x : 0;
+      if (float) view.setFloat32(o, s, true);
+      else if (bits === 24) {
+        const v = Math.max(-8388608, Math.min(8388607, Math.round(s * 8388607)));
+        view.setUint8(o, v & 0xff);
+        view.setUint8(o + 1, (v >> 8) & 0xff);
+        view.setUint8(o + 2, (v >> 16) & 0xff);
+      } else {
+        const v = Math.round(s * 32767 + (rnd() - rnd()));
+        view.setInt16(o, Math.max(-32768, Math.min(32767, v)), true);
+      }
+      o += bps;
     }
   }
   return new Blob([view], { type: 'audio/wav' });
