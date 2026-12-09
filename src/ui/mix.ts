@@ -13,6 +13,13 @@ import { MasterModules, MasterPanel, PeakRmsMeter } from './master';
 import { DELETE, renameDialog } from './rename';
 import { AUTO_MODE_LABEL, AUTO_PARAMS, SEND_PARAMS, autoOn } from '../automation';
 import { chooseMode } from './automation';
+import { MIX_SECTIONS, MIX_SECTION_LABEL, type MixSection, type MixView, abbreviateName, loadMixView, saveMixView, toggleSection } from '../mixview';
+import { popupMenu } from './menu';
+
+/** So viele Zeichen passen in den schmalen Scribble-Strip */
+const NARROW_NAME = 6;
+/** Automationsmodus in schmalen Kanalzügen, wie die Kürzel in Pro Tools' Narrow Mix */
+const AUTO_SHORT: Record<string, string> = { off: 'OFF', read: 'RD', touch: 'TCH', latch: 'LCH', write: 'WR' };
 
 interface Strip {
   track: Track;
@@ -30,6 +37,8 @@ interface Strip {
   procRow: HTMLElement;
   dbLcd: HTMLElement;
   panLcd: HTMLElement;
+  /** Reihe mit Sends und Pan; im Narrow Mix sitzt die Pan-Anzeige mit darin */
+  knobRow: HTMLElement;
   rec: HTMLButtonElement;
   solo: HTMLButtonElement;
   mute: HTMLButtonElement;
@@ -113,6 +122,10 @@ export class MixWindow {
   readonly compPanel: CompPanel;
   /** Öffnet das FX-Rack einer Spur (liegt außerhalb des Mixers, damit es auch im Edit-Fenster geht) */
   onFx: (trackId: string) => void = () => {};
+  /** Mixer-Ansicht (Narrow Mix, ausgeblendete Sektionen); gilt für alle Sessions */
+  private view: MixView = loadMixView();
+  private narrowBtn: HTMLButtonElement;
+  private viewBtn: HTMLButtonElement;
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -170,9 +183,26 @@ export class MixWindow {
     this.returns = Array.from({ length: AUX_COUNT }, (_, i) => this.buildReturn(i));
     returnsEl.append(...this.returns.map((r) => r.el));
 
+    // Seitenwange links wie an einer großen Konsole; trägt die Tasten für die Mixer-Ansicht
+    const cheek = document.createElement('div');
+    cheek.className = 'console-cheek';
+    this.narrowBtn = document.createElement('button');
+    this.narrowBtn.className = 'cheek-btn cheek-narrow';
+    this.narrowBtn.innerHTML = '<i class="led"></i><span>NARROW</span>';
+    this.narrowBtn.title = 'Schmale Kanalzüge (Strg+Alt+M)';
+    this.narrowBtn.setAttribute('aria-label', 'Schmale Kanalzüge');
+    this.narrowBtn.onclick = () => this.toggleNarrow();
+    this.viewBtn = document.createElement('button');
+    this.viewBtn.className = 'cheek-btn cheek-view';
+    this.viewBtn.innerHTML = '<i class="led"></i><span>VIEW</span>';
+    this.viewBtn.title = 'Sektionen der Kanalzüge ein- und ausblenden';
+    this.viewBtn.setAttribute('aria-label', 'Mixer-Ansicht');
+    this.viewBtn.onclick = () => void this.viewMenu();
+    cheek.append(this.narrowBtn, this.viewBtn);
+
     const bed = document.createElement('div');
     bed.className = 'console-bed';
-    bed.append(this.stripsEl, returnsEl, master);
+    bed.append(cheek, this.stripsEl, returnsEl, master);
     this.observer = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
@@ -200,6 +230,56 @@ export class MixWindow {
     this.eqPanel = new EqPanel(app);
     this.compPanel = new CompPanel(app);
     this.el.append(brand, bed, this.eqPanel.el, this.compPanel.el, this.masterPanel.el);
+    this.applyView();
+  }
+
+  get narrow(): boolean {
+    return this.view.narrow;
+  }
+
+  /** Narrow Mix ein/aus (wie Strg+Alt+M in Pro Tools). */
+  toggleNarrow(): void {
+    this.setView({ ...this.view, narrow: !this.view.narrow });
+    this.app.setStatus(this.view.narrow ? 'Narrow Mix: schmale Kanalzüge' : 'Normale Kanalzüge');
+  }
+
+  private setView(v: MixView): void {
+    // Linken Rand halten: Narrow Mix soll nicht an eine ganz andere Stelle springen
+    const bed = this.stripsEl.parentElement!;
+    const ratio = bed.scrollWidth > bed.clientWidth ? bed.scrollLeft / (bed.scrollWidth - bed.clientWidth) : 0;
+    this.view = v;
+    saveMixView(v);
+    this.applyView();
+    this.render();
+    requestAnimationFrame(() => (bed.scrollLeft = ratio * Math.max(0, bed.scrollWidth - bed.clientWidth)));
+  }
+
+  private hides(s: MixSection): boolean {
+    return this.view.hidden.includes(s);
+  }
+
+  private applyView(): void {
+    this.el.classList.toggle('mv-narrow', this.view.narrow);
+    for (const s of MIX_SECTIONS) this.el.classList.toggle(`mv-no-${s}`, this.hides(s));
+    this.narrowBtn.classList.toggle('on', this.view.narrow);
+    this.viewBtn.classList.toggle('on', this.view.hidden.length > 0);
+  }
+
+  /** View-Menü: Narrow Mix und Sektionen. Bleibt offen, bis daneben getippt wird. */
+  private async viewMenu(): Promise<void> {
+    for (;;) {
+      type Pick = MixSection | 'narrow' | 'all';
+      const items = [
+        { label: 'Narrow Mix', value: 'narrow' as Pick, checked: this.view.narrow },
+        ...MIX_SECTIONS.map((s, i) => ({ label: MIX_SECTION_LABEL[s], value: s as Pick, checked: !this.hides(s), sep: i === 0 })),
+        { label: 'Alle Sektionen zeigen', value: 'all' as Pick, sep: true, disabled: this.view.hidden.length === 0 },
+      ];
+      const pick = await popupMenu(this.viewBtn, items, 'MIXER-ANSICHT');
+      if (pick === null) return;
+      if (pick === 'narrow') this.toggleNarrow();
+      else if (pick === 'all') this.setView({ ...this.view, hidden: [] });
+      else this.setView(toggleSection(this.view, pick));
+    }
   }
 
   render(): void {
@@ -246,16 +326,23 @@ export class MixWindow {
       }
       s.rec.disabled = bus;
       s.rec.classList.toggle('btn-bustag', bus);
-      s.rec.querySelector('span')!.textContent = bus ? 'BUS' : 'REC';
+      const narrow = this.view.narrow;
+      s.rec.querySelector('span')!.textContent = narrow ? (bus ? 'B' : 'R') : bus ? 'BUS' : 'REC';
+      s.solo.querySelector('span')!.textContent = narrow ? 'S' : 'SOLO';
+      s.mute.querySelector('span')!.textContent = narrow ? 'M' : 'MUTE';
       s.rec.classList.toggle('on', t.armed);
       s.rec.classList.toggle('blink', t.armed && this.app.engine.recording);
       s.solo.classList.toggle('on', t.solo);
       // Implizites Mute durch Solo anderer Spuren: Mute-Taste blinkt dezent
       s.mute.classList.toggle('implicit', !s.shown.mute && !soloed(p.tracks, t) && soloActive(p.tracks));
-      s.auto.textContent = AUTO_MODE_LABEL[t.auto.mode];
+      s.auto.textContent = (narrow ? AUTO_SHORT : AUTO_MODE_LABEL)[t.auto.mode];
       s.auto.className = `auto-btn auto-${t.auto.mode}`;
       s.auto.classList.toggle('has', AUTO_PARAMS.some((param) => t.auto[param].length > 0));
-      s.name.value = t.name;
+      // Schmal: Pan-Anzeige neben den Pan-Knopf statt in eine eigene Zeile darunter
+      if (narrow && s.panLcd.parentElement !== s.knobRow) s.knobRow.append(s.panLcd);
+      else if (!narrow && s.panLcd.parentElement === s.knobRow) s.knobRow.after(s.panLcd);
+      s.name.value = narrow ? abbreviateName(t.name, NARROW_NAME) : t.name;
+      s.name.title = t.name;
       // Stereo-Kanalzug: Eingang 1-2 wie an der Konsole, Pan-Regler ist dann die Balance
       s.input.innerHTML = `<span>IN</span> ${bus ? 'BUS' : t.stereo ? 'MIC 1-2' : 'MIC 1'}`;
       s.el.classList.toggle('strip-stereo', t.stereo);
@@ -391,7 +478,7 @@ export class MixWindow {
     el.append(vu.el, eq.el, procRow, knobRow, panLcd, btns, lcdRow, fsec, scribble, num);
 
     const strip: Strip = {
-      track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, auto, name, input, output, grp,
+      track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, knobRow, rec, solo, mute, auto, name, input, output, grp,
       shown: { vol: NaN, pan: NaN, mute: null, panText: '', sends: [] },
     };
     const id = () => strip.track.id;
@@ -516,7 +603,9 @@ export class MixWindow {
     s.fader.setDb(r.volumeDb);
     s.dbLcd.textContent = formatDb(r.volumeDb);
     s.mute.classList.toggle('on', r.mute);
-    s.name.value = r.name;
+    s.name.value = this.view.narrow ? abbreviateName(r.name, NARROW_NAME) : r.name;
+    s.name.title = r.name;
+    s.mute.querySelector('span')!.textContent = this.view.narrow ? 'M' : 'MUTE';
     const key = `${active}|${r.fx.map((u) => `${u.type}${u.on}`).join(',')}`;
     if (key === s.key) return;
     s.key = key;
@@ -529,16 +618,17 @@ export class MixWindow {
   /** Meter animieren (nur wenn das Fenster sichtbar ist). */
   tick(dt: number): void {
     const e = this.app.engine;
+    const meters = !this.hides('meter');
     for (const s of this.strips) {
       // Bei vielen Spuren liegen die meisten Kanalzüge außerhalb: deren Meter nicht zeichnen
       if (!this.visible.has(s.el)) continue;
       // Fader, Pan, Sends und Mute folgen der Automation
       if (e.playing && (AUTO_PARAMS.some((param) => autoOn(s.track, param)) || this.app.automationWriting)) this.showLive(s);
       const a = s.track.armed && e.micOpen ? e.inputMeters() : e.metersFor(s.track.id) ?? null;
-      s.vu.update(a, dt);
+      if (meters) s.vu.update(a, dt);
       s.dyn.meter(e.gainReduction(s.track.id), dt);
     }
-    this.returns.forEach((r, i) => r.vu.update(e.returnMeter(i) ?? null, dt));
+    if (meters) this.returns.forEach((r, i) => r.vu.update(e.returnMeter(i) ?? null, dt));
     this.compPanel.tick(dt);
     this.masterVu[0].update(e.masterMeters[0], dt);
     this.masterVu[1].update(e.masterMeters[1], dt);
