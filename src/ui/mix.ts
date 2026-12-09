@@ -1,6 +1,6 @@
 // Mix-Fenster: Kanalzüge im Look einer analogen Studiokonsole.
 import type { App } from '../app';
-import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, formatSend, returnActive, sendFromNorm, sendOpen, sendToNorm } from '../aux';
+import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, SEND_MIN, formatSend, returnActive, sendFromNorm, sendToNorm } from '../aux';
 import { activeUnits, fxDef } from '../fx/registry';
 import type { Track } from '../model';
 import { Fader, Knob, RotaryKnob, VuMeter, formatDb, formatPan } from './controls';
@@ -10,7 +10,7 @@ import { FxModule, MASTER_RACK, auxRackId } from './fx';
 import { MasterModules, MasterPanel, PeakRmsMeter } from './master';
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
-import { AUTO_MODE_LABEL, autoOn } from '../automation';
+import { AUTO_MODE_LABEL, AUTO_PARAMS, SEND_PARAMS, autoOn } from '../automation';
 import { chooseMode } from './automation';
 
 interface Strip {
@@ -36,7 +36,7 @@ interface Strip {
   auto: HTMLButtonElement;
   name: HTMLInputElement;
   /** Zuletzt angezeigte Werte, damit die Wiedergabe nur bei Änderung ins DOM schreibt */
-  shown: { vol: number; pan: number; mute: boolean | null; panText: string };
+  shown: { vol: number; pan: number; mute: boolean | null; panText: string; sends: number[] };
 }
 
 function screw(): string {
@@ -219,14 +219,9 @@ export class MixWindow {
     for (const s of this.strips) {
       const t = p.tracks.find((x) => x.id === s.track.id)!;
       s.track = t;
-      s.shown = { vol: NaN, pan: NaN, mute: null, panText: '' };
+      s.shown = { vol: NaN, pan: NaN, mute: null, panText: '', sends: [] };
       this.showLive(s);
-      s.sends.forEach((k, i) => {
-        const send = t.sends[i];
-        if (s.touchedSend !== i) k.knob.set(sendToNorm(send.level));
-        k.el.classList.toggle('open', sendOpen(send));
-        k.pre.classList.toggle('on', send.pre);
-      });
+      s.sends.forEach((k, i) => k.pre.classList.toggle('on', t.sends[i].pre));
       s.rec.classList.toggle('on', t.armed);
       s.rec.classList.toggle('blink', t.armed && this.app.engine.recording);
       s.solo.classList.toggle('on', t.solo);
@@ -234,7 +229,7 @@ export class MixWindow {
       s.mute.classList.toggle('implicit', !s.shown.mute && !t.solo && p.tracks.some((x) => x.solo));
       s.auto.textContent = AUTO_MODE_LABEL[t.auto.mode];
       s.auto.className = `auto-btn auto-${t.auto.mode}`;
-      s.auto.classList.toggle('has', t.auto.volume.length + t.auto.pan.length + t.auto.mute.length > 0);
+      s.auto.classList.toggle('has', AUTO_PARAMS.some((param) => t.auto[param].length > 0));
       s.name.value = t.name;
       s.el.style.setProperty('--c', t.color);
       s.eq.update(t.eq);
@@ -259,7 +254,7 @@ export class MixWindow {
   }
 
   /**
-   * Fader, Pan und Mute zeigen, was gerade gilt: Wert der Automation an der Abspielposition,
+   * Fader, Pan, Sends und Mute zeigen, was gerade gilt: Wert der Automation an der Abspielposition,
    * eine laufende Schreibfahrt oder den statischen Wert. Ein angefasster Regler bleibt beim Finger.
    */
   private showLive(s: Strip): void {
@@ -279,7 +274,15 @@ export class MixWindow {
       if (!s.knob.touched) s.knob.set(pan);
       sh.pan = pan;
     }
-    const panText = send === null ? formatPan(pan) : `${AUX_LETTERS[send]} ${formatSend(t.sends[send].level)}`;
+    const sendDb = SEND_PARAMS.map((sp) => app.liveValue(t, sp));
+    sendDb.forEach((db, i) => {
+      if (db === sh.sends[i]) return;
+      const k = s.sends[i];
+      if (send !== i) k.knob.set(sendToNorm(db));
+      k.el.classList.toggle('open', db > SEND_MIN);
+      sh.sends[i] = db;
+    });
+    const panText = send === null ? formatPan(pan) : `${AUX_LETTERS[send]} ${formatSend(sendDb[send])}`;
     if (panText !== sh.panText) {
       s.panLcd.textContent = panText;
       sh.panText = panText;
@@ -352,7 +355,7 @@ export class MixWindow {
 
     const strip: Strip = {
       track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, auto, name,
-      shown: { vol: NaN, pan: NaN, mute: null, panText: '' },
+      shown: { vol: NaN, pan: NaN, mute: null, panText: '', sends: [] },
     };
     const id = () => strip.track.id;
     fader.onChange = (db) => {
@@ -386,12 +389,21 @@ export class MixWindow {
     };
     auto.onclick = () => void chooseMode(app, auto, id());
     sends.forEach((s, i) => {
+      const sp = SEND_PARAMS[i];
       s.knob.onChange = (n) => {
-        strip.track.sends[i].level = sendFromNorm(n);
+        const db = sendFromNorm(n);
+        // Schreibt die Spur gerade Automation, geht der Wert in die Fahrt statt in den Knopf
+        if (app.autoInput(id(), sp, db)) {
+          // Doppeltipp (0 dB) ohne Anfassen: kurzer Eingriff, danach zurück zur Linie
+          if (strip.touchedSend !== i) app.autoTouch(id(), sp, false);
+          return;
+        }
+        strip.track.sends[i].level = db;
         app.changed();
       };
       s.knob.onTouch = (active) => {
         strip.touchedSend = active ? i : strip.touchedSend === i ? null : strip.touchedSend;
+        app.autoTouch(id(), sp, active);
         app.emit();
       };
       s.pre.onclick = () => {
@@ -503,8 +515,8 @@ export class MixWindow {
     for (const s of this.strips) {
       // Bei vielen Spuren liegen die meisten Kanalzüge außerhalb: deren Meter nicht zeichnen
       if (!this.visible.has(s.el)) continue;
-      // Fader, Pan und Mute folgen der Automation
-      if (e.playing && (autoOn(s.track, 'volume') || autoOn(s.track, 'pan') || autoOn(s.track, 'mute') || this.app.automationWriting)) this.showLive(s);
+      // Fader, Pan, Sends und Mute folgen der Automation
+      if (e.playing && (AUTO_PARAMS.some((param) => autoOn(s.track, param)) || this.app.automationWriting)) this.showLive(s);
       const a = s.track.armed && e.micOpen ? e.inputMeter : e.meterFor(s.track.id) ?? null;
       s.vu.update(a, dt);
       s.dyn.meter(e.gainReduction(s.track.id), dt);

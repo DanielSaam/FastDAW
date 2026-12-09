@@ -16,7 +16,7 @@ import {
 import { type MenuItem, popupMenu } from './menu';
 
 /** Kurzname für die Track-View-Taste im Spurkopf */
-export const VIEW_SHORT: Record<AutoParam | 'clips', string> = { clips: 'WAVE', volume: 'VOL', pan: 'PAN', mute: 'MUTE' };
+export const VIEW_SHORT: Record<AutoParam | 'clips', string> = { clips: 'WAVE', volume: 'VOL', pan: 'PAN', mute: 'MUTE', sendA: 'SND A', sendB: 'SND B' };
 
 /** Abstand der Linie zum oberen/unteren Spurrand in px */
 export const LANE_PAD = 8;
@@ -120,19 +120,19 @@ export function drawLane(cv: HTMLCanvasElement, w: number, h: number, d: LaneDra
   const off = d.mode === 'off';
 
   // Hilfslinien: 0 dB, Pan-Mitte
+  const send = param === 'sendA' || param === 'sendB';
   g.fillStyle = 'rgba(0,0,0,0.18)';
-  if (param === 'volume') g.fillRect(0, Math.round(Y(0)), w, 1);
-  if (param === 'pan') g.fillRect(0, Math.round(Y(0)), w, 1);
+  if (param === 'volume' || param === 'pan' || send) g.fillRect(0, Math.round(Y(0)), w, 1);
   // Skala am rechten Rand (links steht der Clipname)
   g.font = 'bold 9px Tahoma, Verdana, sans-serif';
   g.fillStyle = 'rgba(0,0,0,0.45)';
   g.textAlign = 'right';
-  const [hi, lo] = param === 'pan' ? ['L', 'R'] : param === 'mute' ? ['AN', 'MUTE'] : ['+12', '-∞'];
+  const [hi, lo] = param === 'pan' ? ['L', 'R'] : param === 'mute' ? ['AN', 'MUTE'] : send ? ['+6', 'OFF'] : ['+12', '-∞'];
   g.textBaseline = 'top';
   g.fillText(hi, w - 3, 1);
   g.textBaseline = 'bottom';
   g.fillText(lo, w - 3, h - 1);
-  if (param === 'volume') {
+  if (param === 'volume' || send) {
     g.textBaseline = 'top';
     g.fillText('0', w - 3, Y(0) + 1);
   }

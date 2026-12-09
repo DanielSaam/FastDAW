@@ -49,7 +49,7 @@ export interface Track {
   fx: FxUnit[];
   /** AUX-Sends A und B (Pegel, PRE/POST Fader) */
   sends: Send[];
-  /** Automation von Lautstärke, Pan und Mute samt Modus (READ, TOUCH, …) */
+  /** Automation von Lautstärke, Pan, Mute und den Sends A/B samt Modus (READ, TOUCH, …) */
   auto: TrackAuto;
   clips: Clip[];
 }

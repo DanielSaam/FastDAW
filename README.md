@@ -53,7 +53,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - **Duplizieren**: neben dem gewählten Clip erscheinen **DUP** (Kopie direkt dahinter, Strg+D) und **×N**
     (mehrere Kopien hintereinander, Alt+R). Im Grid-Modus wird der Abstand auf volle Rasterschritte aufgerundet,
     so landen Kopien eines kurzen Clips (Hi-Hat) wieder genau auf dem Raster. Die letzte Kopie ist danach gewählt,
-    DUP mehrmals tippen setzt die Reihe fort. Was dort lag, wird überschrieben; ein Undo-Schritt pro Aktion
+    DUP mehrmals tippen setzt die Reihe fort. Was dort lag, wird überschrieben; ein Undo-Schritt pro Aktion.
+    Die Automation unter dem Clip (alle Linien der Spur) wird mitkopiert, davor und dahinter bleibt die Linie, wie sie war
 
   ![Rasterlinien und Einrast-Vorschau beim Ziehen](docs/grid-phone.png)
   - Ein Finger scrollt, zwei Finger zoomen (Pinch), Strg+Mausrad zoomt am Desktop
@@ -68,6 +69,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
     wächst bzw. schrumpft mit, was über Vollaussteuerung ginge, wird rot. Clip-Gain wirkt vor EQ, Kompressor und FX
   - Trennen und Überschreiben behalten die passenden Fades; alles klingt im Export genauso, wird gespeichert und ist
     per Undo rücknehmbar
+  - Änderungen an Fades und Crossfades sind während der Wiedergabe **sofort hörbar**: die Clips der Spur werden mit
+    12 ms Überblendung neu angesetzt, auch im Loop
 
   ![Fades, Crossfades und Clip-Gain](docs/fades-phone.png)
 - **Timeline** im Stil von Pro Tools: Marker-Lineal über dem Takt-Lineal, links daneben die Tasten
@@ -169,19 +172,23 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
   ![AUX-Sends und Returns](docs/aux-phone.png)
   ![Return-Rack](docs/aux-rack-phone.png)
-- **Automation** für Lautstärke, Pan und Mute wie in Pro Tools
-  - **Track View** im Spurkopf (WAVE, VOL, PAN, MUTE): die Spur zeigt statt der Clips die Automationslinie mit
+- **Automation** für Lautstärke, Pan, Mute und die Sends A/B wie in Pro Tools
+  - **Track View** im Spurkopf (WAVE, VOL, PAN, MUTE, SND A, SND B): die Spur zeigt statt der Clips die Automationslinie mit
     Breakpoints, die Clips bleiben abgedunkelt dahinter
   - Bearbeiten mit dem Grabber: **antippen** setzt einen Punkt (auf der Linie genau auf der Linie), **ziehen** verschiebt
     ihn (mit Wert-Anzeige, im Grid-Modus auf Taktschläge), auf der Linie ziehen legt einen neuen an, **lang drücken**
     löscht ihn. Im Track-View-Menü: Linie im Loop-Bereich oder ganz löschen
   - **Automationsmodus** je Spur im Spurkopf und im Kanalzug (neben der dB-Anzeige): **OFF**, **READ** (grün),
     **TOUCH**, **LATCH** (gelb/orange), **WRITE** (rot)
-  - TOUCH schreibt, solange Fader oder Pan angefasst sind, und gleitet danach in 250 ms zur alten Linie zurück;
+  - TOUCH schreibt, solange Fader, Pan oder Send-Knopf angefasst sind, und gleitet danach in 250 ms zur alten Linie zurück;
     LATCH hält den letzten Wert bis Stop; WRITE schreibt ab Play alles und schaltet danach auf TOUCH. Die Mute-Taste
     schaltet beim Schreiben und hält bis Stop. Im Loop entsteht pro Durchlauf eine Fahrt
-  - Fader, Pan-Knopf und Mute-Taste folgen bei der Wiedergabe der Linie, auch die M-Taste im Spurkopf
-  - Lautstärke wird in Fader-Position interpoliert (gerade Linie = gleichmäßige Fader-Fahrt), Pan linear, Mute schaltet
+  - Fader, Pan-Knopf, Send-Knöpfe und Mute-Taste folgen bei der Wiedergabe der Linie, auch die M-Taste im Spurkopf
+  - Send-Automation: solange die Linie irgendwo offen ist, bleibt der Weg eingesteckt und der Return rechnet; eine
+    ganz zugedrehte Linie schaltet ihn ab. PRE/POST bleibt eine Einstellung des Sends
+
+  ![Send-Automation im Edit-Fenster](docs/send-auto-edit-phone.png)
+  - Lautstärke und Sends werden in Regler-Position interpoliert (gerade Linie = gleichmäßige Fahrt), Pan linear, Mute schaltet
     mit 4 ms Blende; geplant wird sample-genau über AudioParam, live genauso wie im Bounce to Disk
   - Mute-Automation wirkt vor Fader und PRE-Sends; Solo ist wie in Pro Tools nicht automatisierbar
   - gespeichert mit Session und Backup, jede Fahrt und jede Punkt-Änderung ist ein Undo-Schritt
