@@ -1,7 +1,9 @@
 // Kanaleingang und Panorama einer Spur, je nach Mono- oder Stereo-Spur.
 //
-// Mono-Spur: Der Eingang mischt Stereo-Clips zu Mono zusammen ((L+R)/2). Vor dem Pan-Regler
-// (StereoPannerNode) liegt das Signal immer doppelt mono auf beiden Kanälen (Mitte = 0 dB).
+// Mono-Spur: Der Eingang mischt Stereo-Clips zu Mono zusammen ((L+R)/2), der Pan-Regler verteilt
+// mit gleicher Leistung (-3-dB-Pan-Law wie Pro Tools: Mitte je Seite -3 dB, ganz außen 0 dB).
+// Ein Stereo-Effekt im Rack einer Mono-Spur (Chorus) bleibt stereo, der Pan wirkt dann wie Balance
+// mit derselben Kurve.
 // Stereo-Spur: Der Eingang hält beide Kanäle (Mono-Clips liegen auf beiden Seiten), der Pan-Regler
 // wirkt als Balance wie an einem Stereo-Kanalzug der Konsole: Mitte = beide Seiten unverändert,
 // nach rechts wird links leiser, nach links rechts. Eine Seite wandert nie in die andere.
@@ -11,6 +13,25 @@ export function balanceGain(pan: number, side: -1 | 1): number {
   const p = Math.max(-1, Math.min(1, pan)) * side;
   // Zur eigenen Seite hin bleibt der Pegel, zur anderen Seite hin fällt er mit Kosinus (-3 dB bei halb)
   return p >= 0 ? 1 : Math.cos((-p * Math.PI) / 2);
+}
+
+/**
+ * Pegel (linear) einer Seite einer Mono-Spur bei Pan `pan` (-1 … +1), Constant Power wie in
+ * Pro Tools: Mitte je Seite -3 dB, ganz außen 0 dB auf der einen, nichts auf der anderen Seite.
+ * Die Summe der Leistung bleibt an jeder Stelle gleich.
+ */
+export function panGain(pan: number, side: -1 | 1): number {
+  const a = ((Math.max(-1, Math.min(1, pan)) + 1) * Math.PI) / 4;
+  // Rundungsrest bei cos(π/2) bzw. sin(0) wegnehmen, damit ganz außen wirklich Stille ist
+  const g = side < 0 ? Math.cos(a) : Math.sin(a);
+  return Math.abs(g) < 1e-12 ? 0 : g;
+}
+
+/** Wertetabelle für den WaveShaper, der den Pan-Wert einer Mono-Spur in den Pegel einer Seite übersetzt. */
+export function panCurve(side: -1 | 1, n = 1025): Float32Array<ArrayBuffer> {
+  const c = new Float32Array(n);
+  for (let i = 0; i < n; i++) c[i] = panGain((i / (n - 1)) * 2 - 1, side);
+  return c;
 }
 
 /** Wertetabelle für den WaveShaper, der den Balance-Wert in den Pegel einer Seite übersetzt. */
@@ -41,26 +62,11 @@ export class TrackPanner {
   private ctrl: ConstantSourceNode | null = null;
 
   constructor(ctx: BaseAudioContext, readonly stereo: boolean) {
-    if (!stereo) {
-      // Vor dem Panner immer auf zwei Kanäle bringen. Ohne das hängt die Kanalzahl am Panner davon
-      // ab, was davor gerade Signal liefert: Der (auch ausgeschaltete) Kompressor und Stereo-Effekte
-      // im Rack geben zwei Kanäle aus, sonst kommt Mono an. Der StereoPannerNode rechnet Mono und
-      // Stereo mit verschiedenen Kennlinien (Mono in der Mitte -3 dB), und der Pegel sprang
-      // zufällig um 3 dB, im Export wie live. Zwei Kanäle sind der Stand, den man meist gehört hat.
-      const up = ctx.createGain();
-      up.channelCount = 2;
-      up.channelCountMode = 'explicit';
-      up.channelInterpretation = 'speakers';
-      const pan = ctx.createStereoPanner();
-      up.connect(pan);
-      this.input = up;
-      this.output = pan;
-      this.param = pan.pan;
-      this.nodes = [up, pan];
-      return;
-    }
-    // Balance: ein Steuerwert (ConstantSource) läuft über je eine Kennlinie (WaveShaper) auf die
-    // Pegel von links und rechts. So bleibt der Wert ein einziger AudioParam, sample-genau automatisierbar.
+    // Ein Steuerwert (ConstantSource) läuft über je eine Kennlinie (WaveShaper) auf die Pegel von
+    // links und rechts. So bleibt der Wert ein einziger AudioParam, sample-genau automatisierbar.
+    // Der Eingang rechnet immer zweikanalig: Mono liegt dann doppelt auf beiden Seiten. Ohne das hing
+    // die Kanalzahl davon ab, was davor gerade Signal lieferte (der Kompressor gibt auch ausgeschaltet zwei
+    // Kanäle aus), und der Pegel einer Mono-Spur sprang zufällig um 3 dB.
     const input = ctx.createGain();
     input.channelCount = 2;
     input.channelCountMode = 'explicit';
@@ -74,7 +80,7 @@ export class TrackPanner {
       const g = ctx.createGain();
       g.gain.value = 0;
       const shape = ctx.createWaveShaper();
-      shape.curve = balanceCurve(side);
+      shape.curve = stereo ? balanceCurve(side) : panCurve(side);
       ctrl.connect(shape).connect(g.gain);
       split.connect(g, i);
       g.connect(merge, 0, i);

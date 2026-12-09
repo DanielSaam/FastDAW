@@ -219,7 +219,7 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   im Mixer) schaltet um
   - Stereo-Spur: Clips und Aufnahmen behalten beide Kanäle, der Pan-Regler heißt BAL und wirkt als Balance
     (Mitte = beide Seiten unverändert, zur Gegenseite -3 dB bei halb, ganz = aus)
-  - Mono-Spur: Stereo-Clips werden zu Mono gemischt, Pan setzt das Signal ins Panorama
+  - Mono-Spur: Stereo-Clips werden zu Mono gemischt, Pan setzt das Signal mit -3-dB-Pan-Law ins Panorama (Mitte je Seite -3 dB, ganz außen 0 dB, wie Pro Tools). Ältere Sessions werden beim Öffnen einmalig um +3 dB auf Fader und Volume-Automation ausgeglichen und klingen in der Mitte gleich laut wie vorher
   - Import: eine Stereo-Datei macht eine leere Mono-Spur zur Stereo-Spur, sonst kommt sie auf eine neue Stereo-Spur darunter
   - Aufnahme stereo, wenn die Spur stereo ist und der Eingang zwei Kanäle liefert (USB-Interface, Stereo-Mikrofon),
     sonst mono auf beide Seiten (Hinweis in der Statuszeile)

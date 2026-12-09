@@ -1,6 +1,6 @@
 // Datenmodell der Session. Alles hier ist reines JSON und landet so in IndexedDB.
 // Die Audiodaten selbst liegen getrennt (siehe storage/db.ts), Clips verweisen nur per bufferId.
-import { type TrackAuto, createAuto, normalizeAuto } from './automation';
+import { type TrackAuto, VOL_MAX, VOL_MIN, createAuto, normalizeAuto } from './automation';
 import { type AuxReturn, type Send, createReturns, createSends, normalizeReturns, normalizeSends } from './aux';
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
@@ -109,6 +109,11 @@ export interface Project {
   markers: Marker[];
   /** Benannte, farbige Songabschnitte */
   sections: Section[];
+  /**
+   * Pan-Law der Mono-Spuren. 3 = Constant Power, Mitte -3 dB (seit Dezember 2026). Fehlt der Wert,
+   * stammt die Session aus der Zeit davor (Mitte 0 dB): normalizeProject gleicht dann einmalig aus.
+   */
+  panLaw?: 3;
 }
 
 /**
@@ -201,7 +206,33 @@ export function createProject(): Project {
     punch: false,
     markers: [],
     sections: [],
+    panLaw: PAN_LAW,
   };
+}
+
+/** Aktuelle Pan-Law der Mono-Spuren (siehe Project.panLaw) */
+export const PAN_LAW = 3 as const;
+/** Um so viel dB werden Mono-Spuren alter Sessions lauter, damit sie in der Mitte gleich klingen */
+export const PAN_LAW_DB = 3;
+
+/**
+ * Alte Session (Mono-Spuren in der Mitte 0 dB) auf die -3-dB-Pan-Law umstellen: Fader und
+ * Volume-Automation jeder Mono-Spur 3 dB hoch, damit sie in der Mitte genauso laut bleibt.
+ * Ganz außen gepannte Spuren klingen danach 3 dB leiser als vorher (früher +6 dB auf einer Seite).
+ */
+function migratePanLaw(p: Project): void {
+  for (const t of p.tracks) {
+    if (t.kind === 'folder' || t.stereo) continue;
+    shiftVolume(t, PAN_LAW_DB);
+  }
+  p.panLaw = PAN_LAW;
+}
+
+/** Fader und Volume-Automation einer Spur um db verschieben (−∞ bleibt −∞, oben bei +12 dB begrenzt). */
+export function shiftVolume(t: Track, db: number): void {
+  const shift = (v: number) => (v <= VOL_MIN ? v : Math.max(VOL_MIN, Math.min(VOL_MAX, v + db)));
+  t.volumeDb = shift(t.volumeDb);
+  t.auto.volume = t.auto.volume.map((pt) => ({ ...pt, v: shift(pt.v) }));
 }
 
 export function dbToGain(db: number): number {
@@ -240,6 +271,9 @@ export function inferStereo(p: Project, ids: readonly string[], channels: (buffe
     if (!ids.includes(t.id) || t.stereo) continue;
     if (t.clips.some((c) => (channels(c.bufferId) ?? 1) >= 2)) {
       t.stereo = true;
+      // Solche Spuren stammen immer aus Sessions vor der -3-dB-Pan-Law und wurden beim Laden als
+      // Mono-Spur angehoben; als Stereo-Spur (Balance, Mitte 0 dB) gilt der alte Pegel
+      shiftVolume(t, -PAN_LAW_DB);
       changed = true;
     }
   }
@@ -284,6 +318,7 @@ export function normalizeProject(saved: Project): Project {
   p.gridValue = normalizeGridValue(p.gridValue);
   p.markers = normalizeMarkers(p.markers);
   p.sections = normalizeSections(p.sections);
+  if (saved.panLaw !== PAN_LAW) migratePanLaw(p);
   return p;
 }
 

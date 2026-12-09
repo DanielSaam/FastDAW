@@ -28,6 +28,16 @@ test('Mix: Fader, Solo, EQ, Kompressor, Rack, Sends, Mute bis zum Export', async
   const solo = await daw.bounceToDisk();
   expect(zeroCrossFreq(solo, 1, 7)).toBeCloseTo(110, -1);
   const soloDb = level(solo, 1, 7).rmsDb;
+  // -3-dB-Pan-Law: der Sinus (Effektivwert -13,5 dBFS) liegt in der Mitte auf jeder Seite 3 dB tiefer
+  expect(soloDb).toBeCloseTo(-16.5, 0);
+
+  // Pan ganz nach rechts: links Stille, rechts der volle Pegel
+  await daw.turn(sBass.locator('.knob-row > .knob .knob-skirt'), -150);
+  expect(await page.evaluate((id) => window.fastdaw.track(id)!.pan, bass.id)).toBe(1);
+  const right = await daw.bounceToDisk();
+  expect(level(right, 1, 7, 0).peakDb).toBeLessThan(-80);
+  expect(level(right, 1, 7, 1).rmsDb).toBeCloseTo(-13.5, 0);
+  await page.evaluate((id) => ((window.fastdaw.track(id)!.pan = 0), window.fastdaw.changed()), bass.id);
 
   // --- Fader runterziehen: Pegel sinkt genau um den Fader-Wert ---
   await daw.fader(sBass, 8);
