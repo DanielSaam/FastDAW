@@ -10,6 +10,8 @@ import { FxModule, MASTER_RACK, auxRackId } from './fx';
 import { MasterModules, MasterPanel, PeakRmsMeter } from './master';
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
+import { AUTO_MODE_LABEL, autoOn } from '../automation';
+import { chooseMode } from './automation';
 
 interface Strip {
   track: Track;
@@ -30,7 +32,11 @@ interface Strip {
   rec: HTMLButtonElement;
   solo: HTMLButtonElement;
   mute: HTMLButtonElement;
+  /** Automationsmodus (READ, TOUCH, …) links neben der dB-Anzeige */
+  auto: HTMLButtonElement;
   name: HTMLInputElement;
+  /** Zuletzt angezeigte Werte, damit die Wiedergabe nur bei Änderung ins DOM schreibt */
+  shown: { vol: number; pan: number; mute: boolean | null; panText: string };
 }
 
 function screw(): string {
@@ -213,22 +219,22 @@ export class MixWindow {
     for (const s of this.strips) {
       const t = p.tracks.find((x) => x.id === s.track.id)!;
       s.track = t;
-      s.fader.setDb(t.volumeDb);
-      s.dbLcd.textContent = formatDb(t.volumeDb);
-      s.knob.set(t.pan);
+      s.shown = { vol: NaN, pan: NaN, mute: null, panText: '' };
+      this.showLive(s);
       s.sends.forEach((k, i) => {
         const send = t.sends[i];
         if (s.touchedSend !== i) k.knob.set(sendToNorm(send.level));
         k.el.classList.toggle('open', sendOpen(send));
         k.pre.classList.toggle('on', send.pre);
       });
-      s.panLcd.textContent = s.touchedSend === null ? formatPan(t.pan) : `${AUX_LETTERS[s.touchedSend]} ${formatSend(t.sends[s.touchedSend].level)}`;
       s.rec.classList.toggle('on', t.armed);
       s.rec.classList.toggle('blink', t.armed && this.app.engine.recording);
       s.solo.classList.toggle('on', t.solo);
-      s.mute.classList.toggle('on', t.mute);
       // Implizites Mute durch Solo anderer Spuren: Mute-Taste blinkt dezent
-      s.mute.classList.toggle('implicit', !t.mute && !t.solo && p.tracks.some((x) => x.solo));
+      s.mute.classList.toggle('implicit', !s.shown.mute && !t.solo && p.tracks.some((x) => x.solo));
+      s.auto.textContent = AUTO_MODE_LABEL[t.auto.mode];
+      s.auto.className = `auto-btn auto-${t.auto.mode}`;
+      s.auto.classList.toggle('has', t.auto.volume.length + t.auto.pan.length + t.auto.mute.length > 0);
       s.name.value = t.name;
       s.el.style.setProperty('--c', t.color);
       s.eq.update(t.eq);
@@ -250,6 +256,38 @@ export class MixWindow {
     this.masterFx.update(p.master.fx);
     this.masterFader.setDb(p.masterDb);
     this.masterLcd.textContent = formatDb(p.masterDb);
+  }
+
+  /**
+   * Fader, Pan und Mute zeigen, was gerade gilt: Wert der Automation an der Abspielposition,
+   * eine laufende Schreibfahrt oder den statischen Wert. Ein angefasster Regler bleibt beim Finger.
+   */
+  private showLive(s: Strip): void {
+    const app = this.app;
+    const t = s.track;
+    const vol = app.liveValue(t, 'volume');
+    const pan = app.liveValue(t, 'pan');
+    const mute = app.liveValue(t, 'mute') >= 0.5;
+    const send = s.touchedSend;
+    const sh = s.shown;
+    if (vol !== sh.vol) {
+      if (!s.fader.touched) s.fader.setDb(vol);
+      s.dbLcd.textContent = formatDb(vol);
+      sh.vol = vol;
+    }
+    if (pan !== sh.pan) {
+      if (!s.knob.touched) s.knob.set(pan);
+      sh.pan = pan;
+    }
+    const panText = send === null ? formatPan(pan) : `${AUX_LETTERS[send]} ${formatSend(t.sends[send].level)}`;
+    if (panText !== sh.panText) {
+      s.panLcd.textContent = panText;
+      sh.panText = panText;
+    }
+    if (mute !== sh.mute) {
+      s.mute.classList.toggle('on', mute);
+      sh.mute = mute;
+    }
   }
 
   private buildStrip(track: Track, index: number): Strip {
@@ -285,6 +323,13 @@ export class MixWindow {
     const fader = new Fader();
     const dbLcd = document.createElement('div');
     dbLcd.className = 'lcd lcd-small';
+    // Automationsmodus wie in Pro Tools direkt beim Fader; teilt sich die Zeile mit der dB-Anzeige
+    const auto = document.createElement('button');
+    auto.className = 'auto-btn';
+    auto.setAttribute('aria-label', 'Automationsmodus');
+    const lcdRow = document.createElement('div');
+    lcdRow.className = 'lcd-row';
+    lcdRow.append(auto, dbLcd);
     const fsec = document.createElement('div');
     fsec.className = 'fader-section';
     fsec.append(fader.el);
@@ -303,19 +348,43 @@ export class MixWindow {
     num.className = 'channel-num';
     num.textContent = String(index + 1);
 
-    el.append(vu.el, eq.el, procRow, knobRow, panLcd, btns, dbLcd, fsec, scribble, num);
+    el.append(vu.el, eq.el, procRow, knobRow, panLcd, btns, lcdRow, fsec, scribble, num);
 
-    const strip: Strip = { track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, name };
+    const strip: Strip = {
+      track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, auto, name,
+      shown: { vol: NaN, pan: NaN, mute: null, panText: '' },
+    };
+    const id = () => strip.track.id;
     fader.onChange = (db) => {
-      strip.track.volumeDb = db;
       dbLcd.textContent = formatDb(db);
+      // Schreibt die Spur gerade Automation, geht der Wert in die Fahrt statt in den Fader
+      if (app.autoInput(id(), 'volume', db)) {
+        // Doppeltipp (0 dB) ohne Anfassen: kurzer Eingriff, danach zurück zur Linie
+        if (!fader.touched) app.autoTouch(id(), 'volume', false);
+        return;
+      }
+      strip.track.volumeDb = db;
       app.changed();
+    };
+    fader.onTouch = (on) => {
+      app.autoTouch(id(), 'volume', on);
+      // Losgelassen: Fader springt auf den geltenden Wert (Automation im READ-Modus)
+      if (!on) app.emit();
     };
     knob.onChange = (v) => {
-      strip.track.pan = v;
       panLcd.textContent = formatPan(v);
+      if (app.autoInput(id(), 'pan', v)) {
+        if (!knob.touched) app.autoTouch(id(), 'pan', false);
+        return;
+      }
+      strip.track.pan = v;
       app.changed();
     };
+    knob.onTouch = (on) => {
+      app.autoTouch(id(), 'pan', on);
+      if (!on) app.emit();
+    };
+    auto.onclick = () => void chooseMode(app, auto, id());
     sends.forEach((s, i) => {
       s.knob.onChange = (n) => {
         strip.track.sends[i].level = sendFromNorm(n);
@@ -338,6 +407,7 @@ export class MixWindow {
       app.changed();
     };
     mute.onclick = () => {
+      if (app.autoToggleMute(id())) return;
       strip.track.mute = !strip.track.mute;
       app.changed();
     };
@@ -433,6 +503,8 @@ export class MixWindow {
     for (const s of this.strips) {
       // Bei vielen Spuren liegen die meisten Kanalzüge außerhalb: deren Meter nicht zeichnen
       if (!this.visible.has(s.el)) continue;
+      // Fader, Pan und Mute folgen der Automation
+      if (e.playing && (autoOn(s.track, 'volume') || autoOn(s.track, 'pan') || autoOn(s.track, 'mute') || this.app.automationWriting)) this.showLive(s);
       const a = s.track.armed && e.micOpen ? e.inputMeter : e.meterFor(s.track.id) ?? null;
       s.vu.update(a, dt);
       s.dyn.meter(e.gainReduction(s.track.id), dt);

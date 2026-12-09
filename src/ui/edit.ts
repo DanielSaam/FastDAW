@@ -8,8 +8,11 @@ import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange,
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
 import { activeUnits } from '../fx/registry';
+import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
+import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
 
-const HEADER_W = 156;
+/** Spurkopf; etwas breiter seit Track View und Automationsmodus darin sitzen */
+const HEADER_W = 172;
 /** Marker-Lineal (Marker + Abschnitte) oben, darunter Takte mit Loop-Bereich */
 const MARK_H = 20;
 const RULER_H = 46;
@@ -20,6 +23,9 @@ const MIN_PX = 4;
 const MAX_PX = 400;
 /** Breite einer Wellenform-Kachel in CSS-Pixeln */
 const TILE = 512;
+/** Fangbereich (px) für Breakpoints und für die Automationslinie */
+const AUTO_HIT = 18;
+const LINE_HIT = 10;
 
 export class EditWindow {
   readonly el: HTMLElement;
@@ -87,6 +93,7 @@ export class EditWindow {
     this.el.append(this.scroller);
     this.scroller.addEventListener('scroll', () => {
       this.drawRuler();
+      this.drawAutomation();
       this.scheduleTiles();
     });
     this.installGestures();
@@ -188,15 +195,21 @@ export class EditWindow {
     head.style.width = `${HEADER_W}px`;
     const meter = this.meters.get(t.id) ?? new LedMeter();
     this.meters.set(t.id, meter);
+    const view = ui.autoView[t.id];
+    const muted = this.app.liveValue(t, 'mute') >= 0.5;
     head.innerHTML = `<div class="th-color"></div>
       <div class="th-main">
-        <div class="th-name"><b>${index + 1}</b> ${escapeHtml(t.name)}</div>
+        <div class="th-top">
+          <div class="th-name"><b>${index + 1}</b> ${escapeHtml(t.name)}</div>
+          <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
+          <button class="mini del" data-act="del" title="Spur löschen">✕</button>
+        </div>
         <div class="th-btns">
           <button class="mini rec ${t.armed ? 'on' : ''}" data-act="rec">R</button>
           <button class="mini solo ${t.solo ? 'on' : ''}" data-act="solo">S</button>
-          <button class="mini mute ${t.mute ? 'on' : ''}" data-act="mute">M</button>
+          <button class="mini mute ${muted ? 'on' : ''}" data-act="mute">M</button>
           <button class="mini fx ${activeUnits(t.fx) ? 'on' : ''}" data-act="fx" title="FX-Rack">FX</button>
-          <button class="mini del" data-act="del" title="Spur löschen">✕</button>
+          <button class="th-auto auto-${t.auto.mode}" data-act="auto" title="Automationsmodus">${AUTO_MODE_LABEL[t.auto.mode]}</button>
         </div>
       </div>`;
     head.append(meter.el);
@@ -208,8 +221,13 @@ export class EditWindow {
         t.solo = !t.solo;
         this.app.changed(true);
       } else if (act === 'mute') {
+        if (this.app.autoToggleMute(t.id)) return;
         t.mute = !t.mute;
         this.app.changed(true);
+      } else if (act === 'view') {
+        void chooseView(this.app, e.target as HTMLElement, t.id);
+      } else if (act === 'auto') {
+        void chooseMode(this.app, e.target as HTMLElement, t.id);
       } else if (act === 'fx') {
         this.onFx(t.id);
       } else if (act === 'del') {
@@ -223,6 +241,14 @@ export class EditWindow {
     const lane = document.createElement('div');
     lane.className = 'lane';
     for (const c of t.clips) lane.append(this.renderClip(c));
+    if (view) {
+      // Automationslinie über den (abgedunkelten) Clips, Canvas nur so breit wie der Bildschirm
+      lane.classList.add('auto-view');
+      const cv = document.createElement('canvas');
+      cv.className = 'auto-canvas';
+      cv.dataset.track = t.id;
+      lane.append(cv);
+    }
     row.append(head, lane);
     return row;
   }
@@ -325,6 +351,41 @@ export class EditWindow {
       g.fillRect(x, mid - hi * mid, 1, Math.max(1, (hi - lo) * mid));
     }
     return cv;
+  }
+
+  /** Punkt, der gerade gezogen wird (hervorgehoben, mit Wert) */
+  private autoActive: { trackId: string; index: number } | null = null;
+
+  /** Zeichnet die sichtbaren Automationslinien (Canvas folgt dem Scrollen). */
+  drawAutomation(): void {
+    const w = this.scroller.clientWidth - HEADER_W;
+    if (w <= 0) return;
+    const sl = this.scroller.scrollLeft;
+    const top = this.scroller.scrollTop, bottom = top + this.scroller.clientHeight;
+    this.lanes.querySelectorAll<HTMLCanvasElement>('canvas.auto-canvas').forEach((cv) => {
+      const t = this.app.track(cv.dataset.track!);
+      const param = t && this.app.ui.autoView[t.id];
+      const row = cv.parentElement!.parentElement as HTMLElement;
+      if (!t || !param) return;
+      if (row.offsetTop + row.offsetHeight < top || row.offsetTop > bottom) return;
+      cv.style.left = `${sl}px`;
+      let writing = this.app.writingPoints(t.id, param);
+      if (writing?.length) {
+        const last = writing[writing.length - 1];
+        writing = [...writing, { t: Math.max(last.t, this.app.position), v: last.v }];
+      }
+      drawLane(cv, w, this.trackH - 1, {
+        lane: t.auto[param],
+        param,
+        mode: t.auto.mode,
+        fallback: staticValue(t, param),
+        px: this.px,
+        t0: sl / this.px,
+        color: t.color,
+        writing,
+        active: this.autoActive?.trackId === t.id ? this.autoActive.index : null,
+      });
+    });
   }
 
   private drawRuler(): void {
@@ -471,6 +532,7 @@ export class EditWindow {
     this.corner.querySelector('.rc-loop')!.classList.toggle('on', p.loopOn);
     this.corner.querySelector('.rc-punch')!.classList.toggle('on', p.punch);
     this.drawRuler();
+    this.drawAutomation();
   }
 
   updateCursor(): void {
@@ -493,6 +555,7 @@ export class EditWindow {
       }
       if (x + 200 > this.content.clientWidth - HEADER_W) this.content.style.width = `${HEADER_W + x + viewW}px`;
     }
+    if (this.app.automationWriting) this.drawAutomation();
     // Nur die Meter der sichtbaren Spuren zeichnen (bei vielen Spuren liegt der Rest außerhalb)
     const tracks = this.app.project.tracks;
     const top = this.scroller.scrollTop;
@@ -503,6 +566,11 @@ export class EditWindow {
       const m = this.meters.get(t.id);
       const a = t.armed && e.micOpen ? e.inputMeter : e.meterFor(t.id) ?? null;
       m?.update(a, dt);
+      // M-Taste folgt der Mute-Automation
+      if (playing && t.auto.mute.length) {
+        const btn = this.lanes.children[i]?.querySelector('.mini.mute');
+        btn?.classList.toggle('on', this.app.liveValue(t, 'mute') >= 0.5);
+      }
     }
   }
 
@@ -512,7 +580,11 @@ export class EditWindow {
 
   private installGestures(): void {
     const pointers = new Map<number, { x: number; y: number }>();
-    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' | 'select' | 'ruler' = 'none';
+    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' | 'select' | 'ruler' | 'auto' = 'none';
+    /** Breakpoint, der gezogen wird (bzw. Linie, auf der ein neuer entsteht) */
+    let ad: (AutoHit & { moved: boolean }) | null = null;
+    /** Antippen in einer Automationsspur abseits der Linie: neuer Punkt beim Loslassen */
+    let autoTap: AutoHit | null = null;
     let start = { x: 0, y: 0, sl: 0, st: 0 };
     let drag: { clip: Clip; el: HTMLElement; startTime: number; grabTime: number } | null = null;
     let pinch = { dist: 0, px: 0, time: 0, midX: 0, midY: 0, st: 0 };
@@ -556,6 +628,9 @@ export class EditWindow {
         cancelLongPress();
         if (drag) this.app.emit(true);
         drag = null;
+        ad = null;
+        autoTap = null;
+        this.autoActive = null;
         if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
         commitRuler();
         mode = 'pinch';
@@ -585,6 +660,29 @@ export class EditWindow {
         }
         return;
       }
+      // Automationsspur mit Grabber: Breakpoints ziehen, auf der Linie neue anlegen
+      const hit = this.autoHit(e);
+      autoTap = null;
+      if (hit && (hit.index !== null || hit.onLine) && !this.app.engine.recording) {
+        mode = 'auto';
+        ad = { ...hit, moved: false };
+        if (hit.index !== null) {
+          this.autoActive = { trackId: hit.track.id, index: hit.index };
+          this.drawAutomation();
+          // Langes Drücken auf einen Punkt löscht ihn
+          longPress = window.setTimeout(() => {
+            longPress = null;
+            if (mode !== 'auto' || !ad || ad.moved || ad.index === null) return;
+            ad.track.auto[ad.param].splice(ad.index, 1);
+            navigator.vibrate?.(15);
+            ad = null;
+            this.autoActive = null;
+            this.app.changed();
+          }, LONG_PRESS_MS);
+        }
+        return;
+      }
+      if (hit) autoTap = hit;
       mode = 'tap';
       const clipEl = (e.target as HTMLElement).closest<HTMLElement>('.clip');
       if (clipEl && this.app.ui.tool === 'grab' && !this.app.engine.recording) {
@@ -617,6 +715,24 @@ export class EditWindow {
       }
       const dx = e.clientX - start.x;
       const dy = e.clientY - start.y;
+      if (mode === 'auto') {
+        if (!ad || (!ad.moved && Math.hypot(dx, dy) < 6)) return;
+        const lane = ad.track.auto[ad.param];
+        if (!ad.moved) {
+          ad.moved = true;
+          cancelLongPress();
+          // Auf der Linie angefasst: dort entsteht ein neuer Punkt, der dem Finger folgt
+          if (ad.index === null) ad.index = insertPoint(lane, { t: this.app.snap(ad.time), v: ad.lineV });
+        }
+        const i = ad.index!;
+        const lo = lane[i - 1]?.t ?? 0;
+        const hi = lane[i + 1]?.t ?? Infinity;
+        const t = Math.min(hi, Math.max(lo, this.app.snap(this.timeAt(e.clientX))));
+        lane[i] = { t, v: laneValue(ad.param, e.clientY - ad.top, ad.h) };
+        this.autoActive = { trackId: ad.track.id, index: i };
+        this.app.changed();
+        return;
+      }
       if (mode === 'ruler' && rul) {
         if (!rulMoved && Math.abs(dx) < 8) return;
         rulMoved = true;
@@ -668,8 +784,25 @@ export class EditWindow {
         }
         commitRuler();
       }
+      if (mode === 'auto') {
+        // Kurz auf die Linie getippt: Punkt auf der Linie setzen
+        if (ad && !ad.moved && ad.index === null && e.type === 'pointerup') {
+          insertPoint(ad.track.auto[ad.param], { t: this.app.snap(ad.time), v: ad.lineV });
+          this.app.changed();
+        }
+        ad = null;
+        this.autoActive = null;
+        this.drawAutomation();
+      }
       if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
-      if (mode === 'tap' && e.type === 'pointerup') this.tap(e);
+      if (mode === 'tap' && e.type === 'pointerup' && autoTap) {
+        // Wie der Grabber in Pro Tools: Tippen in die Automationsspur setzt dort einen Punkt
+        const h = autoTap;
+        insertPoint(h.track.auto[h.param], { t: this.app.snap(h.time), v: laneValue(h.param, h.y, h.h) });
+        this.app.ui.selectedTrackId = h.track.id;
+        this.app.changed();
+      } else if (mode === 'tap' && e.type === 'pointerup') this.tap(e);
+      autoTap = null;
       if (mode === 'clip' && drag) this.app.commitMove(drag.clip.id);
       drag = null;
       mode = 'none';
@@ -695,6 +828,32 @@ export class EditWindow {
       },
       { passive: false },
     );
+  }
+
+  /** Was ein Finger in einer Automationsspur anfasst (nur mit dem Grabber). */
+  private autoHit(e: PointerEvent): AutoHit | null {
+    const laneEl = (e.target as HTMLElement).closest<HTMLElement>('.lane.auto-view');
+    if (!laneEl || this.app.ui.tool !== 'grab') return null;
+    const track = this.app.track((laneEl.parentElement as HTMLElement).dataset.track ?? null);
+    const param = track && this.app.ui.autoView[track.id];
+    if (!track || !param) return null;
+    const r = laneEl.getBoundingClientRect();
+    const h = this.trackH - 1;
+    const y = e.clientY - r.top;
+    const time = this.timeAt(e.clientX);
+    const lane = track.auto[param];
+    let index: number | null = null;
+    let best = AUTO_HIT;
+    lane.forEach((p, i) => {
+      const d = Math.hypot((p.t - time) * this.px, laneY(param, p.v, h) - y);
+      if (d <= best) {
+        best = d;
+        index = i;
+      }
+    });
+    const lineV = valueAt(lane, time, param, staticValue(track, param));
+    const onLine = Math.abs(laneY(param, lineV, h) - y) <= LINE_HIT;
+    return { track, param, index, time, y, h, top: r.top, lineV, onLine };
   }
 
   /** Bestimmt, was ein Finger im Lineal anfasst. y relativ zur Oberkante des Lineals. */
@@ -803,6 +962,21 @@ export class EditWindow {
 
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
+}
+
+interface AutoHit {
+  track: Track;
+  param: AutoParam;
+  /** Breakpoint unter dem Finger */
+  index: number | null;
+  time: number;
+  /** y innerhalb der Spur, Spurhöhe, Oberkante (Bildschirm) */
+  y: number;
+  h: number;
+  top: number;
+  /** Wert der Linie an dieser Stelle und ob der Finger sie trifft */
+  lineV: number;
+  onLine: boolean;
 }
 
 type RulerGrab =

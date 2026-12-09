@@ -53,6 +53,7 @@ async function boot(): Promise<void> {
   const loop = (now: number) => {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
+    app.autoTick();
     transport.tick();
     if (app.ui.view === 'edit') edit.tick(dt);
     else mix.tick(dt);

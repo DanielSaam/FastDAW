@@ -5,7 +5,9 @@ import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
 import { MasterChain, loadMasterDsp } from './masterchain';
-import { type Project, dbToGain, isAudible, projectLength } from '../model';
+import { AUTO_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
+import { type Project, projectLength } from '../model';
+import { scheduleLane } from './automation';
 
 export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, sampleRate: number): Promise<AudioBuffer> {
   const length = Math.max(1, Math.ceil((projectLength(p) + 0.5 + mixTail(p)) * sampleRate));
@@ -23,12 +25,18 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     return r;
   });
   for (const t of p.tracks) {
-    if (!isAudible(p, t)) continue;
+    if (!audibleStatic(p, t)) continue;
     const fader = ctx.createGain();
-    fader.gain.value = dbToGain(t.volumeDb);
     const pan = ctx.createStereoPanner();
-    pan.pan.value = t.pan;
-    fader.connect(pan).connect(master);
+    // Mute-Automation sitzt wie live vor Fader und PRE-Abgriff
+    const amute = ctx.createGain();
+    amute.connect(fader).connect(pan).connect(master);
+    // Automation (READ, TOUCH, …) sample-genau ab Zeit 0, sonst die statischen Werte
+    const targets = { volume: fader.gain, pan: pan.pan, mute: amute.gain };
+    for (const param of AUTO_PARAMS) {
+      if (autoOn(t, param)) scheduleLane(targets[param], t.auto[param], param, 0, 0, Infinity);
+      else targets[param].value = audioValue(param, param === 'mute' ? 0 : staticValue(t, param));
+    }
     // Gleiche EQ-, Kompressor- und FX-Kette wie live, damit der Bounce genauso klingt
     const input = ctx.createGain();
     const eq = new EqChain(ctx, t.eq);
@@ -36,9 +44,9 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     const fx = new FxRack(ctx, t.fx);
     wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
     fx.setTempo(p.bpm);
-    fx.output.connect(fader);
+    fx.output.connect(amute);
     // Stumme Kanäle sind oben schon aussortiert, der PRE-Abgriff braucht hier kein eigenes Mute
-    new ChannelSends(ctx, fx.output, pan, returns.map((r) => r.input)).apply(t.sends, false);
+    new ChannelSends(ctx, amute, pan, returns.map((r) => r.input)).apply(t.sends, false);
     for (const c of t.clips) {
       const buf = buffers.get(c.bufferId);
       if (!buf) continue;

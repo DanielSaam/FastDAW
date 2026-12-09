@@ -1,48 +1,9 @@
 // Hardware-artige Bedienelemente: Langhub-Fader, Drehregler, analoges VU-Meter.
 // Alles touch-tauglich über Pointer Events (Finger, Maus, Stift).
 
-// ---------- Fader-Kennlinie (Position 0…1 ↔ dB), angelehnt an klassische Konsolen ----------
-
-const FADER_TABLE: [number, number][] = [
-  [0, -Infinity],
-  [0.04, -70],
-  [0.1, -50],
-  [0.18, -40],
-  [0.3, -30],
-  [0.42, -20],
-  [0.55, -10],
-  [0.63, -5],
-  [0.75, 0],
-  [0.87, 6],
-  [1, 12],
-];
-
-export function faderPosToDb(pos: number): number {
-  if (pos <= 0) return -Infinity;
-  for (let i = 1; i < FADER_TABLE.length; i++) {
-    const [p1, d1] = FADER_TABLE[i];
-    if (pos <= p1) {
-      const [p0, d0] = FADER_TABLE[i - 1];
-      if (d0 === -Infinity) return -70 - (1 - pos / p1) * 60;
-      return d0 + ((pos - p0) / (p1 - p0)) * (d1 - d0);
-    }
-  }
-  return 12;
-}
-
-export function faderDbToPos(db: number): number {
-  // Unterer Bereich reicht bis -130 dB (siehe faderPosToDb); -999 ist der gespeicherte Wert für -∞
-  if (db <= -130) return 0;
-  for (let i = 1; i < FADER_TABLE.length; i++) {
-    const [p1, d1] = FADER_TABLE[i];
-    if (db <= d1) {
-      const [p0, d0] = FADER_TABLE[i - 1];
-      if (d0 === -Infinity) return Math.max(0, p1 * (1 - (-70 - db) / 60));
-      return p0 + ((db - d0) / (d1 - d0)) * (p1 - p0);
-    }
-  }
-  return 1;
-}
+// Fader-Kennlinie liegt in fader.ts (auch die Automation braucht sie)
+import { faderDbToPos, faderPosToDb } from '../fader';
+export { faderDbToPos, faderPosToDb };
 
 export function formatDb(db: number): string {
   if (db <= -100 || db === -Infinity) return '-∞';
@@ -91,6 +52,10 @@ export class Fader {
   private cap: HTMLElement;
   private pos = 0.75;
   onChange: (db: number) => void = () => {};
+  /** Anfassen/Loslassen (Automation TOUCH schreibt nur, solange der Fader angefasst ist) */
+  onTouch: (active: boolean) => void = () => {};
+  /** Wird gerade angefasst: Anzeige-Updates von außen (Automation) überspringen */
+  touched = false;
 
   constructor(opts: { master?: boolean } = {}) {
     this.el = document.createElement('div');
@@ -136,6 +101,8 @@ export class Fader {
       startPos = this.pos;
       fine = e.shiftKey;
       this.cap.classList.add('touched');
+      this.touched = true;
+      this.onTouch(true);
     });
     travel.addEventListener('pointermove', (e) => {
       if (!travel.hasPointerCapture(e.pointerId)) return;
@@ -146,6 +113,9 @@ export class Fader {
     const end = (e: PointerEvent) => {
       if (travel.hasPointerCapture(e.pointerId)) travel.releasePointerCapture(e.pointerId);
       this.cap.classList.remove('touched');
+      if (!this.touched) return;
+      this.touched = false;
+      this.onTouch(false);
     };
     travel.addEventListener('pointerup', end);
     travel.addEventListener('pointercancel', end);
@@ -170,6 +140,8 @@ export class Knob {
   private cap: HTMLElement;
   private value = 0;
   onChange: (v: number) => void = () => {};
+  onTouch: (active: boolean) => void = () => {};
+  touched = false;
 
   /** Wert -1…+1, Mittelstellung 0 (für Pan) */
   constructor(label: string) {
@@ -195,6 +167,8 @@ export class Knob {
       startY = e.clientY;
       startX = e.clientX;
       startV = this.value;
+      this.touched = true;
+      this.onTouch(true);
     });
     area.addEventListener('pointermove', (e) => {
       if (!area.hasPointerCapture(e.pointerId)) return;
@@ -204,7 +178,14 @@ export class Knob {
       if (Math.abs(v) < 0.04) v = 0; // Mittenrastung
       this.set(v, true);
     });
-    area.addEventListener('pointerup', (e) => area.releasePointerCapture(e.pointerId));
+    const end = (e: PointerEvent) => {
+      if (area.hasPointerCapture(e.pointerId)) area.releasePointerCapture(e.pointerId);
+      if (!this.touched) return;
+      this.touched = false;
+      this.onTouch(false);
+    };
+    area.addEventListener('pointerup', end);
+    area.addEventListener('pointercancel', end);
     onDoubleTap(area, () => this.set(0, true));
   }
 
