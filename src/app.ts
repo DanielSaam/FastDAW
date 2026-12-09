@@ -6,6 +6,7 @@ import * as db from './storage/db';
 import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
 import { requestPersistence } from './storage/persist';
 import { dropPeaks } from './audio/peaks';
+import { History } from './history';
 import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from './clips';
 import {
   type Marker,
@@ -50,6 +51,10 @@ export class App {
   status = '';
   private listeners: Listener[] = [];
   private saveTimer: number | null = null;
+  /** Undo/Redo: Schnappschüsse des Session-Modells, siehe history.ts */
+  private history = new History(this.project);
+  private historyHolds = 0;
+  private historyDirty = false;
   private wakeLock: WakeLockSentinel | null = null;
 
   /** true, solange beim Start noch Aufnahmen aus IndexedDB geladen werden */
@@ -64,6 +69,7 @@ export class App {
       console.warn('Session konnte nicht geladen werden', e);
     }
     this.ui.selectedTrackId = this.project.tracks[0]?.id ?? null;
+    this.history.reset(this.project);
     this.engine.sync(this.project);
     // Bus-Kompressor und Limiter (AudioWorklet) nachladen; bis dahin ist der Master durchgeschaltet
     void this.engine.loadMasterDsp().then(() => this.engine.sync(this.project));
@@ -113,8 +119,15 @@ export class App {
     for (const l of this.listeners) l(structural);
   }
 
-  /** Projekt geändert: Engine nachziehen, UI aktualisieren, verzögert speichern. */
-  changed(structural = false): void {
+  /**
+   * Projekt geändert: Undo-Schritt festhalten, Engine nachziehen, UI aktualisieren, verzögert
+   * speichern. record=false nur für Undo/Redo selbst.
+   */
+  changed(structural = false, record = true): void {
+    if (record) {
+      if (this.historyHolds > 0) this.historyDirty = true;
+      else this.commitHistory();
+    }
     this.engine.sync(this.project);
     this.emit(structural);
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
@@ -127,6 +140,77 @@ export class App {
     } catch (e) {
       console.warn('Speichern fehlgeschlagen', e);
     }
+  }
+
+  // ---------- Undo / Redo ----------
+
+  /**
+   * Fasst alle Änderungen bis zum passenden releaseHistory() zu einem Undo-Schritt zusammen.
+   * main.ts ruft das für jede Zeigergeste auf: einen Fader oder Knopf ziehen ist ein Schritt,
+   * egal wie viele Zwischenwerte dabei entstehen.
+   */
+  holdHistory(): void {
+    this.historyHolds++;
+  }
+
+  releaseHistory(): void {
+    this.historyHolds = Math.max(0, this.historyHolds - 1);
+    if (this.historyHolds === 0 && this.historyDirty) {
+      this.commitHistory();
+      this.emit();
+    }
+  }
+
+  private commitHistory(): void {
+    this.historyDirty = false;
+    if (!this.history.commit(this.project)) return;
+    // Verfallene Redo-Stände oder der älteste Undo-Schritt können Aufnahmen freigeben
+    const keep = this.audioInUse();
+    for (const id of this.engine.buffers.keys()) {
+      if (!keep.has(id)) {
+        this.pruneAudio();
+        break;
+      }
+    }
+  }
+
+  get canUndo(): boolean {
+    return this.history.canUndo || this.historyDirty;
+  }
+
+  get canRedo(): boolean {
+    return this.history.canRedo && !this.historyDirty;
+  }
+
+  undo(): void {
+    this.stepHistory(-1);
+  }
+
+  redo(): void {
+    this.stepHistory(1);
+  }
+
+  private stepHistory(dir: 1 | -1): void {
+    if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
+    // Eine noch laufende Geste erst abschließen, sonst ginge sie beim Zurückspringen verloren
+    this.commitHistory();
+    const p = dir < 0 ? this.history.undo(this.project) : this.history.redo(this.project);
+    if (!p) return this.setStatus(dir < 0 ? 'Nichts rückgängig zu machen' : 'Nichts zu wiederholen');
+    const loopBefore = JSON.stringify(this.project.loop);
+    this.project = p;
+    if (!this.track(this.ui.selectedTrackId)) this.ui.selectedTrackId = p.tracks[0]?.id ?? null;
+    if (!this.findClip(this.ui.selectedClipId)) this.ui.selectedClipId = null;
+    if (JSON.stringify(p.loop) !== loopBefore) this.replay();
+    this.status = '';
+    this.changed(true, false);
+    this.setStatus(dir < 0 ? 'Rückgängig' : 'Wiederholt');
+  }
+
+  /** Aufnahmen, die die Session oder ein Undo-/Redo-Stand noch braucht. */
+  private audioInUse(): Set<string> {
+    const keep = this.history.bufferIds();
+    for (const t of this.project.tracks) for (const c of t.clips) keep.add(c.bufferId);
+    return keep;
   }
 
   private statusTimer: number | null = null;
@@ -520,8 +604,8 @@ export class App {
   }
 
   private pruneAudio(): void {
-    const keep = new Set<string>();
-    for (const t of this.project.tracks) for (const c of t.clips) keep.add(c.bufferId);
+    // Gelöschte Clips bleiben per Undo erreichbar: ihre Aufnahmen erst freigeben, wenn kein Stand sie mehr braucht
+    const keep = this.audioInUse();
     for (const id of [...this.engine.buffers.keys()]) if (!keep.has(id)) this.engine.buffers.delete(id);
     dropPeaks(keep);
     db.pruneAudio(keep).catch(() => {});
@@ -531,6 +615,8 @@ export class App {
 
   async importFiles(files: FileList | File[]): Promise<void> {
     await this.engine.resume();
+    // Ein Import ist ein Undo-Schritt, auch wenn er mehrere Dateien und neue Spuren umfasst
+    this.holdHistory();
     let track: Track | undefined | null = this.track(this.ui.selectedTrackId) ?? this.project.tracks[0];
     for (const file of Array.from(files)) {
       if (!track) {
@@ -559,6 +645,7 @@ export class App {
     }
     void this.ensurePersistent();
     this.changed(true);
+    this.releaseHistory();
   }
 
   // ---------- Backup ----------
@@ -601,6 +688,7 @@ export class App {
     this.ui.selectedClipId = null;
     this.ui.selectedTrackId = restored.tracks[0]?.id ?? null;
     void this.ensurePersistent();
+    this.history.reset(restored);
     this.status = `Backup geladen: ${restored.name}`;
     this.changed(true);
   }
@@ -626,6 +714,7 @@ export class App {
     this.ui.cursor = 0;
     this.ui.selectedClipId = null;
     this.ui.selectedTrackId = this.project.tracks[0].id;
+    this.history.reset(this.project);
     this.changed(true);
   }
 }

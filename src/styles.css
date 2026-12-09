@@ -132,6 +132,11 @@ button {
   box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.6);
 }
 
+.seg-btn:disabled {
+  color: #8f8f8c;
+  box-shadow: inset 1px 1px 0 #f2f2f0, inset -1px -1px 0 #9a9a97;
+}
+
 .seg-btn.icon svg {
   width: 22px;
   height: 22px;
@@ -2053,6 +2058,36 @@ textarea {
   .counter {
     min-width: 128px;
     padding: 3px 6px;
+  }
+}
+
+/* Handy quer: Leiste enger packen, damit Undo/Redo ohne Scrollen neben die Werkzeuge passen */
+@media (max-width: 900px) {
+  .topbar-row {
+    gap: 3px;
+    padding: 0 3px;
+  }
+
+  .seg-btn {
+    min-width: 36px;
+    padding: 0 3px;
+  }
+
+  .transport {
+    gap: 2px;
+  }
+
+  .tp {
+    width: 38px;
+  }
+
+  .lcd-btn {
+    min-width: 62px;
+  }
+
+  .counter {
+    min-width: 116px;
+    padding: 3px 4px;
   }
 }
 
