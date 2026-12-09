@@ -7,6 +7,7 @@ import { getPeaks, peakColumns } from '../audio/peaks';
 import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange, sectionAt } from '../timeline';
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
+import { activeUnits } from '../fx/registry';
 
 const HEADER_W = 156;
 /** Marker-Lineal (Marker + Abschnitte) oben, darunter Takte mit Loop-Bereich */
@@ -32,6 +33,8 @@ export class EditWindow {
   private corner: HTMLElement;
   /** Öffnet die Memory-Locations-Liste (setzt main.ts) */
   onLocations: () => void = () => {};
+  /** Öffnet das FX-Rack einer Spur */
+  onFx: (trackId: string) => void = () => {};
   private meters = new Map<string, LedMeter>();
   private trackH = 78;
   private scrollToEnd = false;
@@ -192,6 +195,7 @@ export class EditWindow {
           <button class="mini rec ${t.armed ? 'on' : ''}" data-act="rec">R</button>
           <button class="mini solo ${t.solo ? 'on' : ''}" data-act="solo">S</button>
           <button class="mini mute ${t.mute ? 'on' : ''}" data-act="mute">M</button>
+          <button class="mini fx ${activeUnits(t.fx) ? 'on' : ''}" data-act="fx" title="FX-Rack">FX</button>
           <button class="mini del" data-act="del" title="Spur löschen">✕</button>
         </div>
       </div>`;
@@ -206,6 +210,8 @@ export class EditWindow {
       } else if (act === 'mute') {
         t.mute = !t.mute;
         this.app.changed(true);
+      } else if (act === 'fx') {
+        this.onFx(t.id);
       } else if (act === 'del') {
         void confirmRemoveTrack(this.app, t.id);
       } else {

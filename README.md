@@ -73,6 +73,18 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - wirkt live, im Bounce to Disk und wird mit Session und Backup gespeichert
 
   ![Kanal-Kompressor](docs/comp-phone.png)
+- **FX-Rack** pro Spur: Insert-Effekte als Module nebeneinander in einem Rack-Rahmen
+  - Signalweg: Kanaleingang → EQ/DYN (Reihenfolge per PRE EQ) → **FX-Rack (links nach rechts)** → Fader → Pan
+  - FX-Taste neben dem DYN-Modul im Kanalzug bzw. im Spurkopf des Edit-Fensters; die LED leuchtet, wenn
+    mindestens ein Modul eingeschaltet ist, die Zahl zeigt die Bestückung
+  - bis zu sechs Module, je mit IN-Taste, Grundstellung, Verschieben (◀ ▶) und Entfernen
+  - **TAPE 24**: Bandsättigung mit Kopfresonanz und Höhenverlust je nach Bandgeschwindigkeit (7,5 / 15 / 30 ips),
+    automatischer Pegelausgleich, die Spulen laufen bei Wiedergabe
+  - **TUBE DRIVE**: asymmetrische Röhren-Sättigung mit TONE und MIX (Parallel-Sättigung)
+  - überbrückte Module werden aus der Kette genommen und kosten keine Rechenzeit
+  - wirkt live, im Bounce to Disk und wird mit Session und Backup gespeichert
+
+  ![FX-Rack](docs/fx-phone.png)
 - **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -106,7 +118,13 @@ src/
   audio/export.ts     Offline-Mixdown und WAV-Encoder
   audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
   audio/compchain.ts  Kanal-Kompressor und Verdrahtung PRE/POST EQ (live und offline)
+  audio/fxrack.ts     FX-Rack: Module verketten, Bypass ohne Rechenzeit (live und offline)
   comp.ts             Kompressor-Regelbereiche, Kennlinie, GR-Stufen
+  fx/registry.ts      Liste aller Effekte, Rack-Logik (Einsetzen, Verschieben, Laden)
+  fx/types.ts         Schnittstelle eines Effekts (FxDef)
+  fx/tape.ts          TAPE 24
+  fx/tube.ts          TUBE DRIVE
+  fx/shaper.ts        Sättigungskennlinien
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
   storage/db.ts       IndexedDB
   ui/controls.ts      Fader, Drehregler, VU-Meter, LED-Kette
@@ -114,6 +132,7 @@ src/
   ui/mix.ts           Mix-Fenster (Konsole)
   ui/eq.ts            EQ-Modul im Kanalzug und große EQ-Ansicht
   ui/comp.ts          DYN-Modul mit GR-LEDs und große Dynamics-Ansicht
+  ui/fx.ts            FX-Taste im Kanalzug und Rack-Fenster (Frontplatten aus der Parameterliste)
   ui/transport.ts     Obere Leiste mit Transport und Zähler
   ui/session.ts       Session-Menü
   ui/locations.ts     Memory Locations (Marker- und Abschnittsliste)
@@ -124,6 +143,15 @@ public/
   recorder-worklet.js AudioWorklet für die Aufnahme
   sw.js               Service Worker (Offline-Cache)
 ```
+
+## Neuen Effekt einbauen
+
+1. Datei `src/fx/<name>.ts` mit einer `FxDef` anlegen (Vorlage: `src/fx/tube.ts`): Typ-Schlüssel, Name und Farben
+   der Frontplatte, Reglerliste (`params`) und `create(ctx)`, das die Web-Audio-Kette baut und `apply()` anbietet.
+2. In `FX_REGISTRY` (`src/fx/registry.ts`) eintragen.
+
+Frontplatte, Auswahlliste, Bypass, Speichern, Backup und Export kommen damit automatisch. Den Typ-Schlüssel nie
+umbenennen, sonst fallen gespeicherte Module beim Laden weg.
 
 ## Performance bei vielen Spuren
 
@@ -145,8 +173,12 @@ unter etwa 60 % bleiben. Daraus folgt: **16 Spuren mit vollem EQ und Kompressor*
 ausgeschaltetem Kompressor kosten fast nichts: Bänder auf 0 dB, ein ausgeschalteter Hochpass und ein ausgeschalteter
 Kompressor werden aus der Kette genommen und rechnen nicht mit. Meter werden nur für sichtbare Kanäle gezeichnet.
 
+FX-Module rechnen mit 4-fachem Oversampling (gegen Aliasing bei der Sättigung) und sind darum teurer: 16 Spuren mit
+je einem eingeschalteten TAPE 24 kamen auf 14 % eines Desktop-Kerns, dieselben 16 Spuren mit überbrücktem TAPE auf
+4 % (ohne Rack gleich viel). Ein Sättigungsmodul kostet also grob so viel wie ein voll eingestellter Kanalzug.
+
 ## Bekannte Grenzen
 
-- Kein Undo, keine Fades, keine Plugins/Inserts (die IN/OUT-Felder am Kanalzug sind derzeit Dekoration)
+- Kein Undo, keine Fades, keine Sends/Aux-Wege (die IN/OUT-Felder am Kanalzug sind derzeit Dekoration)
 - Aufnahme nur mono und immer auf eine scharfgeschaltete Spur
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen

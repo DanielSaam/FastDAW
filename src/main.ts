@@ -2,6 +2,7 @@ import './styles.css';
 import { App } from './app';
 import { EditWindow } from './ui/edit';
 import { MixWindow } from './ui/mix';
+import { FxPanel } from './ui/fx';
 import { LocationsPanel } from './ui/locations';
 import { SessionPanel } from './ui/session';
 import { TransportBar } from './ui/transport';
@@ -19,13 +20,16 @@ async function boot(): Promise<void> {
   const session = new SessionPanel(app);
   const locations = new LocationsPanel(app);
   edit.onLocations = () => locations.open();
+  // FX-Rack: aus Kanalzug und Spurkopf erreichbar, darum außerhalb beider Fenster
+  const fx = new FxPanel(app);
+  edit.onFx = mix.onFx = (id) => fx.open(id);
   const transport = new TransportBar(app, { zoom: (f) => edit.zoom(f), menu: () => session.open() });
   const main = document.createElement('main');
   main.append(edit.el, mix.el);
   const rotate = document.createElement('div');
   rotate.className = 'rotate-hint';
   rotate.innerHTML = '<div>⟲</div><p>Bitte das Gerät ins Querformat drehen</p>';
-  root.append(transport.el, main, session.el, locations.el, rotate);
+  root.append(transport.el, main, fx.el, session.el, locations.el, rotate);
 
   let lastView = '';
   const render = (structural: boolean) => {
@@ -39,6 +43,7 @@ async function boot(): Promise<void> {
       else edit.updateCursor();
     }
     mix.render();
+    fx.render();
   };
   app.subscribe(render);
   render(true);

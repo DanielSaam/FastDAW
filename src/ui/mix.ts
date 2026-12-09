@@ -4,6 +4,7 @@ import type { Track } from '../model';
 import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
 import { CompModule, CompPanel } from './comp';
 import { EqModule, EqPanel } from './eq';
+import { FxModule } from './fx';
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
 
@@ -15,6 +16,9 @@ interface Strip {
   vu: VuMeter;
   eq: EqModule;
   dyn: CompModule;
+  fx: FxModule;
+  /** Zeile mit dem zweiten Modul im Signalweg und der FX-Taste daneben */
+  procRow: HTMLElement;
   dbLcd: HTMLElement;
   panLcd: HTMLElement;
   rec: HTMLButtonElement;
@@ -52,6 +56,8 @@ export class MixWindow {
   readonly eqPanel: EqPanel;
   /** Große Dynamics-Ansicht für einen Kanal */
   readonly compPanel: CompPanel;
+  /** Öffnet das FX-Rack einer Spur (liegt außerhalb des Mixers, damit es auch im Edit-Fenster geht) */
+  onFx: (trackId: string) => void = () => {};
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -154,10 +160,14 @@ export class MixWindow {
       s.el.style.setProperty('--c', t.color);
       s.eq.update(t.eq);
       s.dyn.update(t.comp);
-      // Modulreihenfolge im Kanalzug folgt dem Signalweg: PRE EQ = DYN über dem EQ
-      const dynFirst = s.dyn.el.nextElementSibling === s.eq.el;
-      if (t.comp.preEq && !dynFirst) s.eq.el.before(s.dyn.el);
-      else if (!t.comp.preEq && dynFirst) s.eq.el.after(s.dyn.el);
+      s.fx.update(t.fx);
+      // Modulreihenfolge im Kanalzug folgt dem Signalweg: PRE EQ = DYN über dem EQ. Die FX-Taste
+      // sitzt neben dem zweiten Modul, denn das Rack kommt hinter EQ und DYN.
+      const [first, second] = t.comp.preEq ? [s.dyn.el, s.eq.el] : [s.eq.el, s.dyn.el];
+      if (s.procRow.firstElementChild !== second) {
+        s.procRow.prepend(second);
+        s.procRow.before(first);
+      }
     }
     this.eqPanel.render();
     this.compPanel.render();
@@ -177,6 +187,10 @@ export class MixWindow {
     const vu = new VuMeter();
     const eq = new EqModule(() => this.eqPanel.open(strip.track.id));
     const dyn = new CompModule(() => this.compPanel.open(strip.track.id));
+    const fx = new FxModule(() => this.onFx(strip.track.id));
+    const procRow = document.createElement('div');
+    procRow.className = 'proc-row';
+    procRow.append(dyn.el, fx.el);
     const knob = new Knob('PAN');
     const panLcd = document.createElement('div');
     panLcd.className = 'lcd lcd-small';
@@ -207,9 +221,9 @@ export class MixWindow {
     num.className = 'channel-num';
     num.textContent = String(index + 1);
 
-    el.append(vu.el, eq.el, dyn.el, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
+    el.append(vu.el, eq.el, procRow, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
 
-    const strip: Strip = { track, el, fader, knob, vu, eq, dyn, dbLcd, panLcd, rec, solo, mute, name };
+    const strip: Strip = { track, el, fader, knob, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, name };
     fader.onChange = (db) => {
       strip.track.volumeDb = db;
       dbLcd.textContent = formatDb(db);
