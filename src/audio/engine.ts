@@ -1,9 +1,9 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
-import { AUX_COUNT, createReturns, returnActive } from '../aux';
+import { AUX_COUNT, createReturns, returnActive, sendLive } from '../aux';
 import { createMaster } from '../master';
-import { AUTO_PARAMS, type AutoParam, audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../automation';
+import { AUTO_PARAMS, type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, isSendParam, staticValue, valueAt } from '../automation';
 import { clipGainDb, trackFades } from '../fades';
-import { type Clip, type Project, type Track, dbToGain } from '../model';
+import { type Project, type Track, dbToGain } from '../model';
 import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
@@ -36,12 +36,40 @@ interface Channel {
   /** Abgriff vor dem Fader für PRE-Sends; folgt Mute/Solo, damit ein stummer Kanal nichts schickt */
   preTap: GainNode;
   sends: ChannelSends;
-  /** Automatisierbare Parameter: Fader, Pan, Mute-Glied */
+  /** Automatisierbare Parameter: Fader, Pan, Mute-Glied, Send-Pegel */
   auto: AutoTargets;
   /** Parameter, die gerade ein Regler schreibt (TOUCH/LATCH/WRITE): Automation pausiert */
   held: Set<AutoParam>;
   /** Stand der geplanten Linie je Parameter, undefined = nicht geplant */
   sig: Partial<Record<AutoParam, string>>;
+  /** Stand der Clips (Lage, Fades), mit dem die laufende Wiedergabe geplant wurde */
+  clipSig: string;
+}
+
+/** Eine geplante Clip-Wiedergabe */
+interface Voice {
+  src: AudioBufferSourceNode;
+  /** Kontextzeit, zu der die Quelle endet */
+  end: number;
+  clipId: string;
+  trackId: string;
+  /** Clip-Gain, live nachziehbar */
+  gain: GainNode;
+  /** Kurze Einblende, wenn die Quelle mitten in der Wiedergabe neu angesetzt wurde */
+  blend: GainNode | null;
+}
+
+/** Überblendzeit (s), wenn Clips einer Spur während der Wiedergabe neu angesetzt werden */
+const REPLAN_BLEND = 0.012;
+/** So weit im Voraus (s) setzt ein Neuplanen ein (Zeit zum Aufbauen der Knoten) */
+const REPLAN_LEAD = 0.03;
+
+/** Was an den Clips einer Spur die geplante Wiedergabe bestimmt (Clip-Gain zieht live nach) */
+function clipSignature(t: Track, has: (id: string) => boolean): string {
+  return t.clips
+    .map((c) => [c.id, c.bufferId, has(c.bufferId), c.start, c.offset, c.duration, c.fadeIn, c.fadeOut, c.fadeInShape, c.fadeOutShape].join('|'))
+    .sort()
+    .join(';');
 }
 
 export interface RecordResult {
@@ -66,7 +94,7 @@ export class AudioEngine {
   readonly buffers = new Map<string, AudioBuffer>();
 
   private channels = new Map<string, Channel>();
-  private sources: { src: AudioBufferSourceNode; end: number; clip: Clip; gain: GainNode }[] = [];
+  private sources: Voice[] = [];
   private startCtxTime = 0;
   private startPos = 0;
   private _playing = false;
@@ -228,12 +256,19 @@ export class AudioEngine {
       ch.mute.gain.setTargetAtTime(audible, now, 0.005);
       ch.preTap.gain.setTargetAtTime(audible, now, 0.005);
       ch.fx.setTempo(p.bpm);
-      ch.sends.apply(t.sends);
+      this.syncSends(ch, t);
+      // Fades, Crossfades oder Lage der Clips geändert: laufende Wiedergabe der Spur neu ansetzen
+      if (this._playing && clipSignature(t, (id) => this.buffers.has(id)) !== ch.clipSig) this.replanClips(t, ch);
     }
-    // Clip-Gain live nachziehen (Fades gelten ab dem nächsten Start)
+    // Clip-Gain live nachziehen
     const t0 = this.ctx.currentTime;
-    for (const v of this.sources) v.gain.gain.setTargetAtTime(dbToGain(clipGainDb(v.clip)), t0, 0.01);
-    for (let i = 0; i < AUX_COUNT; i++) this.returns[i].apply(p.returns[i], returnActive(p.tracks, p.returns, i), p.bpm);
+    const gains = new Map<string, number>();
+    for (const t of p.tracks) for (const c of t.clips) gains.set(c.id, clipGainDb(c));
+    for (const v of this.sources) {
+      const db = gains.get(v.clipId);
+      if (db !== undefined) v.gain.gain.setTargetAtTime(dbToGain(db), t0, 0.01);
+    }
+    this.syncReturns(p);
     this.bus.rack.setTempo(p.bpm);
     this.bus.apply(p.master, p.masterDb);
   }
@@ -264,6 +299,24 @@ export class AudioEngine {
     target.setTargetAtTime(audioValue(param, v), now, param === 'mute' ? 0.005 : 0.01);
   }
 
+  /**
+   * Sends auf Stand bringen. Wirkt Send-Automation (oder schreibt ein Knopf gerade), steuert sie
+   * den Pegel; der Weg bleibt dann eingesteckt, solange die Linie irgendwo offen ist.
+   */
+  private syncSends(ch: Channel, t: Track): void {
+    const level = SEND_PARAMS.map((sp) => autoOn(t, sp) || ch.held.has(sp));
+    const open = SEND_PARAMS.map((sp, i) => ch.held.has(sp) || sendLive(t, i));
+    ch.sends.apply(t.sends, true, { level, open });
+  }
+
+  /** Returns rechnen, wenn ein Send Signal schicken kann (auch ein gerade geschriebener). */
+  private syncReturns(p: Project): void {
+    for (let i = 0; i < AUX_COUNT; i++) {
+      const held = [...this.channels.values()].some((ch) => ch.held.has(SEND_PARAMS[i]));
+      this.returns[i].apply(p.returns[i], held || returnActive(p.tracks, p.returns, i), p.bpm);
+    }
+  }
+
   /** Linie ab jetzt für alle laufenden und geplanten Segmente neu planen. */
   private reschedule(ch: Channel, t: Track, param: AutoParam, now: number): void {
     const target = ch.auto[param];
@@ -287,6 +340,11 @@ export class AudioEngine {
     const now = this.ctx.currentTime;
     holdParam(target, now);
     target.setTargetAtTime(audioValue(param, value), now, param === 'mute' ? 0.002 : 0.01);
+    const t = this.project?.tracks.find((x) => x.id === trackId);
+    if (isSendParam(param) && t && this.project) {
+      this.syncSends(ch, t);
+      this.syncReturns(this.project);
+    }
   }
 
   /** Regler losgelassen: wieder der Linie folgen. */
@@ -295,6 +353,10 @@ export class AudioEngine {
     const t = this.project?.tracks.find((x) => x.id === trackId);
     if (!ch || !ch.held.delete(param) || !t) return;
     this.syncParam(ch, t, param, this.ctx.currentTime);
+    if (isSendParam(param) && this.project) {
+      this.syncSends(ch, t);
+      this.syncReturns(this.project);
+    }
   }
 
   private createChannel(t: Track): Channel {
@@ -315,8 +377,8 @@ export class AudioEngine {
     const preTap = this.ctx.createGain();
     amute.connect(preTap);
     const sends = new ChannelSends(this.ctx, preTap, pan, this.returns.map((r) => r.input));
-    const auto: AutoTargets = { volume: fader.gain, pan: pan.pan, mute: amute.gain };
-    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, meter, preTap, sends, auto, held: new Set(), sig: {} };
+    const auto: AutoTargets = { volume: fader.gain, pan: pan.pan, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
+    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, meter, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '' };
     this.channels.set(t.id, ch);
     return ch;
   }
@@ -356,6 +418,10 @@ export class AudioEngine {
     this.startPos = from;
     this._playing = true;
     this.metronomeOn = p.metronome;
+    for (const t of p.tracks) {
+      const ch = this.channels.get(t.id);
+      if (ch) ch.clipSig = clipSignature(t, (id) => this.buffers.has(id));
+    }
     this.scheduleSegment(first, false);
     // Automation ab dem ersten Segment planen (spätere Loop-Durchläufe plant scheduleSegment)
     const now = this.ctx.currentTime;
@@ -402,20 +468,79 @@ export class AudioEngine {
         scheduleLane(ch.auto[param], track.auto[param], param, seg.at, seg.from, seg.to);
       }
     }
+    this.scheduleClips(track, ch, seg);
+  }
+
+  /**
+   * Plant die Clips einer Spur für ein Segment. Mit `from` (Kontextzeit) erst ab dort, mit
+   * kurzer Einblende: so setzt replanClips mitten in der Wiedergabe neu an.
+   */
+  private scheduleClips(track: Track, ch: Channel, seg: Segment, from?: number): void {
+    let at = seg.at, pos = seg.from;
+    if (from !== undefined && from > seg.at) {
+      pos = seg.from + (from - seg.at);
+      at = from;
+    }
+    if (pos >= seg.to) return;
     const fades = trackFades(track.clips);
     for (const c of track.clips) {
       const buf = this.buffers.get(c.bufferId);
       const end = Math.min(c.start + c.duration, seg.to);
-      if (!buf || end <= seg.from || c.start >= seg.to) continue;
-      const skip = Math.max(0, seg.from - c.start);
-      const when = seg.at + Math.max(0, c.start - seg.from);
-      const dur = end - Math.max(c.start, seg.from);
+      if (!buf || end <= pos || c.start >= seg.to) continue;
+      const skip = Math.max(0, pos - c.start);
+      const when = at + Math.max(0, c.start - pos);
+      const dur = end - Math.max(c.start, pos);
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       const voice = clipVoice(this.ctx, ch.input, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, dur);
-      src.connect(voice.input);
+      // Mitten im Clip neu angesetzt: kurz einblenden, die alte Quelle blendet gleichzeitig aus
+      let blend: GainNode | null = null;
+      if (from !== undefined && skip > 0) {
+        blend = this.ctx.createGain();
+        blend.gain.setValueAtTime(0, when);
+        blend.gain.linearRampToValueAtTime(1, when + REPLAN_BLEND);
+        blend.connect(voice.input);
+      }
+      src.connect(blend ?? voice.input);
       src.start(when, c.offset + skip, dur);
-      this.sources.push({ src, end: when + dur, clip: c, gain: voice.gain });
+      this.sources.push({ src, end: when + dur, clipId: c.id, trackId: track.id, gain: voice.gain, blend });
+    }
+  }
+
+  /**
+   * Clips einer Spur haben sich während der Wiedergabe geändert (Fade, Crossfade, Lage): die
+   * geplanten Quellen der Spur blenden kurz aus, neue mit dem aktuellen Stand setzen nahtlos ein.
+   * So sind Fade-Änderungen sofort hörbar, nicht erst beim nächsten Start.
+   */
+  private replanClips(track: Track, ch: Channel): void {
+    ch.clipSig = clipSignature(track, (id) => this.buffers.has(id));
+    const at = this.ctx.currentTime + REPLAN_LEAD;
+    const keep: Voice[] = [];
+    for (const v of this.sources) {
+      if (v.trackId !== track.id || v.end <= at) {
+        keep.push(v);
+        continue;
+      }
+      // Noch nicht begonnene Quellen einfach absagen, laufende kurz ausblenden
+      v.gain.gain.cancelScheduledValues(at);
+      v.gain.gain.setValueAtTime(v.gain.gain.value, at);
+      v.gain.gain.linearRampToValueAtTime(0, at + REPLAN_BLEND);
+      try {
+        v.src.stop(at + REPLAN_BLEND);
+      } catch {
+        /* schon gestoppt */
+      }
+      const old = v;
+      v.src.onended = () => {
+        old.src.disconnect();
+        old.gain.disconnect();
+        old.blend?.disconnect();
+      };
+    }
+    this.sources = keep;
+    for (const seg of this.segments) {
+      if (seg.at + (seg.to - seg.from) <= at) continue;
+      this.scheduleClips(track, ch, seg, at);
     }
   }
 
@@ -447,7 +572,7 @@ export class AudioEngine {
   }
 
   private stopSources(): void {
-    for (const { src, gain } of this.sources) {
+    for (const { src, gain, blend } of this.sources) {
       try {
         src.stop();
       } catch {
@@ -455,6 +580,7 @@ export class AudioEngine {
       }
       src.disconnect();
       gain.disconnect();
+      blend?.disconnect();
     }
     this.sources = [];
   }

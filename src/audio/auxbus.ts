@@ -27,14 +27,22 @@ export class ChannelSends {
     this.timers = returns.map(() => null);
   }
 
-  apply(sends: readonly Send[], smooth = true): void {
+  /**
+   * Bringt die Sends auf Stand. Mit `auto` steuert die Automation den Pegel eines Sends selbst
+   * (auto.level[i] = true: Pegel nicht anfassen); auto.open[i] sagt, ob er eingesteckt bleibt.
+   */
+  apply(sends: readonly Send[], smooth = true, auto?: { level: readonly boolean[]; open: readonly boolean[] }): void {
     const now = this.ctx.currentTime;
     this.gains.forEach((g, i) => {
       const s = sends[i];
-      const want = s && sendOpen(s) ? (s.pre ? this.pre : this.post) : null;
-      const level = s ? sendGain(s) : 0;
-      if (smooth) g.gain.setTargetAtTime(level, now, 0.015);
-      else g.gain.value = level;
+      const automated = !!auto?.level[i];
+      const open = automated ? !!auto?.open[i] : !!s && sendOpen(s);
+      const want = s && open ? (s.pre ? this.pre : this.post) : null;
+      if (!automated) {
+        const level = s ? sendGain(s) : 0;
+        if (smooth) g.gain.setTargetAtTime(level, now, 0.015);
+        else g.gain.value = level;
+      }
       if (want) {
         this.cancel(i);
         this.plug(i, want);
@@ -61,6 +69,11 @@ export class ChannelSends {
     const t = this.timers[i];
     if (t !== null) clearTimeout(t);
     this.timers[i] = null;
+  }
+
+  /** Pegelsteller eines Sends (Ziel der Send-Automation) */
+  param(i: number): AudioParam {
+    return this.gains[i].gain;
   }
 
   /** Wie viele Sends gerade Signal abgreifen */

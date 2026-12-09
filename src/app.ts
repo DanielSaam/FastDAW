@@ -17,6 +17,8 @@ import {
   type AutoPoint,
   autoOn,
   clampValue,
+  extractRange,
+  pasteRange,
   staticValue,
   valueAt,
   writePass,
@@ -817,6 +819,11 @@ export class App {
     const step = duplicateStep(clip.duration, this.ui.grid ? gridStep(this.gridSpec) : null);
     const res = duplicateClip(track.clips, clip, n, step);
     track.clips = res.clips;
+    // Automation unter dem Clip wandert mit (wie Duplicate in Pro Tools), alle Linien der Spur
+    for (const param of AUTO_PARAMS) {
+      const piece = extractRange(track.auto[param], clip.start, clip.start + clip.duration, param);
+      for (const copy of res.copies) track.auto[param] = pasteRange(track.auto[param], piece, copy.start, param);
+    }
     this.ui.selectedClipId = res.copies[res.copies.length - 1].id;
     this.setStatus(n === 1 ? 'Clip dupliziert' : `Clip ${n}× wiederholt`);
     this.changed(true);

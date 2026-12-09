@@ -115,6 +115,19 @@ interface SendSource {
   mute: boolean;
   solo: boolean;
   sends: Send[];
+  /** Send-Automation (siehe automation.ts), hier nur so weit wie nötig beschrieben */
+  auto?: { mode: string; sendA: readonly { v: number }[]; sendB: readonly { v: number }[] };
+}
+
+/**
+ * Kann der Send Signal schicken? Ohne Automation zählt der Knopf; mit wirksamer Send-Automation
+ * die Linie: Sie muss irgendwo offen sein (dann bleibt der Weg die ganze Zeit eingesteckt).
+ */
+export function sendLive(t: SendSource, index: number): boolean {
+  const lane = t.auto && t.auto.mode !== 'off' ? (index === 0 ? t.auto.sendA : t.auto.sendB) : null;
+  if (lane && lane.length) return lane.some((p) => p.v > SEND_MIN);
+  const s = t.sends[index];
+  return s !== undefined && sendOpen(s);
 }
 
 /**
@@ -125,7 +138,7 @@ export function returnActive(tracks: readonly SendSource[], returns: readonly Au
   const r = returns[index];
   if (!r || r.mute || r.volumeDb <= -100) return false;
   const anySolo = tracks.some((t) => t.solo);
-  return tracks.some((t) => !t.mute && (!anySolo || t.solo) && t.sends[index] !== undefined && sendOpen(t.sends[index]));
+  return tracks.some((t) => !t.mute && (!anySolo || t.solo) && sendLive(t, index));
 }
 
 /** Höchstens so viel Ausklang hängt der Export an (s) */

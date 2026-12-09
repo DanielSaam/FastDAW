@@ -1,11 +1,11 @@
 // Mixdown: rendert die Session offline (schneller als Echtzeit) und kodiert sie als 16-Bit-WAV.
-import { AUX_COUNT, mixTail, returnActive } from '../aux';
+import { AUX_COUNT, mixTail, returnActive, sendLive } from '../aux';
 import { ChannelSends, ReturnChain } from './auxbus';
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
 import { MasterChain, loadMasterDsp } from './masterchain';
-import { AUTO_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
+import { AUTO_PARAMS, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
 import { clipVoice } from './clipgain';
 import { clipGainDb, trackFades } from '../fades';
 import { type Project, projectLength } from '../model';
@@ -33,8 +33,15 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     // Mute-Automation sitzt wie live vor Fader und PRE-Abgriff
     const amute = ctx.createGain();
     amute.connect(fader).connect(pan).connect(master);
+    // Sends wie live; automatisierte Sends bleiben eingesteckt, solange ihre Linie irgendwo offen ist.
+    // Stumme Kanäle sind oben schon aussortiert, der PRE-Abgriff braucht hier kein eigenes Mute.
+    const sends = new ChannelSends(ctx, amute, pan, returns.map((r) => r.input));
+    sends.apply(t.sends, false, {
+      level: SEND_PARAMS.map((sp) => autoOn(t, sp)),
+      open: SEND_PARAMS.map((_, i) => sendLive(t, i)),
+    });
     // Automation (READ, TOUCH, …) sample-genau ab Zeit 0, sonst die statischen Werte
-    const targets = { volume: fader.gain, pan: pan.pan, mute: amute.gain };
+    const targets = { volume: fader.gain, pan: pan.pan, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
     for (const param of AUTO_PARAMS) {
       if (autoOn(t, param)) scheduleLane(targets[param], t.auto[param], param, 0, 0, Infinity);
       else targets[param].value = audioValue(param, param === 'mute' ? 0 : staticValue(t, param));
@@ -47,8 +54,6 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
     fx.setTempo(p.bpm);
     fx.output.connect(amute);
-    // Stumme Kanäle sind oben schon aussortiert, der PRE-Abgriff braucht hier kein eigenes Mute
-    new ChannelSends(ctx, amute, pan, returns.map((r) => r.input)).apply(t.sends, false);
     const fades = trackFades(t.clips);
     for (const c of t.clips) {
       const buf = buffers.get(c.bufferId);
