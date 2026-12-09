@@ -107,6 +107,24 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
   ![Master-Sektion](docs/master-phone.png)
   ![Master-Ansicht](docs/master-panel-phone.png)
+- **AUX-Wege** wie an der Konsole: zwei Sends pro Kanalzug und zwei Return-Kanäle zwischen Kanälen und Master
+  - **Send A** (blau) und **Send B** (ocker) als Knöpfe neben dem Pan, 0 dB bei drei Viertel, bis +6 dB; beim Drehen
+    steht der Pegel im LCD darunter. Die Taste unter dem Knopf schaltet den Abgriff auf **PRE** Fader (leuchtet)
+  - Signalweg: … → FX-Rack → *PRE-Abgriff* → Fader → Mute → Pan → *POST-Abgriff* → Summe. Ein gemuteter Kanal
+    (auch durch Solo eines anderen) schickt nichts, die Returns selbst bleiben bei Solo offen
+  - **Return A: PLATE · SPRING**, Hall mit rechnerisch erzeugter Impulsantwort (ConvolverNode): Platte, Feder
+    (mit den typischen „Drips“) oder Raum, DECAY 0,3–8 s, PRE-DELAY, HIGH CUT, LOW CUT
+  - **Return B: TAPE ECHO**, Bandecho mit REPEAT bis über 100 % (schaukelt sich auf, die Bandsättigung hält es im Zaum),
+    TONE (jede Wiederholung wird dumpfer), WOW/FLUTTER und **SYNC** auf 1/4, 1/8., 1/8, 1/16 zum Songtempo
+  - Jeder Return hat sein eigenes **FX-Rack** (Taste im Return-Kanal): Effekte tauschen oder dahinter weitere stecken,
+    z. B. TAPE 24 hinter dem Echo. Hall und Echo gibt es auch als Insert auf Spuren und Summe (dann MIX zurückdrehen)
+  - Returns mit Fader, MUTE, VU und Scribble-Strip; sie münden **vor dem Bus-Kompressor** in die Summe
+  - ein Return ohne offenen Send (oder gemutet) wird abgezogen und rechnet nicht; zugedrehte Sends ebenso
+  - wirkt live und im Bounce to Disk (der Export hängt die Hall-/Echofahne an, höchstens 12 s) und wird mit Session
+    und Backup gespeichert
+
+  ![AUX-Sends und Returns](docs/aux-phone.png)
+  ![Return-Rack](docs/aux-rack-phone.png)
 - **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -143,9 +161,11 @@ src/
   audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
   audio/compchain.ts  Kanal-Kompressor und Verdrahtung PRE/POST EQ (live und offline)
   audio/fxrack.ts     FX-Rack: Module verketten, Bypass ohne Rechenzeit (live und offline)
+  audio/auxbus.ts     AUX-Wege: Send-Abgriffe PRE/POST und Return-Kanäle (live und offline)
   audio/masterchain.ts Master-Sektion als Web-Audio-Kette, Inserts mit Bypass, Stereo-Matrix
   audio/masterdsp.ts  Bus-Kompressor und Limiter (Sample für Sample, testbar)
   audio/master-worklet.ts AudioWorklet um masterdsp.ts (Vite bündelt ihn als eigenes Skript)
+  aux.ts              AUX-Sends und Returns: Datenmodell, Knopfweg, wann ein Return rechnet, Ausklang
   master.ts           Master-Sektion: Datenmodell, Regelbereiche, Kennlinie, Breiten-Matrix
   comp.ts             Kompressor-Regelbereiche, Kennlinie, GR-Stufen
   fx/registry.ts      Liste aller Effekte, Rack-Logik (Einsetzen, Verschieben, Laden)
@@ -153,6 +173,9 @@ src/
   fx/tape.ts          TAPE 24
   fx/tube.ts          TUBE DRIVE
   fx/progeq.ts        PROGRAM EQ
+  fx/reverb.ts        PLATE · SPRING (Hall)
+  fx/reverbir.ts      Impulsantworten für Platte, Feder und Raum (rechnerisch erzeugt)
+  fx/echo.ts          TAPE ECHO
   fx/shaper.ts        Sättigungskennlinien
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
   storage/db.ts       IndexedDB
@@ -210,8 +233,13 @@ je einem eingeschalteten TAPE 24 kamen auf 14 % eines Desktop-Kerns, dieselben 1
 Die Master-Sektion fällt kaum ins Gewicht (Offline-Render, Anteil eines Desktop-Kerns): alles aus 0,3 %, Bus-Kompressor
 0,6 %, Limiter 0,5 %, alle Stufen inklusive PROGRAM EQ 1,1 %.
 
+AUX-Wege (8 Spuren, Offline-Render, Anteil eines Desktop-Kerns): Sends zu 4,3 %, alle Spuren auf das Bandecho
+3,9 % (kostet praktisch nichts), alle auf den Hall mit 2,2 s rund 9 %, mit 8 s rund 17 %. Der Hall ist also das teuerste
+Modul: Seine Kosten wachsen mit DECAY, hängen aber nicht davon ab, wie viele Kanäle hineinschicken. Live verteilt
+Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy eng, zuerst DECAY kürzen.
+
 ## Bekannte Grenzen
 
-- Kein Undo, keine Fades, keine Sends/Aux-Wege (die IN/OUT-Felder am Kanalzug sind derzeit Dekoration)
+- Kein Undo, keine Fades (die IN/OUT-Felder am Kanalzug sind derzeit Dekoration)
 - Aufnahme nur mono und immer auf eine scharfgeschaltete Spur
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen

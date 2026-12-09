@@ -53,6 +53,10 @@ class Slot {
     set(this.dry.gain, u.on ? 0 : 1);
   }
 
+  setTempo(bpm: number): void {
+    this.proc.setTempo?.(bpm);
+  }
+
   /** Rechnet der Effekt gerade (Eingang verbunden)? */
   get active(): boolean {
     return this.connected;
@@ -83,6 +87,7 @@ export class FxRack {
   private slots = new Map<string, Slot>();
   private order = '';
   private rewireTimer: ReturnType<typeof setTimeout> | null = null;
+  private bpm = 120;
 
   /** Entfernte Plätze, die beim nächsten Umstecken abgebaut werden */
   private removed: Slot[] = [];
@@ -103,6 +108,7 @@ export class FxRack {
         const def = fxDef(u.type);
         if (!def) continue;
         slot = new Slot(this.ctx, def.create(this.ctx), u);
+        slot.setTempo(this.bpm);
         this.slots.set(u.id, slot);
       } else slot.apply(u, smooth);
       keep.add(u.id);
@@ -132,6 +138,13 @@ export class FxRack {
       g.cancelScheduledValues(this.ctx.currentTime);
       g.setTargetAtTime(1, this.ctx.currentTime, 0.005);
     }, 30);
+  }
+
+  /** Songtempo an alle Module weitergeben (für Tempo-Sync) */
+  setTempo(bpm: number): void {
+    if (bpm === this.bpm) return;
+    this.bpm = bpm;
+    for (const s of this.slots.values()) s.setTempo(bpm);
   }
 
   /** Plätze in der zuletzt übernommenen Reihenfolge */

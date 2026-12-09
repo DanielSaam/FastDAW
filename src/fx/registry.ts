@@ -6,10 +6,12 @@ import type { FxDef, FxParamDef, FxUnit } from './types';
 import { TAPE } from './tape';
 import { TUBE } from './tube';
 import { PROGEQ } from './progeq';
+import { REVERB } from './reverb';
+import { ECHO } from './echo';
 
 export type { FxDef, FxParamDef, FxUnit } from './types';
 
-export const FX_REGISTRY: readonly FxDef[] = [TAPE, TUBE, PROGEQ];
+export const FX_REGISTRY: readonly FxDef[] = [TAPE, TUBE, PROGEQ, REVERB, ECHO];
 
 /** Plätze im Rack einer Spur */
 export const MAX_FX = 6;
@@ -26,11 +28,11 @@ export function defaultParams(def: FxDef): Record<string, number> {
   return Object.fromEntries(def.params.map((p) => [p.id, p.def]));
 }
 
-/** Neues Modul mit Grundstellung, eingeschaltet. */
-export function createUnit(type: string): FxUnit {
+/** Neues Modul mit Grundstellung, eingeschaltet. params überschreibt einzelne Regler. */
+export function createUnit(type: string, params: Record<string, number> = {}): FxUnit {
   const def = fxDef(type);
   if (!def) throw new Error(`Unbekannter Effekt: ${type}`);
-  return { id: uid(), type, on: true, params: defaultParams(def) };
+  return { id: uid(), type, on: true, params: { ...defaultParams(def), ...params } };
 }
 
 /** Wert auf gültigen Bereich und Raster bringen */
@@ -84,6 +86,13 @@ export function activeUnits(rack: readonly FxUnit[]): number {
   return rack.filter((u) => u.on).length;
 }
 
+/** Ausklang eines Racks in s: Hall und Echo klingen nach, wenn die Spur schon zu Ende ist. */
+export function rackTail(rack: readonly FxUnit[], bpm: number): number {
+  let s = 0;
+  for (const u of rack) if (u.on) s += fxDef(u.type)?.tail?.(u.params, bpm) ?? 0;
+  return s;
+}
+
 // ---------- Knopf-Kennlinien und Beschriftung ----------
 
 export function paramToNorm(p: FxParamDef, v: number): number {
@@ -103,6 +112,10 @@ export function formatParam(p: FxParamDef, v: number): string {
       return `${v > 0 ? '+' : ''}${v.toFixed(1)} dB`;
     case '%':
       return `${Math.round(v)} %`;
+    case 'ms':
+      return `${Math.round(v)} ms`;
+    case 's':
+      return `${v.toFixed(1)} s`;
     case 'Hz':
       return v >= 1000 ? `${(v / 1000).toFixed(v >= 10000 ? 1 : 2)} kHz` : `${Math.round(v)} Hz`;
     default:

@@ -3,6 +3,7 @@
 // wie in einem Lunchbox-Rack). Die Frontplatten baut das Fenster selbst aus den Parameterlisten
 // der Registry, neue Effekte brauchen also keinen eigenen Oberflächen-Code.
 import type { App } from '../app';
+import { AUX_COLORS, AUX_COUNT, AUX_LETTERS } from '../aux';
 import {
   FX_REGISTRY,
   MAX_FX,
@@ -21,6 +22,12 @@ import { RotaryKnob } from './controls';
 
 /** Kennung des Racks auf der Summe (statt einer Spur-ID) */
 export const MASTER_RACK = 'master';
+
+/** Kennung des Racks eines AUX-Returns */
+const AUX_PREFIX = 'aux:';
+export function auxRackId(index: number): string {
+  return AUX_PREFIX + index;
+}
 
 /** Wem das Rack gehört: einer Spur oder der Master-Sektion */
 interface RackHost {
@@ -267,11 +274,30 @@ export class FxPanel {
 
   private track(): RackHost | undefined {
     if (this.trackId === MASTER_RACK) return { id: MASTER_RACK, name: 'MASTER', color: '#ddd', fx: this.app.project.master.fx };
+    const aux = this.auxIndex();
+    if (aux !== null) {
+      const r = this.app.project.returns[aux];
+      return r && { id: this.trackId!, name: `${AUX_LETTERS[aux]} · ${r.name}`, color: AUX_COLORS[aux], fx: r.fx };
+    }
     return this.app.track(this.trackId);
+  }
+
+  /** Index des Returns, wenn gerade ein Return-Rack offen ist */
+  private auxIndex(): number | null {
+    if (!this.trackId?.startsWith(AUX_PREFIX)) return null;
+    return Number(this.trackId.slice(AUX_PREFIX.length));
   }
 
   private step(dir: number): void {
     if (this.trackId === MASTER_RACK) return;
+    const aux = this.auxIndex();
+    if (aux !== null) {
+      // Zwischen den beiden Returns blättern
+      this.trackId = auxRackId((aux + dir + AUX_COUNT) % AUX_COUNT);
+      this.showPicker(false);
+      this.render();
+      return;
+    }
     const tracks = this.app.project.tracks;
     const i = tracks.findIndex((t) => t.id === this.trackId);
     if (i < 0 || !tracks.length) return;
@@ -348,7 +374,7 @@ export class FxPanel {
     }
     t.fx.forEach((u, i) => this.views.get(u.id)?.update(u, i, t.fx.length));
     const on = activeUnits(t.fx);
-    const where = master ? 'POST BUS COMP · PRE WIDTH' : 'POST EQ/DYN · PRE FADER';
+    const where = master ? 'POST BUS COMP · PRE WIDTH' : this.auxIndex() !== null ? 'AUX RETURN · PRE FADER' : 'POST EQ/DYN · PRE FADER';
     this.readout.textContent = t.fx.length ? `${on}/${t.fx.length} IN · ${where}` : `INSERT · ${where}`;
   }
 

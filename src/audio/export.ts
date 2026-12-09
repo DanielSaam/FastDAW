@@ -1,4 +1,6 @@
 // Mixdown: rendert die Session offline (schneller als Echtzeit) und kodiert sie als 16-Bit-WAV.
+import { AUX_COUNT, mixTail, returnActive } from '../aux';
+import { ChannelSends, ReturnChain } from './auxbus';
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
@@ -6,13 +8,20 @@ import { MasterChain, loadMasterDsp } from './masterchain';
 import { type Project, dbToGain, isAudible, projectLength } from '../model';
 
 export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, sampleRate: number): Promise<AudioBuffer> {
-  const length = Math.max(1, Math.ceil((projectLength(p) + 0.5) * sampleRate));
+  const length = Math.max(1, Math.ceil((projectLength(p) + 0.5 + mixTail(p)) * sampleRate));
   const ctx = new OfflineAudioContext(2, length, sampleRate);
   // Gleiche Master-Sektion wie live (Bus-Kompressor, Rack, Breite, Fader, Limiter); MONO ist nur Abhöre
   const bus = new MasterChain(ctx, p.master, p.masterDb, false);
   if (await loadMasterDsp(ctx)) bus.attachDsp();
   bus.output.connect(ctx.destination);
+  bus.rack.setTempo(p.bpm);
   const master = bus.input;
+  // AUX-Returns wie live: Hall und Echo münden vor dem Bus-Kompressor in die Summe
+  const returns = Array.from({ length: AUX_COUNT }, (_, i) => {
+    const r = new ReturnChain(ctx, p.returns[i], returnActive(p.tracks, p.returns, i), p.bpm);
+    r.output.connect(master);
+    return r;
+  });
   for (const t of p.tracks) {
     if (!isAudible(p, t)) continue;
     const fader = ctx.createGain();
@@ -26,7 +35,10 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     const comp = new CompChain(ctx, t.comp);
     const fx = new FxRack(ctx, t.fx);
     wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
+    fx.setTempo(p.bpm);
     fx.output.connect(fader);
+    // Stumme Kanäle sind oben schon aussortiert, der PRE-Abgriff braucht hier kein eigenes Mute
+    new ChannelSends(ctx, fx.output, pan, returns.map((r) => r.input)).apply(t.sends, false);
     for (const c of t.clips) {
       const buf = buffers.get(c.bufferId);
       if (!buf) continue;
