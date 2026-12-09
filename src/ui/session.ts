@@ -1,0 +1,138 @@
+// Session-Menü: Name, Tempo, Taktart, Import, Bounce, Latenzausgleich, neue Session.
+import type { App } from '../app';
+
+export class SessionPanel {
+  readonly el: HTMLElement;
+  private fileInput: HTMLInputElement;
+
+  constructor(private app: App) {
+    this.el = document.createElement('div');
+    this.el.className = 'panel-backdrop hidden';
+    this.el.innerHTML = `
+      <div class="panel">
+        <div class="panel-title">SESSION <button class="panel-close" aria-label="Schließen">✕</button></div>
+        <label>Name <input name="name" maxlength="40"></label>
+        <div class="panel-row">
+          <label>Tempo <input name="bpm" type="number" min="30" max="300" step="1"></label>
+          <label>Taktart <select name="beats"><option value="3">3/4</option><option value="4">4/4</option><option value="5">5/4</option><option value="6">6/8</option><option value="7">7/8</option></select></label>
+        </div>
+        <div class="panel-row">
+          <label><input type="checkbox" name="countin"> Vorzähler (1 Takt) vor Aufnahme</label>
+        </div>
+        <div class="panel-row">
+          <button class="hw-flat" data-act="import">Audio importieren…</button>
+          <button class="hw-flat" data-act="bounce">Bounce to Disk (WAV)</button>
+        </div>
+        <fieldset>
+          <legend>Latenzausgleich für Aufnahmen</legend>
+          <div class="panel-row">
+            <label><input type="checkbox" name="auto"> automatisch</label>
+            <label><input name="latency" type="number" min="0" max="1000" step="1"> ms</label>
+            <button class="hw-flat" data-act="measure">Messen</button>
+          </div>
+          <p class="hint">Zum Messen Kopfhörer abziehen und Lautstärke aufdrehen: Das Handy spielt Klicks ab und hört sie mit dem Mikrofon wieder. Der gemessene Wert wird übernommen.</p>
+          <p class="hint measure-result"></p>
+        </fieldset>
+        <div class="panel-row">
+          <button class="hw-flat danger" data-act="new">Neue Session</button>
+        </div>
+        <p class="hint">Alles wird automatisch im Browser gespeichert (IndexedDB).</p>
+      </div>`;
+    this.fileInput = document.createElement('input');
+    this.fileInput.type = 'file';
+    this.fileInput.accept = 'audio/*,.wav,.mp3,.ogg,.m4a,.flac';
+    this.fileInput.multiple = true;
+    this.fileInput.hidden = true;
+    this.el.append(this.fileInput);
+    this.fileInput.onchange = () => {
+      // FileList ist "live" und wird durch value = "" geleert, daher vorher kopieren
+      const files = Array.from(this.fileInput.files ?? []);
+      if (files.length) app.importFiles(files);
+      this.fileInput.value = '';
+      this.close();
+    };
+
+    const q = <T extends HTMLElement>(s: string) => this.el.querySelector(s) as T;
+    this.el.addEventListener('pointerdown', (e) => e.target === this.el && this.close());
+    q('.panel-close').onclick = () => this.close();
+    const name = q<HTMLInputElement>('[name=name]');
+    const bpm = q<HTMLInputElement>('[name=bpm]');
+    const beats = q<HTMLSelectElement>('[name=beats]');
+    const auto = q<HTMLInputElement>('[name=auto]');
+    const lat = q<HTMLInputElement>('[name=latency]');
+    const countIn = q<HTMLInputElement>('[name=countin]');
+    countIn.onchange = () => ((app.project.countIn = countIn.checked), app.changed());
+    name.onchange = () => ((app.project.name = name.value.trim() || 'Session'), app.changed());
+    bpm.onchange = () => {
+      const n = Number(bpm.value);
+      if (n >= 30 && n <= 300) (app.project.bpm = n), app.changed(true);
+    };
+    beats.onchange = () => ((app.project.beatsPerBar = Number(beats.value)), app.changed(true));
+    auto.onchange = () => {
+      app.project.latencyMs = auto.checked ? null : app.latencyMs();
+      app.changed();
+      this.sync();
+    };
+    lat.onchange = () => {
+      app.project.latencyMs = Math.max(0, Number(lat.value) || 0);
+      app.changed();
+      this.sync();
+    };
+    this.el.addEventListener('click', async (e) => {
+      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      if (act === 'import') this.fileInput.click();
+      else if (act === 'bounce') {
+        this.close();
+        await app.exportWav();
+      } else if (act === 'new') {
+        if (confirm('Neue Session anlegen? Die aktuelle Session und alle Aufnahmen werden gelöscht.')) {
+          await app.newSession();
+          this.close();
+        }
+      } else if (act === 'measure') {
+        const out = q('.measure-result');
+        out.textContent = 'Messe… bitte ruhig sein.';
+        try {
+          await app.engine.resume();
+          const ms = await app.engine.measureLatency();
+          if (ms === null) out.textContent = 'Keine Klicks erkannt. Lauter stellen und nochmal versuchen.';
+          else {
+            app.project.latencyMs = ms;
+            app.changed();
+            out.textContent = `Gemessen: ${ms} ms (übernommen)`;
+          }
+        } catch (err) {
+          out.textContent = 'Fehler: ' + (err as Error).message;
+        }
+        this.sync();
+      }
+    });
+  }
+
+  open(): void {
+    this.sync();
+    this.el.classList.remove('hidden');
+  }
+
+  close(): void {
+    this.el.classList.add('hidden');
+  }
+
+  /** Öffnet direkt den Datei-Dialog (z.B. vom Edit-Fenster aus). */
+  pickFiles(): void {
+    this.fileInput.click();
+  }
+
+  private sync(): void {
+    const p = this.app.project;
+    const q = <T extends HTMLElement>(s: string) => this.el.querySelector(s) as T;
+    q<HTMLInputElement>('[name=name]').value = p.name;
+    q<HTMLInputElement>('[name=bpm]').value = String(p.bpm);
+    q<HTMLSelectElement>('[name=beats]').value = String(p.beatsPerBar);
+    q<HTMLInputElement>('[name=countin]').checked = p.countIn;
+    q<HTMLInputElement>('[name=auto]').checked = p.latencyMs === null;
+    const lat = q<HTMLInputElement>('[name=latency]');
+    lat.value = String(this.app.latencyMs());
+    lat.disabled = p.latencyMs === null;
+  }
+}
