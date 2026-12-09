@@ -1,32 +1,78 @@
-// Minimaler IndexedDB-Wrapper: ein Store für die Session (JSON), einer für Audiodaten.
+// Minimaler IndexedDB-Wrapper: Sessions (JSON) in 'projects', Audiodaten in 'audio'.
+// Mehrere Sessions können dieselben Aufnahmen benutzen (Duplikate), darum wird Audio nur
+// gelöscht, wenn keine gespeicherte Session mehr darauf verweist (pruneAudio).
 import type { Project } from '../model';
 import type { AudioData } from './backup';
 import { type Peaks, cachedPeaks, computePeaks, setPeaks } from '../audio/peaks';
+import { type SessionInfo, audioToKeep, mostRecent, summarize } from '../sessions';
 
 const DB_NAME = 'fastdaw';
 // v2: Store 'peaks' für die vorberechneten Wellenformen
-const DB_VERSION = 2;
+// v3: mehrere Sessions: 'audioInfo' (Größe je Aufnahme für den Session-Browser), savedAt je Session
+const DB_VERSION = 3;
 
 type StoredAudio = AudioData;
+/** So liegt eine Session in IndexedDB: das Projekt plus Zeitpunkt der letzten Speicherung. */
+type StoredProject = Project & { savedAt?: number };
+interface AudioInfo {
+  bytes: number;
+}
 
 let dbPromise: Promise<IDBDatabase> | null = null;
+
+function audioBytes(a: Pick<AudioData, 'channels'>): number {
+  return a.channels.reduce((n, ch) => n + ch.length * 4, 0);
+}
 
 function open(): Promise<IDBDatabase> {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
       const req = indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
+      req.onupgradeneeded = (e) => {
         const db = req.result;
+        const tx = req.transaction!;
         if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
         if (!db.objectStoreNames.contains('peaks')) db.createObjectStore('peaks');
+        if (!db.objectStoreNames.contains('audioInfo')) db.createObjectStore('audioInfo');
+        if (e.oldVersion > 0 && e.oldVersion < 3) migrateV3(tx);
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
     });
   }
   return dbPromise;
+}
+
+/**
+ * Bisher gab es genau eine Session. Sie bleibt, wie sie ist, und bekommt nur einen
+ * Speicherzeitpunkt; für alle vorhandenen Aufnahmen wird die Größe nachgetragen.
+ */
+function migrateV3(tx: IDBTransaction): void {
+  const now = Date.now();
+  const projects = tx.objectStore('projects');
+  projects.openCursor().onsuccess = (ev) => {
+    const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+    if (!cur) return;
+    const p = cur.value as StoredProject;
+    if (!p.savedAt) cur.update({ ...p, savedAt: now });
+    cur.continue();
+  };
+  const info = tx.objectStore('audioInfo');
+  tx.objectStore('audio').openCursor().onsuccess = (ev) => {
+    const cur = (ev.target as IDBRequest<IDBCursorWithValue | null>).result;
+    if (!cur) return;
+    const a = cur.value as StoredAudio;
+    info.put({ bytes: audioBytes(a) } satisfies AudioInfo, a.id);
+    cur.continue();
+  };
+}
+
+/** Nur für Tests: nächste Verbindung neu öffnen (z. B. nach Austausch von indexedDB). */
+export function resetConnection(): void {
+  void dbPromise?.then((db) => db.close());
+  dbPromise = null;
 }
 
 function wrap<T>(req: IDBRequest<T>): Promise<T> {
@@ -41,18 +87,72 @@ async function store(name: string, mode: IDBTransactionMode = 'readonly'): Promi
   return db.transaction(name, mode).objectStore(name);
 }
 
-export async function saveProject(p: Project): Promise<void> {
+function toJson(p: Project): Project {
   // JSON-Roundtrip, damit -Infinity (Fader ganz unten) sauber gespeichert wird
-  const data = JSON.parse(JSON.stringify(p, (_k, v) => (v === -Infinity ? -999 : v)));
-  await wrap((await store('projects', 'readwrite')).put(data));
-  await wrap((await store('meta', 'readwrite')).put(p.id, 'lastProject'));
+  return JSON.parse(JSON.stringify(p, (_k, v) => (v === -Infinity ? -999 : v)));
 }
 
+function fromStored(p: StoredProject): Project {
+  const project: StoredProject = { ...p };
+  delete project.savedAt;
+  return project;
+}
+
+/** Speichert eine Session und merkt sie als zuletzt offene vor (Start öffnet sie wieder). */
+export async function saveProject(p: Project, opts: { savedAt?: number; makeLast?: boolean } = {}): Promise<void> {
+  const data: StoredProject = { ...toJson(p), savedAt: opts.savedAt ?? Date.now() };
+  await wrap((await store('projects', 'readwrite')).put(data));
+  if (opts.makeLast !== false) await setLastProject(p.id);
+}
+
+export async function setLastProject(id: string): Promise<void> {
+  await wrap((await store('meta', 'readwrite')).put(id, 'lastProject'));
+}
+
+export async function loadProject(id: string): Promise<Project | null> {
+  const p = (await wrap((await store('projects')).get(id))) as StoredProject | undefined;
+  return p ? fromStored(p) : null;
+}
+
+export async function hasProject(id: string): Promise<boolean> {
+  return (await wrap((await store('projects')).count(id))) > 0;
+}
+
+/** Die zuletzt offene Session; fehlt sie (gelöscht), die zuletzt gespeicherte. */
 export async function loadLastProject(): Promise<Project | null> {
-  const id = await wrap((await store('meta')).get('lastProject'));
-  if (!id) return null;
-  const p = (await wrap((await store('projects')).get(id as string))) as Project | undefined;
-  return p ?? null;
+  const id = (await wrap((await store('meta')).get('lastProject'))) as string | undefined;
+  if (id) {
+    const p = await loadProject(id);
+    if (p) return p;
+  }
+  const recent = mostRecent(await listSessions());
+  return recent ? loadProject(recent.id) : null;
+}
+
+async function allProjects(): Promise<StoredProject[]> {
+  return (await wrap((await store('projects')).getAll())) as StoredProject[];
+}
+
+/** Übersicht aller Sessions für den Session-Browser (ohne Audio zu laden). */
+export async function listSessions(): Promise<SessionInfo[]> {
+  const projects = await allProjects();
+  const s = await store('audioInfo');
+  const [keys, values] = await Promise.all([wrap(s.getAllKeys()), wrap(s.getAll())]);
+  const sizes = new Map<string, number>();
+  keys.forEach((k, i) => sizes.set(k as string, (values[i] as AudioInfo).bytes));
+  return projects.map((p) => summarize(p, p.savedAt ?? 0, (id) => sizes.get(id) ?? 0));
+}
+
+/** Benennt eine gespeicherte (nicht geöffnete) Session um, ohne ihr Speicherdatum zu ändern. */
+export async function renameProject(id: string, name: string): Promise<void> {
+  const s = await store('projects', 'readwrite');
+  const p = (await wrap(s.get(id))) as StoredProject | undefined;
+  if (!p) return;
+  await wrap(s.put({ ...p, name }));
+}
+
+export async function deleteProject(id: string): Promise<void> {
+  await wrap((await store('projects', 'readwrite')).delete(id));
 }
 
 export async function saveAudio(id: string, buffer: AudioBuffer): Promise<void> {
@@ -64,6 +164,7 @@ export async function saveAudio(id: string, buffer: AudioBuffer): Promise<void> 
 /** Speichert Audio und gleich die Wellenform dazu, damit sie beim nächsten Start nicht neu berechnet werden muss. */
 export async function saveAudioData(data: AudioData): Promise<void> {
   await wrap((await store('audio', 'readwrite')).put(data));
+  await wrap((await store('audioInfo', 'readwrite')).put({ bytes: audioBytes(data) } satisfies AudioInfo, data.id));
   const peaks = cachedPeaks(data.id) ?? computePeaks(data.channels, data.sampleRate);
   setPeaks(data.id, peaks);
   await wrap((await store('peaks', 'readwrite')).put(peaks, data.id));
@@ -78,14 +179,6 @@ async function loadPeaks(data: AudioData): Promise<void> {
     await wrap((await store('peaks', 'readwrite')).put(peaks, data.id));
   }
   setPeaks(data.id, peaks);
-}
-
-/** Löscht alle gespeicherten Projekte außer dem angegebenen. */
-export async function deleteOtherProjects(keepId: string): Promise<void> {
-  const s = await store('projects', 'readwrite');
-  const keys = (await wrap(s.getAllKeys())) as string[];
-  const s2 = await store('projects', 'readwrite');
-  await Promise.all(keys.filter((k) => k !== keepId).map((k) => wrap(s2.delete(k))));
 }
 
 export async function loadAudio(id: string): Promise<AudioBuffer | null> {
@@ -106,16 +199,16 @@ export function toAudioBuffer(data: AudioData): AudioBuffer {
   return buf;
 }
 
-/** Löscht Audiodaten, die von keinem Clip mehr referenziert werden. */
-export async function pruneAudio(keep: Set<string>): Promise<void> {
-  for (const name of ['audio', 'peaks']) {
+/**
+ * Löscht Audiodaten, die keine gespeicherte Session mehr benutzt. keep: was die offene Session
+ * zusätzlich braucht (ungespeicherte Clips, Undo-Stände).
+ */
+export async function pruneAudio(keep: Iterable<string> = []): Promise<void> {
+  const all = audioToKeep(await allProjects(), keep);
+  for (const name of ['audio', 'peaks', 'audioInfo']) {
     const s = await store(name, 'readwrite');
     const keys = (await wrap(s.getAllKeys())) as string[];
     const s2 = await store(name, 'readwrite');
-    await Promise.all(keys.filter((k) => !keep.has(k)).map((k) => wrap(s2.delete(k))));
+    await Promise.all(keys.filter((k) => !all.has(k)).map((k) => wrap(s2.delete(k))));
   }
-}
-
-export async function clearAll(): Promise<void> {
-  for (const name of ['projects', 'audio', 'peaks', 'meta']) await wrap((await store(name, 'readwrite')).clear());
 }

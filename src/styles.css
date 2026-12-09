@@ -4204,3 +4204,190 @@ textarea {
     min-height: 56px;
   }
 }
+
+/* ---------- Session-Browser (wie der "Open Session"-Dialog alter Pro-Tools-Versionen) ---------- */
+
+.sb-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 25;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px;
+}
+
+.sb-win {
+  width: min(760px, 100%);
+  height: min(420px, 100%);
+  display: flex;
+  flex-direction: column;
+  background: linear-gradient(#cfcfcc, #b4b4b1);
+  border: 2px solid #444;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65), inset 0 1px 0 #eee;
+}
+
+.sb-title {
+  flex: 0 0 30px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding-left: 10px;
+  background: linear-gradient(#4f6f9f, #334f7a);
+  color: #fff;
+  font-weight: bold;
+  letter-spacing: 2px;
+}
+
+.sb-close {
+  width: 40px;
+  height: 30px;
+  border: none;
+  background: none;
+  color: #fff;
+  font-size: 16px;
+}
+
+.sb-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  gap: 8px;
+  padding: 8px 8px 4px;
+}
+
+.sb-table {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #333;
+  box-shadow: inset 1px 1px 3px rgba(0, 0, 0, 0.4);
+  background: #fff;
+}
+
+.sb-head,
+.sb-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 112px 50px 52px 64px;
+}
+
+.sb-col {
+  height: 24px;
+  padding: 0 6px;
+  border: none;
+  border-right: 1px solid #888;
+  border-bottom: 1px solid #555;
+  background: linear-gradient(#f2f2ef, #c6c6c3);
+  font: bold 11px var(--font-ui);
+  text-align: left;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.sb-col.c-num {
+  text-align: right;
+}
+
+.sb-col.on {
+  background: linear-gradient(#dfe6f2, #aab8cf);
+}
+
+.sb-col.on::after {
+  content: ' ' attr(data-dir);
+  font-size: 9px;
+}
+
+.sb-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.sb-row {
+  height: 36px;
+  align-items: center;
+  font-size: 12px;
+  border-bottom: 1px solid #e2e2e2;
+}
+
+.sb-row:nth-child(even) {
+  background: #eef1f5;
+}
+
+.sb-row > span {
+  padding: 0 6px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.sb-row .c-name {
+  font-weight: bold;
+}
+
+.sb-row .c-num {
+  text-align: right;
+  font-family: var(--font-mono);
+}
+
+.sb-row .c-date {
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+
+/* Offene Session: kleines Session-Dokument-Symbol wie im Finder */
+.sb-row.current .c-name::before {
+  content: '▶ ';
+  color: #2d8a3e;
+}
+
+.sb-row.sel {
+  background: #334f7a;
+  color: #fff;
+}
+
+.sb-row.sel.current .c-name::before {
+  color: #8ff0a0;
+}
+
+.sb-buttons {
+  flex: 0 0 128px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sb-buttons .hw-flat {
+  min-height: 36px;
+  padding: 0 8px;
+}
+
+.sb-buttons .hw-flat:disabled {
+  color: #888;
+  opacity: 0.7;
+}
+
+/* Standard-Taste mit dickem Rahmen wie bei klassischen Mac-Dialogen */
+.sb-buttons .sb-default {
+  border: 2px solid #111;
+  box-shadow: inset 0 1px 0 #fff, 0 0 0 1px #777;
+}
+
+.sb-buttons .danger {
+  margin-top: auto;
+}
+
+.sb-foot {
+  flex: 0 0 20px;
+  padding: 0 10px 4px;
+  font-size: 11px;
+  color: #333;
+}
+
+.sess-row .hw-flat {
+  flex: 1;
+  padding: 0 8px;
+}

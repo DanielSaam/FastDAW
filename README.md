@@ -195,6 +195,12 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 - **Metronom**, Tempo und Taktart
 - **Bounce to Disk**: Offline-Mixdown als 16-Bit-Stereo-WAV
 - **Speichern**: Session und Audiodaten automatisch in IndexedDB
+- **Projektverwaltung** (Session-Menü → „Sessions…“, Strg/Cmd + O): beliebig viele Sessions
+  - Session-Browser wie der „Open Session“-Dialog: Name, Änderungsdatum, Spuren, Länge, Größe, sortierbar
+  - Neu, Öffnen, Umbenennen, Duplizieren, Speichern unter, Löschen (mit Rückfrage)
+  - beim Start öffnet sich die zuletzt offene Session
+  - Duplikate teilen sich die Aufnahmen; gelöscht wird nur Audio, das keine Session mehr benutzt
+  - „Backup laden“ legt eine neue Session an, die offene bleibt erhalten
 
 ## Tastenkürzel
 
@@ -203,6 +209,7 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 | Leertaste | Play/Stop |
 | R | Aufnahme |
 | Strg/Cmd + = | Edit/Mix umschalten |
+| Strg/Cmd + O | Session-Browser |
 | Strg/Cmd + E | Clip am Cursor trennen |
 | Strg/Cmd + D | Gewählten Clip duplizieren |
 | Alt + R | Gewählten Clip mehrfach wiederholen |
@@ -256,7 +263,8 @@ src/
   fx/workletfx.ts     Audio-Kette für Effekte, die im DSP-Worklet rechnen (mit GR-Rückmeldung)
   fx/shaper.ts        Sättigungskennlinien
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
-  storage/db.ts       IndexedDB
+  storage/db.ts       IndexedDB (mehrere Sessions, Audio-Aufräumen)
+  sessions.ts         Projektverwaltung: Übersicht, Namen, Sortierung
   ui/controls.ts      Fader, Drehregler, VU-Meter, LED-Kette
   ui/edit.ts          Edit-Fenster mit Touch-Gesten
   ui/mix.ts           Mix-Fenster (Konsole)
@@ -266,6 +274,7 @@ src/
   ui/fx.ts            FX-Taste im Kanalzug und Rack-Fenster (Frontplatten aus der Parameterliste)
   ui/transport.ts     Obere Leiste mit Transport und Zähler
   ui/session.ts       Session-Menü
+  ui/sessions.ts      Session-Browser (Projektverwaltung)
   ui/locations.ts     Memory Locations (Marker- und Abschnittsliste)
   ui/confirm.ts       Bestätigungsdialog (Spur löschen)
   ui/automation.ts    Automationslinie zeichnen, Menüs für Track View und Automationsmodus
