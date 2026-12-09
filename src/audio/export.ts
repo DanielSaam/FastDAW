@@ -119,6 +119,9 @@ export async function renderTrack(p: Project, t: Track, buffers: Map<string, Aud
   const tail = rackTail(t.fx, p.bpm);
   const length = Math.max(1, Math.ceil((span.end - span.start + tail) * sampleRate));
   const ctx = new OfflineAudioContext(2, length, sampleRate);
+  // Dynamik-Module im Rack (OPTO, FET, DE-ESSER, GATE) rechnen im DSP-Worklet: ohne ihn liefen sie
+  // im Bounce einfach durch, und das Ergebnis klänge anders als die Wiedergabe
+  await loadMasterDsp(ctx);
   const out = opts.postFader ? postFader(ctx, t, ctx.destination, span.start, null) : ctx.destination;
   trackSource(ctx, p, t, buffers, out, span.start);
   const rendered = await ctx.startRendering();

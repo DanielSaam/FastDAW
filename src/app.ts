@@ -289,9 +289,27 @@ export class App {
     this.setStatus(dir < 0 ? 'Rückgängig' : 'Wiederholt');
   }
 
+  /**
+   * Aufnahmen, die gerade gespeichert werden und noch an keinem Clip hängen (Bounce, Import).
+   * Ohne diesen Schutz könnte ein Aufräumen während des Speicherns (jede Änderung kann eins
+   * auslösen) sie wieder löschen, und der Clip zeigte danach auf fehlendes Audio.
+   */
+  private pendingAudio = new Set<string>();
+
+  /**
+   * Neue Aufnahme in Engine und IndexedDB ablegen. Sie bleibt vor pruneAudio geschützt, bis der
+   * Aufrufer pendingAudio.delete(id) ruft (nachdem ein Clip sie benutzt oder es schiefging).
+   */
+  private async storeAudio(id: string, buf: AudioBuffer): Promise<void> {
+    this.pendingAudio.add(id);
+    this.engine.buffers.set(id, buf);
+    await db.saveAudio(id, buf);
+  }
+
   /** Aufnahmen, die die Session oder ein Undo-/Redo-Stand noch braucht. */
   private audioInUse(): Set<string> {
     const keep = this.history.bufferIds();
+    for (const id of this.pendingAudio) keep.add(id);
     for (const t of this.project.tracks) for (const c of t.clips) keep.add(c.bufferId);
     return keep;
   }
@@ -903,16 +921,18 @@ export class App {
     }
     this.bouncing = true;
     this.setStatus(`Bounce in Place: ${t.name}…`, true);
+    let bufferId: string | null = null;
+    const gen = this.sessionGen;
     try {
       const res = await renderTrack(this.project, t, this.engine.buffers, this.engine.ctx.sampleRate, { postFader: opts.postFader });
-      if (!res) return null;
-      // Die Spur kann sich während des Renderns geändert haben (Undo, gelöscht)
-      const src = this.track(id);
-      if (!src) return null;
-      const bufferId = uid();
-      this.engine.buffers.set(bufferId, res.buffer);
-      await db.saveAudio(bufferId, res.buffer);
+      if (!res || gen !== this.sessionGen) return null;
+      bufferId = uid();
+      await this.storeAudio(bufferId, res.buffer);
       void this.ensurePersistent();
+      // Während Rendern und Speichern kann sich die Spur geändert haben (Undo, gelöscht) oder eine
+      // andere Session ist offen (ein Duplikat hätte dieselben Spur-IDs)
+      const src = gen === this.sessionGen ? this.track(id) : undefined;
+      if (!src) return null;
       const bounced = bounceTarget(src, bufferId, res.buffer, res.start, opts.postFader);
       const original: Track = JSON.parse(JSON.stringify(src));
       let shown: Track;
@@ -945,6 +965,7 @@ export class App {
       return null;
     } finally {
       this.bouncing = false;
+      if (bufferId) this.pendingAudio.delete(bufferId);
     }
   }
 
@@ -1348,6 +1369,7 @@ export class App {
   // ---------- Import / Export ----------
 
   async importFiles(files: FileList | File[]): Promise<void> {
+    if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
     await this.engine.resume();
     // Ein Import ist ein Undo-Schritt, auch wenn er mehrere Dateien und neue Spuren umfasst
     this.holdHistory();
@@ -1356,7 +1378,10 @@ export class App {
     const tracks = this.project.tracks;
     // Ordner gewählt: auf seine erste Spur (bzw. die nächste normale Spur) importieren
     let track: Track | undefined | null = sel && audio(sel) ? sel : (sel ? tracks.slice(tracks.indexOf(sel) + 1).find(audio) : undefined) ?? tracks.find(audio);
+    const gen = this.sessionGen;
     for (const file of Array.from(files)) {
+      // Während des Dekodierens kann eine andere Session geöffnet worden sein: dort nichts ablegen
+      if (gen !== this.sessionGen) break;
       if (!track) {
         track = this.addTrack();
         if (!track) break;
@@ -1364,6 +1389,10 @@ export class App {
       try {
         this.setStatus(`Importiere ${file.name}…`, true);
         const buf = await this.engine.ctx.decodeAudioData(await file.arrayBuffer());
+        if (gen !== this.sessionGen) break;
+        // Undo/Redo während des Dekodierens ersetzt das Projekt: die Spur im aktuellen Stand suchen
+        track = this.track(track.id) ?? this.addTrack();
+        if (!track) break;
         // Stereo-Datei: beide Kanäle behalten. Eine leere Mono-Spur wird zur Stereo-Spur, sonst
         // kommt die Datei auf eine neue Stereo-Spur direkt dahinter (wie Pro Tools beim Import).
         if (buf.numberOfChannels >= 2 && !track.stereo) {
@@ -1374,14 +1403,15 @@ export class App {
             track = st;
           }
         }
+        // Clip sofort in die Session, dann speichern: so schützt die Session die Aufnahme vor pruneAudio
         const id = uid();
         this.engine.buffers.set(id, buf);
-        await db.saveAudio(id, buf);
         const start = this.ui.cursor;
         this.replaceRange(track, start, start + buf.duration);
         const clip: Clip = { id: uid(), bufferId: id, name: file.name.replace(/\.[^.]+$/, ''), start, offset: 0, duration: buf.duration };
         track.clips.push(clip);
         this.ui.selectedClipId = clip.id;
+        await db.saveAudio(id, buf);
         this.setStatus(`Importiert: ${file.name}`);
       } catch (e) {
         console.error(e);
@@ -1543,6 +1573,9 @@ export class App {
     if (id === this.project.id) {
       if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
       if (this.engine.playing) await this.stop();
+      // Ein noch anstehendes Speichern legte die gelöschte Session sonst wieder an
+      if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+      this.saveTimer = null;
       const next = mostRecent(await db.listSessions(), id);
       const stored = next && (await db.loadProject(next.id));
       await db.deleteProject(id);

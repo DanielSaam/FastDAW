@@ -250,8 +250,10 @@ export class AudioEngine {
 
   /** Gleicht die Kanalzüge mit dem Projekt ab (Lautstärke, Pan, Mute/Solo). */
   sync(p: Project): void {
-    // Nach Undo oder Laden ist es ein neues Objekt: Loop-Durchläufe und Automation planen danach
-    if (this._playing) this.project = p;
+    // Nach Undo oder Laden ist es ein neues Objekt: Loop-Durchläufe und Automation planen danach.
+    // Auch im Stillstand merken, sonst stellte stop() den Mixer auf einen alten Stand zurück
+    // (z. B. Kanalzüge längst gelöschter Spuren oder der vorigen Session).
+    this.project = p;
     // Ausgeblendete Spuren sind inaktiv: kein Kanalzug, keine Wiedergabe. Einfache Ordner sind nur
     // Ordnung und haben keinen; Routing-Ordner (Bus) zuerst, damit ihre Spuren dort einstecken können,
     // äußere vor inneren (ein Routing-Ordner im Routing-Ordner steckt im äußeren).
@@ -778,7 +780,11 @@ export class AudioEngine {
   closeMic(): void {
     this.micStream?.getTracks().forEach((t) => t.stop());
     this.micSource?.disconnect();
-    this.recorder?.disconnect();
+    if (this.recorder) {
+      this.recorder.port.onmessage = null;
+      this.recorder.port.postMessage({ cmd: 'dispose' });
+      this.recorder.disconnect();
+    }
     this.inputSplit?.disconnect();
     this.inputSplit = null;
     this.micStream = null;

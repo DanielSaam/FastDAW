@@ -83,6 +83,7 @@ class Slot {
     this.cancelTimer();
     this.input.disconnect();
     this.output.disconnect();
+    this.proc.dispose?.();
   }
 }
 

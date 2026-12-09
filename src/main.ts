@@ -42,7 +42,9 @@ async function boot(): Promise<void> {
       if (structural || viewChanged) edit.render();
       else edit.updateCursor();
     }
-    mix.render();
+    // Der Mixer zeichnet nur, wenn er zu sehen ist (beim Umschalten kommt er auf Stand). Sonst
+    // kostet jede Faderbewegung im Edit-Fenster ein komplettes Mixer-Rendern aller Kanalzüge.
+    else mix.render();
     fx.render();
   };
   app.subscribe(render);
