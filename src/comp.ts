@@ -31,7 +31,7 @@ export interface CompParam {
 
 export type CompParamId = 'threshold' | 'ratio' | 'attack' | 'release' | 'makeup';
 
-// Regelbereiche. Attack/Release sind durch DynamicsCompressorNode auf höchstens 1 s begrenzt.
+// Regelbereiche (Attack/Release wie an einer Konsolen-Dynamics-Sektion).
 export const COMP_PARAMS: Record<CompParamId, CompParam> = {
   threshold: { min: -40, max: 0, def: -20, log: false },
   ratio: { min: 1, max: 20, def: 4, log: true },
@@ -73,30 +73,9 @@ export function normalizeComp(raw: unknown): ChannelComp {
   return c;
 }
 
-/** Werte für DynamicsCompressorNode (Zeiten in Sekunden) und den Make-up-Gain. */
-export interface CompNodeSettings {
-  threshold: number;
-  knee: number;
-  ratio: number;
-  attack: number;
-  release: number;
-  makeupGain: number;
-}
-
-export function compNodeSettings(c: ChannelComp): CompNodeSettings {
-  return {
-    threshold: c.threshold,
-    knee: COMP_KNEE_DB,
-    ratio: c.ratio,
-    attack: c.attack / 1000,
-    release: c.release / 1000,
-    makeupGain: Math.pow(10, c.makeup / 20),
-  };
-}
-
 /**
  * Statische Kennlinie (Eingang → Ausgang in dB, ohne Make-up) mit weichem Knie.
- * Für die Anzeige; der Browser rechnet intern mit einer leicht anderen Knie-Form.
+ * Für die Anzeige; der Worklet (ChannelCompDsp) rechnet mit derselben Kennlinie.
  */
 export function compCurveDb(c: Pick<ChannelComp, 'threshold' | 'ratio'>, inDb: number, knee = COMP_KNEE_DB): number {
   const over = inDb - c.threshold;
@@ -107,8 +86,8 @@ export function compCurveDb(c: Pick<ChannelComp, 'threshold' | 'ratio'>, inDb: n
 }
 
 /**
- * Automatischer Pegelausgleich, den DynamicsCompressorNode laut Web-Audio-Spezifikation
- * selbst anwendet: (1 / Kennlinie bei 0 dBFS) ^ 0,6. Näherung für die Anzeige.
+ * Automatischer Pegelausgleich wie beim früheren DynamicsCompressorNode (Web-Audio-Spezifikation):
+ * (1 / Kennlinie bei 0 dBFS) ^ 0,6. ChannelCompDsp wendet ihn genauso an (channelAutoMakeupDb).
  */
 export function autoMakeupDb(c: Pick<ChannelComp, 'threshold' | 'ratio'>): number {
   return -0.6 * compCurveDb(c, 0);

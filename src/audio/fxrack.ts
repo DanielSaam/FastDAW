@@ -7,7 +7,11 @@
 //                  └───── dry ──────┘
 // IN schaltet klickfrei zwischen wet und dry um. Danach wird der Effekt vom Eingang getrennt,
 // so rechnet ein überbrücktes Modul nicht mit (wie beim Kanal-Kompressor).
+// Hat der Effekt eine Laufzeit (FxDef.latency, z. B. Oversampling), wartet der dry-Weg genauso
+// lange: Die Spur behält ihre Lage, egal ob das Modul an oder aus ist (wie Bypass in Pro Tools),
+// und beim Umschalten entsteht kein Kammfilter.
 import { fxDef } from '../fx/registry';
+import type { FxDef } from '../fx/types';
 import type { FxProcessor, FxUnit } from '../fx/types';
 
 class Slot {
@@ -20,14 +24,20 @@ class Slot {
   private connected = false;
   private timer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private ctx: BaseAudioContext, proc: FxProcessor, u: FxUnit) {
+  /** latency = Laufzeit des Effekts in Samples; der dry-Weg wird genauso verzögert */
+  constructor(private ctx: BaseAudioContext, proc: FxProcessor, u: FxUnit, latency = 0) {
     this.proc = proc;
     this.input = ctx.createGain();
     this.output = ctx.createGain();
     this.wet = ctx.createGain();
     this.dry = ctx.createGain();
     proc.output.connect(this.wet).connect(this.output);
-    this.input.connect(this.dry).connect(this.output);
+    if (latency > 0) {
+      const align = ctx.createDelay(0.05);
+      align.delayTime.value = latency / ctx.sampleRate;
+      this.input.connect(align).connect(this.dry);
+    } else this.input.connect(this.dry);
+    this.dry.connect(this.output);
     this.apply(u, false);
   }
 
@@ -87,6 +97,21 @@ class Slot {
   }
 }
 
+/** Laufzeit (Samples) eines Moduls, unabhängig von IN: Der dry-Weg wartet genauso lange. */
+function unitLatency(def: FxDef, u: FxUnit): number {
+  return Math.max(0, def.latency?.(u.params) ?? 0);
+}
+
+/** Laufzeit (Samples) eines ganzen Racks: Summe aller Module, auch überbrückter. */
+export function rackLatency(units: readonly FxUnit[]): number {
+  let n = 0;
+  for (const u of units) {
+    const def = fxDef(u.type);
+    if (def) n += unitLatency(def, u);
+  }
+  return n;
+}
+
 export class FxRack {
   readonly input: GainNode;
   readonly output: GainNode;
@@ -113,7 +138,7 @@ export class FxRack {
       if (!slot) {
         const def = fxDef(u.type);
         if (!def) continue;
-        slot = new Slot(this.ctx, def.create(this.ctx), u);
+        slot = new Slot(this.ctx, def.create(this.ctx), u, unitLatency(def, u));
         slot.setTempo(this.bpm);
         this.slots.set(u.id, slot);
       } else slot.apply(u, smooth);

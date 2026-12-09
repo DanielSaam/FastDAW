@@ -21,7 +21,8 @@ export class WorkletFx implements FxProcessor {
   private applied = false;
   private disposed = false;
 
-  constructor(private ctx: BaseAudioContext, private name: string) {
+  /** channels = 1: rechnet einkanalig (Kanal-Kompressor einer Mono-Spur) */
+  constructor(private ctx: BaseAudioContext, private name: string, private channels: 1 | 2 = 2) {
     this.input = ctx.createGain();
     this.output = ctx.createGain();
     this.input.connect(this.output);
@@ -39,8 +40,8 @@ export class WorkletFx implements FxProcessor {
     const n = new AudioWorkletNode(this.ctx, this.name, {
       numberOfInputs: 1,
       numberOfOutputs: 1,
-      outputChannelCount: [2],
-      channelCount: 2,
+      outputChannelCount: [this.channels],
+      channelCount: this.channels,
       channelCountMode: 'explicit',
       channelInterpretation: 'speakers',
       processorOptions: { params: this.params, report: this.report },

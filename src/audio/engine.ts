@@ -12,6 +12,8 @@ import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
 import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain';
 import { TrackPanner, channelInput } from './panner';
+import { masterLatency, planPdc } from './pdc';
+import { calibrateShaperLatency } from '../fx/shaper';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
 
@@ -28,6 +30,10 @@ interface Channel {
   preEq: boolean;
   /** Insert-Effekte hinter EQ/Kompressor, vor dem Fader */
   fx: FxRack;
+  /** Laufzeitausgleich (PDC) zwischen FX-Rack und Fader, erst angelegt, wenn die Spur einen braucht */
+  pdc: DelayNode | null;
+  /** Aktueller Ausgleich in Samples */
+  pdcFrames: number;
   /** Mute-Automation: eigenes Glied vor Fader und PRE-Abgriff, damit auch PRE-Sends stumm werden */
   amute: GainNode;
   fader: GainNode;
@@ -72,6 +78,10 @@ interface Voice {
 const REPLAN_BLEND = 0.012;
 /** So weit im Voraus (s) setzt ein Neuplanen ein (Zeit zum Aufbauen der Knoten) */
 const REPLAN_LEAD = 0.03;
+/** Höchster Laufzeitausgleich je Spur (s) */
+const PDC_MAX = 0.2;
+/** So lange gleitet der Ausgleich, wenn er sich während der Wiedergabe ändert (s) */
+const PDC_GLIDE = 0.25;
 
 /** Was an den Clips einer Spur die geplante Wiedergabe bestimmt (Clip-Gain zieht live nach) */
 function clipSignature(t: Track, has: (id: string) => boolean): string {
@@ -107,6 +117,8 @@ export class AudioEngine {
   private startCtxTime = 0;
   private startPos = 0;
   private _playing = false;
+  /** Laufzeit aller Kanalzüge plus Master (s): um so viel später ist alles zu hören */
+  private chainLatency = 0;
 
   // Wiedergabe in Segmenten: ohne Loop eins (bis Stop), mit Loop je Durchlauf eins
   private segments: Segment[] = [];
@@ -175,6 +187,8 @@ export class AudioEngine {
 
   /** Lädt Bus-Kompressor und Limiter (AudioWorklet). Bis dahin sind beide durchgeschaltet. */
   async loadMasterDsp(): Promise<void> {
+    // Laufzeit des Oversampling-Shapers im laufenden Browser messen (Laufzeitausgleich, TUBE-dry-Weg)
+    await calibrateShaperLatency();
     if (await loadMasterDsp(this.ctx)) this.bus.attachDsp();
   }
 
@@ -292,6 +306,7 @@ export class AudioEngine {
       // Fades, Crossfades oder Lage der Clips geändert: laufende Wiedergabe der Spur neu ansetzen
       if (this._playing && clipSignature(t, (id) => this.buffers.has(id)) !== ch.clipSig) this.replanClips(t, ch);
     }
+    this.syncPdc(p, [...live.values()]);
     // Clip-Gain live nachziehen
     const t0 = this.ctx.currentTime;
     const gains = new Map<string, number>();
@@ -303,6 +318,39 @@ export class AudioEngine {
     this.syncReturns(p);
     this.bus.rack.setTempo(p.bpm);
     this.bus.apply(p.master, p.masterDb);
+  }
+
+  /**
+   * Laufzeitausgleich: Spuren ohne (bzw. mit weniger) Verzögerung im Rack warten so lange, bis alle
+   * gleichzeitig an der Summe ankommen. Ändert er sich während der Wiedergabe, gleitet er kurz,
+   * statt zu springen (ein Sprung knackt).
+   */
+  private syncPdc(p: Project, active: Track[]): void {
+    const plan = planPdc(p, active);
+    const sr = this.ctx.sampleRate;
+    const now = this.ctx.currentTime;
+    for (const [id, ch] of this.channels) {
+      const frames = Math.min(plan.delays.get(id) ?? 0, Math.floor(PDC_MAX * sr));
+      if (frames === ch.pdcFrames) continue;
+      ch.pdcFrames = frames;
+      if (!ch.pdc) {
+        ch.pdc = this.ctx.createDelay(PDC_MAX);
+        ch.fx.output.disconnect(ch.amute);
+        ch.fx.output.connect(ch.pdc).connect(ch.amute);
+      }
+      const d = ch.pdc.delayTime;
+      d.cancelScheduledValues(now);
+      if (this._playing) {
+        d.setValueAtTime(d.value, now);
+        d.linearRampToValueAtTime(frames / sr, now + PDC_GLIDE);
+      } else d.setValueAtTime(frames / sr, now);
+    }
+    this.chainLatency = (plan.max + masterLatency(p, sr)) / sr;
+  }
+
+  /** Laufzeit von Kanalzügen und Master (s), für Tests und Anzeige */
+  get pdcLatency(): number {
+    return this.chainLatency;
   }
 
   /**
@@ -409,7 +457,7 @@ export class AudioEngine {
     const stereo = t.stereo;
     const input = channelInput(this.ctx, stereo);
     const eq = new EqChain(this.ctx, t.eq);
-    const comp = new CompChain(this.ctx, t.comp);
+    const comp = new CompChain(this.ctx, t.comp, stereo ? 2 : 1);
     const fader = this.ctx.createGain();
     const mute = this.ctx.createGain();
     const pan = new TrackPanner(this.ctx, stereo);
@@ -436,13 +484,14 @@ export class AudioEngine {
     amute.connect(preTap);
     const sends = new ChannelSends(this.ctx, preTap, pan.output, this.returns.map((r) => r.input));
     const auto: AutoTargets = { volume: fader.gain, pan: pan.param, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
-    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
+    const ch: Channel = { input, eq, comp, preEq, fx, pdc: null, pdcFrames: 0, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
     this.channels.set(t.id, ch);
     return ch;
   }
 
   private disposeChannel(ch: Channel): void {
     ch.input.disconnect();
+    ch.pdc?.disconnect();
     ch.pan.dispose();
     ch.mute.disconnect();
     ch.eq.disconnect();
@@ -477,7 +526,7 @@ export class AudioEngine {
   /** Aktuelle (hörbare) Wiedergabeposition in Sekunden. */
   position(): number {
     if (!this._playing) return this.startPos;
-    return positionAt(this.segments, this.ctx.currentTime - this.outputLatency);
+    return positionAt(this.segments, this.ctx.currentTime - this.outputLatency - this.chainLatency);
   }
 
   get looping(): boolean {
@@ -696,7 +745,9 @@ export class AudioEngine {
       let done = this.clicked.get(seg) ?? 0;
       for (let i = first + done; i * beat < to - 1e-9; i = first + ++done) {
         const when = seg.at + (i * beat - seg.from);
-        if (when >= this.ctx.currentTime - 0.01) this.click(when, beatInBar(i, p.beatsPerBar) === 0);
+        // Das Metronom läuft am Master vorbei: um die Laufzeit der Kanalzüge verzögern, damit es
+        // genau mit der Musik kommt
+        if (when >= this.ctx.currentTime - 0.01) this.click(when + this.chainLatency, beatInBar(i, p.beatsPerBar) === 0);
       }
       this.clicked.set(seg, done);
     }
@@ -806,7 +857,7 @@ export class AudioEngine {
     const pre = beat * p.beatsPerBar * preRollBars;
     this.play(p, from - pre);
     if (countIn && !p.metronome) {
-      for (let i = 0; i < p.beatsPerBar * preRollBars; i++) this.click(this.startCtxTime + i * beat, i % p.beatsPerBar === 0);
+      for (let i = 0; i < p.beatsPerBar * preRollBars; i++) this.click(this.startCtxTime + i * beat + this.chainLatency, i % p.beatsPerBar === 0);
     }
   }
 
@@ -825,7 +876,8 @@ export class AudioEngine {
     if (!chans.length || length === 0) return null;
     const buffer = new AudioBuffer({ length, numberOfChannels: chans.length, sampleRate: this.ctx.sampleRate });
     chans.forEach((c, i) => buffer.copyToChannel(c.subarray(0, length), i));
-    const start = takeStart(pos0, t0, this.recFirstTime, latencyMs);
+    // Gespielt wurde um die Laufzeit der Kanalzüge später: der Take gehört um so viel nach vorn
+    const start = takeStart(pos0, t0, this.recFirstTime, latencyMs) - this.chainLatency;
     return { buffer, start };
   }
 
