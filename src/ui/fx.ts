@@ -17,8 +17,10 @@ import {
   paramToNorm,
 } from '../fx/registry';
 import type { FxDef, FxParamDef, FxUnit } from '../fx/types';
+import { GrMeter } from './comp';
 import { confirmDialog } from './confirm';
 import { RotaryKnob } from './controls';
+import { GrNeedle } from './master';
 
 /** Kennung des Racks auf der Summe (statt einer Spur-ID) */
 export const MASTER_RACK = 'master';
@@ -85,6 +87,11 @@ class UnitView {
   private inBtn: HTMLButtonElement;
   private touched: Control | null = null;
   private reels: HTMLElement | null = null;
+  private lfo: HTMLElement | null = null;
+  private needle: GrNeedle | null = null;
+  private leds: GrMeter | null = null;
+  private lamps: HTMLElement[] = [];
+  private on = true;
 
   constructor(
     readonly unit: FxUnit,
@@ -98,6 +105,7 @@ class UnitView {
   ) {
     this.el = document.createElement('div');
     this.el.className = def.wide ? 'fx-unit fx-wide' : 'fx-unit';
+    if (def.skin) this.el.classList.add(`fx-skin-${def.skin}`);
     this.el.style.setProperty('--plate', def.plate);
     this.el.style.setProperty('--ink', def.ink);
     this.el.innerHTML = `${screw()}${screw()}
@@ -130,7 +138,7 @@ class UnitView {
       if (p.options) {
         // Stufenschalter als Tastenreihe, wie die Geschwindigkeitswahl an einer Bandmaschine
         const wrap = document.createElement('div');
-        wrap.className = 'fx-switch';
+        wrap.className = `fx-switch fx-p-${p.id}`;
         const row = document.createElement('div');
         row.className = 'fx-switch-row';
         c.buttons = p.options.map((label, i) => {
@@ -145,11 +153,12 @@ class UnitView {
         lab.className = 'fx-switch-label';
         lab.textContent = p.label;
         wrap.append(row, lab);
-        switches.append(wrap);
+        // Eigene Frontplatten ordnen die Schalter per CSS-Raster zwischen die Knöpfe
+        (def.skin ? ctrls : switches).append(wrap);
       } else {
-        const knob = new RotaryKnob({ label: p.label, color: p.color ?? '#45484d', size: 'sm', def: paramToNorm(p, p.def), ends: p.ends });
+        const knob = new RotaryKnob({ label: p.label, color: p.color ?? '#45484d', size: p.big ? 'lg' : 'sm', def: paramToNorm(p, p.def), ends: p.ends });
         const wrap = document.createElement('div');
-        wrap.className = 'eq-knob fx-knob';
+        wrap.className = `eq-knob fx-knob fx-p-${p.id}${p.big ? ' fx-big' : ''}`;
         wrap.append(knob.el, value);
         ctrls.append(wrap);
         c.knob = knob;
@@ -161,6 +170,12 @@ class UnitView {
       this.controls.push(c);
     }
     if (switches.childElementCount) ctrls.after(switches);
+    if (def.meter) ctrls.prepend(this.buildMeter(def.meter));
+    if (def.deco === 'lfo') {
+      this.lfo = document.createElement('i');
+      this.lfo.className = 'led led-red fx-lfo';
+      this.el.querySelector('.fx-unit-name')!.append(this.lfo);
+    }
     if (def.deco === 'reels') {
       this.reels = document.createElement('div');
       this.reels.className = 'fx-reels';
@@ -170,6 +185,45 @@ class UnitView {
     this.update(unit, 0, 1);
   }
 
+  private buildMeter(kind: 'vu' | 'leds' | 'gate'): HTMLElement {
+    const m = document.createElement('div');
+    m.className = `fx-meter fx-meter-${kind}`;
+    if (kind === 'vu') {
+      this.needle = new GrNeedle(true);
+      m.append(this.needle.el);
+      return m;
+    }
+    if (kind === 'gate') {
+      // Zwei Lampen wie an den alten Gates: grün = offen, rot = zu
+      const lamps = document.createElement('div');
+      lamps.className = 'fx-gate-lamps';
+      lamps.innerHTML = '<span><i class="led led-green"></i>OPEN</span><span><i class="led led-red"></i>SHUT</span>';
+      this.lamps = [...lamps.querySelectorAll<HTMLElement>('.led')];
+      m.append(lamps);
+    }
+    this.leds = new GrMeter('fx-gr', true);
+    const lab = document.createElement('div');
+    lab.className = 'fx-meter-label';
+    lab.textContent = 'GAIN REDUCTION';
+    m.append(this.leds.el, lab);
+    return m;
+  }
+
+  /** Pegelreduktion (dB) auf das Meter der Frontplatte; dt in s */
+  meter(gr: number, dt: number): void {
+    this.needle?.update(gr, dt);
+    this.leds?.update(gr, dt);
+    if (this.lamps.length) {
+      const open = gr < 1 && this.on;
+      this.lamps[0].classList.toggle('on', open);
+      this.lamps[1].classList.toggle('on', !open && this.on);
+    }
+  }
+
+  get hasMeter(): boolean {
+    return !!(this.needle || this.leds);
+  }
+
   update(u: FxUnit, index: number, count: number): void {
     for (const c of this.controls) {
       const v = u.params[c.def.id];
@@ -177,10 +231,13 @@ class UnitView {
       c.buttons?.forEach((b, i) => b.classList.toggle('on', i === Math.round(v)));
       c.value.textContent = formatParam(c.def, v);
     }
+    this.on = u.on;
     this.inBtn.classList.toggle('on', u.on);
     this.el.classList.toggle('fx-out', !u.on);
     // Spulen drehen schneller, je höher die Bandgeschwindigkeit
     this.reels?.style.setProperty('--spin', `${2.4 / Math.pow(2, Math.round(u.params.speed ?? 1))}s`);
+    // Modulations-Lampe pulsiert im Takt von RATE
+    this.lfo?.style.setProperty('--lfo', `${1 / Math.max(0.05, u.params.rate ?? 1)}s`);
     this.el.querySelector<HTMLButtonElement>('[data-act="left"]')!.disabled = index === 0;
     this.el.querySelector<HTMLButtonElement>('[data-act="right"]')!.disabled = index === count - 1;
   }
@@ -376,6 +433,14 @@ export class FxPanel {
     const on = activeUnits(t.fx);
     const where = master ? 'POST BUS COMP · PRE WIDTH' : this.auxIndex() !== null ? 'AUX RETURN · PRE FADER' : 'POST EQ/DYN · PRE FADER';
     this.readout.textContent = t.fx.length ? `${on}/${t.fx.length} IN · ${where}` : `INSERT · ${where}`;
+  }
+
+  /** Meter der Dynamik-Module bewegen (aus der Animationsschleife, nur wenn das Fenster offen ist). */
+  tick(dt: number): void {
+    if (!this.trackId) return;
+    for (const v of this.views.values()) {
+      if (v.hasMeter) v.meter(this.app.engine.fxReduction(this.trackId, v.unit.id), dt);
+    }
   }
 
   /** Module und leere Plätze neu stecken (nur wenn sich Bestückung oder Reihenfolge ändern). */

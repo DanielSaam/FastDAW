@@ -23,7 +23,7 @@ function ledClass(i: number): string {
 }
 
 /** LED-Kette für die Pegelreduktion; Werte ändern das DOM nur, wenn sich etwas tut. */
-class GrMeter {
+export class GrMeter {
   readonly el: HTMLElement;
   private leds: HTMLElement[];
   private lit = -1;

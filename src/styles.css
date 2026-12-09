@@ -2767,9 +2767,9 @@ textarea {
   background: #3a3e44;
 }
 
-/* Auswahl beim Einsetzen */
+/* Auswahl beim Einsetzen (über den ganzen Bildschirm, auch wenn das Rack-Fenster flach ist) */
 .fx-picker {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 2;
   display: flex;
@@ -3773,4 +3773,347 @@ textarea {
   content: '✓';
   margin-left: auto;
   padding-left: 10px;
+}
+
+/* ---------- Dynamik- und Modulations-Module im FX-Rack ---------- */
+
+/* Meter auf der Frontplatte (GR-Zeiger, GR-LEDs, Gate-Lampen) */
+.fx-meter {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+  min-width: 0;
+}
+
+.fx-meter-vu {
+  align-self: center;
+  padding: 3px;
+  border-radius: 3px;
+  background: linear-gradient(#0d0d0d, #2b2b2b);
+  box-shadow: inset 0 1px 2px #000, 0 1px 0 rgba(255, 255, 255, 0.35);
+}
+
+.fx-meter-vu .gr-needle {
+  height: auto;
+  min-height: 0;
+  aspect-ratio: 1.55;
+  padding: 0;
+}
+
+.fx-gr {
+  height: 8px;
+}
+
+.fx-gr i {
+  border-radius: 1px;
+}
+
+.fx-meter-label {
+  font: bold 7px var(--font-ui);
+  letter-spacing: 1px;
+  text-align: center;
+  opacity: 0.8;
+}
+
+.fx-gate-lamps {
+  display: flex;
+  justify-content: center;
+  gap: 14px;
+  font: bold 8px var(--font-ui);
+  letter-spacing: 1px;
+}
+
+.fx-gate-lamps span {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.fx-gate-lamps .led {
+  width: 9px;
+  height: 9px;
+}
+
+/* Modulations-Lampe im Schriftzug (Chorus), pulsiert mit RATE */
+.fx-unit-name .fx-lfo {
+  display: inline-block;
+  margin-left: 6px;
+  vertical-align: 1px;
+}
+
+.fx-unit:not(.fx-out) .fx-lfo {
+  animation: fx-lfo var(--lfo, 1s) ease-in-out infinite;
+}
+
+@keyframes fx-lfo {
+  0%,
+  100% {
+    background: radial-gradient(circle at 35% 35%, #7a2a24, #3a0d0a);
+    box-shadow: none;
+  }
+  50% {
+    background: radial-gradient(circle at 35% 35%, #ffd2cc, #ff2b1c 55%, #a30f06);
+    box-shadow: 0 0 6px #ff2b1c;
+  }
+}
+
+/* Eigene Frontplatten: Regler, Schalter und Meter frei im Raster (grid-area je Regler) */
+.fx-unit[class*='fx-skin-'] .fx-ctrls {
+  align-items: center;
+}
+
+.fx-unit[class*='fx-skin-'] .fx-switch {
+  width: 100%;
+}
+
+.fx-meter {
+  grid-area: meter;
+}
+
+.fx-skin-opto .fx-p-gain { grid-area: gain; }
+.fx-skin-opto .fx-p-peak { grid-area: peak; }
+.fx-skin-opto .fx-p-mode { grid-area: mode; }
+.fx-skin-fet .fx-p-input { grid-area: input; }
+.fx-skin-fet .fx-p-output { grid-area: output; }
+.fx-skin-fet .fx-p-attack { grid-area: attack; }
+.fx-skin-fet .fx-p-release { grid-area: release; }
+.fx-skin-fet .fx-p-mix { grid-area: mix; }
+.fx-skin-fet .fx-p-ratio { grid-area: ratio; }
+.fx-skin-deess .fx-p-freq { grid-area: freq; }
+.fx-skin-deess .fx-p-thresh { grid-area: thresh; }
+.fx-skin-deess .fx-p-range { grid-area: range; }
+.fx-skin-deess .fx-p-mode { grid-area: mode; }
+.fx-skin-deess .fx-p-listen { grid-area: listen; }
+.fx-skin-gate .fx-p-thresh { grid-area: thresh; }
+.fx-skin-gate .fx-p-range { grid-area: range; }
+.fx-skin-gate .fx-p-key { grid-area: key; }
+.fx-skin-gate .fx-p-attack { grid-area: attack; }
+.fx-skin-gate .fx-p-hold { grid-area: hold; }
+.fx-skin-gate .fx-p-release { grid-area: release; }
+.fx-skin-chorus .fx-p-rate { grid-area: rate; }
+.fx-skin-chorus .fx-p-depth { grid-area: depth; }
+.fx-skin-chorus .fx-p-age { grid-area: age; }
+.fx-skin-chorus .fx-p-mix { grid-area: mix; }
+.fx-skin-chorus .fx-p-mode { grid-area: mode; }
+
+/* OPTO LEVELER: gebürstetes Aluminium, große schwarze Knöpfe links und rechts, VU in der Mitte */
+.fx-skin-opto {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.07) 0 1px, transparent 1px 2px, rgba(0, 0, 0, 0.04) 2px 3px),
+    linear-gradient(180deg, #d3d5d2, #a9aba8 55%, #bfc1be);
+}
+
+.fx-skin-opto .fx-unit-name {
+  font: bold 14px 'Arial Narrow', Arial, sans-serif;
+  letter-spacing: 4px;
+  border-bottom-width: 1px;
+}
+
+.fx-skin-opto .fx-ctrls {
+  grid-template-columns: 1fr 1.35fr 1fr;
+  grid-template-areas:
+    'gain meter peak'
+    'mode mode mode';
+  gap: 6px 4px;
+}
+
+.fx-skin-opto .fx-meter-vu {
+  width: 100%;
+}
+
+.fx-skin-opto .fx-switch {
+  width: 70%;
+  justify-self: center;
+}
+
+.fx-skin-opto .fx-opt {
+  --off: #3a3c3e;
+  --on: #fff4cf;
+}
+
+/* FET LIMITER: schwarze Platte, silberne Knöpfe, weiße Ratio-Tasten */
+.fx-skin-fet {
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #2a2b2e, #151618 60%, #1f2023);
+}
+
+.fx-skin-fet .fx-unit-name {
+  font: bold 13px 'Arial Narrow', Arial, sans-serif;
+  letter-spacing: 3px;
+  border-bottom: 1px solid #9a9a96;
+}
+
+.fx-skin-fet .fx-ctrls {
+  grid-template-columns: 1fr 1fr 1.25fr;
+  grid-template-areas:
+    'input output meter'
+    'attack release mix'
+    'ratio ratio ratio';
+  gap: 3px 4px;
+}
+
+.fx-skin-fet .fx-opt {
+  --off: #5d5f62;
+  --on: #f4f2ea;
+  height: 22px;
+}
+
+.fx-skin-fet .fx-opt.on span {
+  color: #111;
+}
+
+.fx-skin-fet .fx-meter-vu .gr-needle canvas {
+  filter: sepia(0.2) hue-rotate(-10deg) brightness(1.03);
+}
+
+/* DE-ESSER: blaugraue 19"-Optik der 90er, schmal */
+.fx-skin-deess {
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.04) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #3b5868, #2a414e);
+}
+
+.fx-skin-deess .fx-unit-name {
+  font: bold 13px var(--font-ui);
+  letter-spacing: 3px;
+}
+
+.fx-skin-deess .fx-ctrls {
+  grid-template-areas:
+    'meter meter'
+    'freq thresh'
+    'range listen'
+    'mode mode';
+  gap: 3px 2px;
+}
+
+.fx-skin-deess .fx-p-listen .fx-switch-row {
+  flex-direction: column;
+  gap: 2px;
+}
+
+.fx-skin-deess .fx-opt {
+  --off: #1d3440;
+  --on: #6fe0ff;
+  height: 20px;
+}
+
+.fx-skin-deess .fx-p-listen .fx-opt:last-child {
+  --on: #ffd23d;
+}
+
+.fx-skin-deess .fx-opt span {
+  font-size: 8px;
+}
+
+/* NOISE GATE: dunkelblaue Platte, Lampen OPEN/SHUT über den Reglern */
+.fx-skin-gate {
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #2c3b47, #1c262e);
+}
+
+.fx-skin-gate .fx-unit-name {
+  font: bold 13px var(--font-ui);
+  letter-spacing: 4px;
+}
+
+.fx-skin-gate .fx-ctrls {
+  grid-template-columns: repeat(3, 1fr);
+  grid-template-areas:
+    'meter meter meter'
+    'thresh range key'
+    'attack hold release';
+  gap: 4px 2px;
+}
+
+.fx-skin-gate .fx-meter {
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.fx-skin-gate .fx-gr {
+  flex: 1;
+}
+
+.fx-skin-gate .fx-meter-label {
+  display: none;
+}
+
+/* CHORUS ENSEMBLE: cremefarbene 70er-Platte mit orangem Zierstreifen */
+.fx-skin-chorus {
+  background:
+    linear-gradient(180deg, transparent 0 30px, #d0612a 30px 33px, transparent 33px),
+    repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.025) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #ece5d1, #d8cfb6);
+}
+
+.fx-skin-chorus .fx-unit-name {
+  font: italic bold 11px Georgia, serif;
+  letter-spacing: 0;
+  border-bottom: none;
+}
+
+.fx-skin-chorus .fx-ctrls {
+  grid-template-areas:
+    'rate depth'
+    'age mix'
+    'mode mode';
+  gap: 4px 2px;
+}
+
+.fx-skin-chorus .fx-opt {
+  --off: #6b4a2c;
+  --on: #ffb35c;
+}
+
+/* Große Knöpfe der Hauptregler */
+.fx-unit .fx-big .rotary-body {
+  width: 58px;
+  height: 58px;
+}
+
+@media (max-height: 480px) {
+  .fx-unit .fx-big .rotary-body {
+    width: 50px;
+    height: 50px;
+  }
+}
+
+/* Auswahlliste: zehn Effekte, am Handy quer zweispaltig und kompakt, damit kaum gescrollt wird */
+.fx-picker-list {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+@media (max-height: 480px) {
+  .fx-picker-box {
+    width: min(640px, 96%);
+    padding: 6px 8px;
+    gap: 4px;
+  }
+
+  .fx-picker-list {
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+  }
+
+  .fx-pick {
+    padding: 4px 7px;
+  }
+
+  .fx-pick b {
+    font-size: 11px;
+  }
+
+  .fx-pick span {
+    font-size: 9px;
+    line-height: 1.15;
+  }
 }

@@ -109,10 +109,28 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - **TAPE 24**: Bandsättigung mit Kopfresonanz und Höhenverlust je nach Bandgeschwindigkeit (7,5 / 15 / 30 ips),
     automatischer Pegelausgleich, die Spulen laufen bei Wiedergabe
   - **TUBE DRIVE**: asymmetrische Röhren-Sättigung mit TONE und MIX (Parallel-Sättigung)
+  - **OPTO LEVELER**: Opto-Kompressor mit Lichtzelle, nur GAIN und PEAK REDUCTION plus COMPRESS/LIMIT. Ansprechen
+    ~10 ms, Freigabe zweistufig und programmabhängig (die Hälfte in ~60 ms, der Rest je nach Dauer der Kompression
+    über Sekunden). Für Gesang und Bass
+  - **FET LIMITER**: FET-Kompressor mit 20–800 µs Ansprechzeit, INPUT/OUTPUT, ATTACK und RELEASE von 1 (langsam)
+    bis 7 (schnell), Ratio-Tasten 4/8/12/20 und **ALL** (alle Tasten gedrückt: Kennlinie kippt, mehr Verzerrung,
+    das typische Pumpen für Drums), dazu MIX für Parallel-Kompression
+  - **DE-ESSER**: Sidechain hört die Höhen ab FREQ, THRESH und RANGE; SPLIT senkt nur das Höhenband ab, WIDE das
+    ganze Signal; LISTEN gibt das Sidechain-Band aus, um die S-Laute zu finden
+  - **NOISE GATE**: THRESH, RANGE (80 dB = ganz zu), ATTACK, HOLD, RELEASE und KEY HPF für den Schlüssel; 4 dB
+    Hysterese gegen Flattern, Lampen OPEN/SHUT
+  - **CHORUS ENSEMBLE**: Eimerketten-Chorus, links/rechts gegenphasig; MODE I (eine Stimme), II (zwei), ENS (drei
+    Stimmen um 120° versetzt plus Flimmern), AGE macht ihn dunkler und etwas gesättigt; die Lampe pulsiert mit RATE
+  - Dynamik-Module haben ein **Meter auf der Frontplatte**, das live die Pegelreduktion zeigt (Zeigerinstrument bei
+    OPTO und FET, LED-Kette bei DE-ESSER und GATE). Sie rechnen im selben AudioWorklet wie Bus-Kompressor und Limiter
   - überbrückte Module werden aus der Kette genommen und kosten keine Rechenzeit
   - wirkt live, im Bounce to Disk und wird mit Session und Backup gespeichert
 
   ![FX-Rack](docs/fx-phone.png)
+
+  ![OPTO, FET, CHORUS](docs/fx-dynamics-phone.png)
+
+  ![DE-ESSER, GATE](docs/fx-deess-gate-phone.png)
 - **Master-Sektion** im Master-Kanalzug, Stufen in Signalfluss-Reihenfolge:
   Summe → **BUS COMP** → **FX-Rack** → **WIDTH** → Master-Fader → **LIMIT** → Meter/Export → MONO → Lautsprecher
   - **Bus-Kompressor** im Stil der klassischen Konsolen-Bus-Kompressoren: Ratio 2/4/10, Attack 0,1–30 ms,
@@ -214,7 +232,9 @@ src/
   audio/auxbus.ts     AUX-Wege: Send-Abgriffe PRE/POST und Return-Kanäle (live und offline)
   audio/masterchain.ts Master-Sektion als Web-Audio-Kette, Inserts mit Bypass, Stereo-Matrix
   audio/masterdsp.ts  Bus-Kompressor und Limiter (Sample für Sample, testbar)
-  audio/master-worklet.ts AudioWorklet um masterdsp.ts (Vite bündelt ihn als eigenes Skript)
+  audio/fxdsp.ts      OPTO, FET, DE-ESSER, GATE (Sample für Sample, testbar)
+  audio/dspstate.ts   Merkt sich, wo der DSP-Worklet geladen ist; FX-Module warten darauf
+  audio/dsp-worklet.ts   AudioWorklet um masterdsp.ts und fxdsp.ts (Vite bündelt ihn als eigenes Skript)
   aux.ts              AUX-Sends und Returns: Datenmodell, Knopfweg, wann ein Return rechnet, Ausklang
   master.ts           Master-Sektion: Datenmodell, Regelbereiche, Kennlinie, Breiten-Matrix
   comp.ts             Kompressor-Regelbereiche, Kennlinie, GR-Stufen
@@ -226,6 +246,12 @@ src/
   fx/reverb.ts        PLATE · SPRING (Hall)
   fx/reverbir.ts      Impulsantworten für Platte, Feder und Raum (rechnerisch erzeugt)
   fx/echo.ts          TAPE ECHO
+  fx/opto.ts          OPTO LEVELER
+  fx/fet.ts           FET LIMITER
+  fx/deesser.ts       DE-ESSER
+  fx/gate.ts          NOISE GATE
+  fx/chorus.ts        CHORUS ENSEMBLE
+  fx/workletfx.ts     Audio-Kette für Effekte, die im DSP-Worklet rechnen (mit GR-Rückmeldung)
   fx/shaper.ts        Sättigungskennlinien
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
   storage/db.ts       IndexedDB
@@ -244,6 +270,7 @@ src/
   ui/menu.ts          Aufklappmenü
 scripts/
   bench-tracks.mjs    Performance-Messung mit 8–32 Spuren
+  bench-fx.mjs        CPU je FX-Modul
 public/
   recorder-worklet.js AudioWorklet für die Aufnahme
   sw.js               Service Worker (Offline-Cache)
@@ -257,6 +284,33 @@ public/
 
 Frontplatte, Auswahlliste, Bypass, Speichern, Backup und Export kommen damit automatisch. Den Typ-Schlüssel nie
 umbenennen, sonst fallen gespeicherte Module beim Laden weg.
+
+Optional: `meter` ('vu', 'leds', 'gate') setzt ein GR-Meter auf die Frontplatte, gespeist aus
+`FxProcessor.reduction`. `skin` gibt der Platte die CSS-Klasse `fx-skin-<skin>`; jeder Regler steckt in
+`.fx-p-<id>`, das Meter in `.fx-meter`, so lässt sich die Anordnung per `grid-template-areas` frei gestalten
+(Beispiele in `styles.css` unter „Dynamik- und Modulations-Module“). Dynamik mit Sample-genauer Regelung gehört
+in den Worklet: DSP-Klasse in `audio/fxdsp.ts`, in `audio/dsp-worklet.ts` registrieren, `create` gibt
+`new WorkletFx(ctx, '<name>')` zurück.
+
+## CPU je FX-Modul
+
+Gemessen mit `node scripts/bench-fx.mjs` (Dev-Server muss laufen): ein Modul in Grundstellung, 20 s Stereo, Anteil
+eines Desktop-Kerns (Chromium 158, Median aus 5 Läufen, leeres Rack abgezogen). Auf dem Handy grob mal 3 bis 5.
+
+| Modul | CPU |
+|---|---:|
+| OPTO LEVELER | 0,3 % |
+| FET LIMITER (auch ALL, MIX 50 %) | 0,3 % |
+| DE-ESSER | 0,3 % |
+| NOISE GATE | 0,2 % |
+| CHORUS ENSEMBLE (I bis ENS) | 0,8–0,9 % |
+| TAPE 24 / TUBE DRIVE | 0,8 % |
+| PROGRAM EQ | 0,3 % |
+| TAPE ECHO | 0,4 % |
+| PLATE · SPRING | 2,7–2,9 % |
+
+Live kommt beim Worklet je Modul noch die Rückmeldung fürs Meter dazu (30 Nachrichten pro Sekunde), das ist
+vernachlässigbar. Überbrückte Module rechnen nicht.
 
 ## Performance bei vielen Spuren
 
