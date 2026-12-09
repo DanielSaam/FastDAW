@@ -1,0 +1,74 @@
+# FastDAW
+
+Eine schlichte Oldschool-DAW für den Browser, gebaut mit TypeScript und der Web Audio API.
+Gedacht in erster Linie für Android (Querformat, Touch), läuft aber in jedem aktuellen Chromium/Firefox.
+Optik: klassische DAW um 2005 im Edit-Fenster und eine analoge Studiokonsole im Mix-Fenster.
+
+![Mix-Fenster](docs/mix-tablet.png)
+
+## Starten
+
+```bash
+npm install
+npm run dev      # Entwicklungsserver, auch im LAN erreichbar (--host)
+npm run build    # Typecheck + Produktions-Build nach dist/
+npm run preview  # Build lokal testen
+```
+
+Zum Testen auf dem Handy: `npm run dev` starten und die angezeigte Netzwerk-Adresse auf dem Android-Gerät öffnen.
+Für Mikrofonzugriff verlangt Chrome HTTPS oder `localhost`. Im LAN geht das am einfachsten über
+`chrome://inspect` → Port Forwarding (Port 5173 auf `localhost:5173`) oder über ein HTTPS-Hosting des `dist/`-Ordners.
+Über HTTPS lässt sich FastDAW in Chrome als App installieren (PWA, startet im Vollbild und querformatig).
+
+## Funktionen (MVP)
+
+- **Edit-Fenster**: bis zu 8 Spuren, Clips mit Wellenform, Lineal in Takten, Edit-Cursor und Playhead
+  - Grabber (Clips verschieben, auch zwischen Spuren) und Selector (Cursor setzen)
+  - Slip/Grid (Einrasten auf Taktschläge), Clip am Cursor trennen, Clip löschen
+  - Ein Finger scrollt, zwei Finger zoomen (Pinch), Strg+Mausrad zoomt am Desktop
+- **Mix-Fenster** im Konsolen-Look: Langhub-Fader mit dB-Skala, Pan-Drehregler, beleuchtete REC/SOLO/MUTE-Tasten,
+  analoge VU-Meter mit echter Zeigerballistik und Peak-LED, Scribble-Strips (antippen zum Umbenennen), Master-Sektion
+  - Doppeltipp auf Fader/Regler setzt auf 0 dB bzw. Mitte zurück
+- **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
+  - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
+  - optional ein Takt Vorzähler
+- **Import** von WAV/MP3/OGG/M4A/FLAC (alles, was der Browser dekodieren kann), auch per Drag & Drop
+- **Metronom**, Tempo und Taktart
+- **Bounce to Disk**: Offline-Mixdown als 16-Bit-Stereo-WAV
+- **Speichern**: Session und Audiodaten automatisch in IndexedDB
+
+## Tastenkürzel
+
+| Taste | Funktion |
+| --- | --- |
+| Leertaste | Play/Stop |
+| R | Aufnahme |
+| Strg/Cmd + = | Edit/Mix umschalten |
+| Strg/Cmd + E | Clip am Cursor trennen |
+| Entf / Backspace | Gewählten Clip löschen |
+| Enter / Pos1 | Zum Anfang |
+
+## Aufbau
+
+```
+src/
+  model.ts            Datenmodell (Session, Spuren, Clips)
+  app.ts              Zustand und alle Aktionen
+  audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
+  audio/export.ts     Offline-Mixdown und WAV-Encoder
+  storage/db.ts       IndexedDB
+  ui/controls.ts      Fader, Drehregler, VU-Meter, LED-Kette
+  ui/edit.ts          Edit-Fenster mit Touch-Gesten
+  ui/mix.ts           Mix-Fenster (Konsole)
+  ui/transport.ts     Obere Leiste mit Transport und Zähler
+  ui/session.ts       Session-Menü
+public/
+  recorder-worklet.js AudioWorklet für die Aufnahme
+  sw.js               Service Worker (Offline-Cache)
+```
+
+## Bekannte Grenzen
+
+- Kein Undo, keine Fades, keine Plugins/Inserts (die IN/OUT-Felder am Kanalzug sind derzeit Dekoration)
+- Aufnahme nur mono und immer auf eine scharfgeschaltete Spur
+- Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen
