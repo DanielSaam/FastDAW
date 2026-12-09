@@ -6,6 +6,9 @@ const ICONS = {
   rew: '<svg viewBox="0 0 24 24"><path d="M12 5v14L3 12zM21 5v14l-9-7z"/></svg>',
   stop: '<svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14"/></svg>',
   play: '<svg viewBox="0 0 24 24"><path d="M6 4v16l14-8z"/></svg>',
+  // Play mit Loop-Pfeil, wie die Play-Taste in Pro Tools bei Loop Playback
+  playLoop:
+    '<svg viewBox="0 0 24 24"><path d="M8 3v11l9-5.5z"/><path d="M4 12v4a3 3 0 003 3h10a3 3 0 003-3v-3" stroke="currentColor" stroke-width="2" fill="none"/><path d="M17 15l3-3 3 3z"/></svg>',
   ffw: '<svg viewBox="0 0 24 24"><path d="M3 5v14l9-7zM12 5v14l9-7z"/></svg>',
   rec: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/></svg>',
   grab: '<svg viewBox="0 0 24 24"><path d="M8 11V5.5a1.5 1.5 0 013 0V10h.5V4a1.5 1.5 0 013 0v6h.5V5.5a1.5 1.5 0 013 0V15c0 3.5-2.5 6-6 6h-1c-2.5 0-3.8-1-5-3l-3-5a1.4 1.4 0 012.3-1.6L8 13z"/></svg>',
@@ -139,6 +142,13 @@ export class TransportBar {
     r.play.classList.toggle('on', engine.playing);
     r.rec.classList.toggle('on', engine.recording);
     r.rec.classList.toggle('armed', project.tracks.some((t) => t.armed));
+    r.rec.classList.toggle('punch', this.app.punchRange !== null);
+    const loopIcon = project.loopOn && project.loop !== null;
+    if (r.play.dataset.loop !== String(loopIcon)) {
+      r.play.dataset.loop = String(loopIcon);
+      r.play.innerHTML = loopIcon ? ICONS.playLoop : ICONS.play;
+      r.play.title = loopIcon ? 'Play (Loop)' : 'Play';
+    }
     r.click.classList.toggle('on', project.metronome);
     r.countIn.classList.toggle('on', project.countIn);
     this.bpm.innerHTML = `<small>BPM</small> ${project.bpm}`;

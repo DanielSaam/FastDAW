@@ -90,4 +90,11 @@ describe('trimTake', () => {
   it('lässt einen Take ab dem Startpunkt unverändert', () => {
     expect(trimTake(3, 5, 2)).toEqual({ start: 3, offset: 0, duration: 5 });
   });
+  it('Punch-In: schneidet Vorlauf und alles nach dem Punch-Out ab', () => {
+    // Take beginnt einen Takt (2 s) vor dem Punch-In bei 4 s und läuft bis 9 s, Punch-Out bei 6 s
+    expect(trimTake(2, 7, 4, 6)).toEqual({ start: 4, offset: 2, duration: 2 });
+  });
+  it('Punch-In: zu früh gestoppt bleibt der Take kürzer', () => {
+    expect(trimTake(2, 3, 4, 6)).toEqual({ start: 4, offset: 2, duration: 1 });
+  });
 });

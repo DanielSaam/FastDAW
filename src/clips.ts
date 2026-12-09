@@ -49,12 +49,21 @@ export function splitClip(clip: Clip, t: number): [Clip, Clip] {
   ];
 }
 
-/** Schneidet einen frisch aufgenommenen Take vorne ab, falls er vor dem Aufnahmestartpunkt beginnt. */
-export function trimTake(start: number, length: number, recordFrom: number): { start: number; offset: number; duration: number } {
+/**
+ * Schneidet einen frisch aufgenommenen Take auf den Aufnahmebereich zu: vorne alles vor dem
+ * Aufnahmestartpunkt (Vorzähler, Vorlauf), beim Punch-In hinten alles nach recordTo.
+ */
+export function trimTake(
+  start: number,
+  length: number,
+  recordFrom: number,
+  recordTo = Infinity,
+): { start: number; offset: number; duration: number } {
   let offset = 0;
   if (start < recordFrom) {
     offset = recordFrom - start;
     start = recordFrom;
   }
-  return { start, offset, duration: length - offset };
+  const duration = Math.min(length - offset, recordTo - start);
+  return { start, offset, duration };
 }

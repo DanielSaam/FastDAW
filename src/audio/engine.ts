@@ -3,6 +3,12 @@ import { type Project, type Track, dbToGain, isAudible } from '../model';
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
+import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
+
+/** So weit im Voraus (s) wird der nächste Loop-Durchlauf geplant. */
+const LOOP_LOOKAHEAD = 0.6;
+/** So weit im Voraus (s) plant das Metronom seine Klicks. */
+const CLICK_LOOKAHEAD = 0.12;
 
 interface Channel {
   input: GainNode;
@@ -30,15 +36,22 @@ export class AudioEngine {
   readonly buffers = new Map<string, AudioBuffer>();
 
   private channels = new Map<string, Channel>();
-  private sources: AudioBufferSourceNode[] = [];
+  private sources: { src: AudioBufferSourceNode; end: number }[] = [];
   private startCtxTime = 0;
   private startPos = 0;
   private _playing = false;
 
+  // Wiedergabe in Segmenten: ohne Loop eins (bis Stop), mit Loop je Durchlauf eins
+  private segments: Segment[] = [];
+  private loop: Range | null = null;
+  private project: Project | null = null;
+  private scheduler: number | null = null;
+
   // Metronom
   private clickGain: GainNode;
-  private metroTimer: number | null = null;
-  private nextBeat = 0;
+  private metronomeOn = false;
+  /** Pro Segment (Index in segments) die bereits geplanten Klicks */
+  private clicked = new Map<Segment, number>();
 
   // Aufnahme
   private micStream: MediaStream | null = null;
@@ -163,96 +176,140 @@ export class AudioEngine {
   /** Aktuelle (hörbare) Wiedergabeposition in Sekunden. */
   position(): number {
     if (!this._playing) return this.startPos;
-    const t = this.ctx.currentTime - this.startCtxTime - this.outputLatency;
-    return this.startPos + Math.max(0, t);
+    return positionAt(this.segments, this.ctx.currentTime - this.outputLatency);
   }
 
-  play(p: Project, from: number): void {
+  get looping(): boolean {
+    return this._playing && this.loop !== null;
+  }
+
+  /**
+   * Startet die Wiedergabe ab `from`. Mit `loop` wird der Bereich nahtlos wiederholt: Jeder
+   * Durchlauf ist ein eigenes Segment, das kurz vor seinem Einsatz sample-genau geplant wird.
+   */
+  play(p: Project, from: number, loop: Range | null = null): void {
     this.stopSources();
+    this.stopScheduler();
     this.sync(p);
     const t0 = this.ctx.currentTime + 0.06;
-    for (const track of p.tracks) this.scheduleTrack(track, from, t0);
+    this.project = p;
+    this.loop = loop && from < loop.end ? loop : null;
+    const first = firstSegment(from, t0, this.loop);
+    this.segments = [first];
+    this.clicked.clear();
     this.startCtxTime = t0;
     this.startPos = from;
     this._playing = true;
-    if (p.metronome) this.startMetronome(p, from, t0);
+    this.metronomeOn = p.metronome;
+    this.scheduleSegment(first);
+    this.pump();
+    this.scheduler = window.setInterval(() => this.pump(), 25);
   }
 
-  private scheduleTrack(track: Track, from: number, t0: number): void {
+  /** Plant den nächsten Loop-Durchlauf und anstehende Metronom-Klicks. */
+  private pump(): void {
+    const now = this.ctx.currentTime;
+    if (this.loop) {
+      let last = this.segments[this.segments.length - 1];
+      while (last.at + (last.to - last.from) < now + LOOP_LOOKAHEAD) {
+        last = nextSegment(last, this.loop);
+        this.segments.push(last);
+        this.scheduleSegment(last);
+      }
+      // Alte Durchläufe vergessen (der aktuelle und die geplanten bleiben)
+      while (this.segments.length > 3 && this.segments[1].at + (this.segments[1].to - this.segments[1].from) < now - 1) {
+        this.clicked.delete(this.segments.shift()!);
+      }
+      this.sources = this.sources.filter((s) => s.end > now - 1);
+    }
+    if (this.metronomeOn && this.project) this.scheduleClicks(this.project, now + CLICK_LOOKAHEAD);
+  }
+
+  private scheduleSegment(seg: Segment): void {
+    if (!this.project) return;
+    for (const track of this.project.tracks) this.scheduleTrack(track, seg);
+  }
+
+  private scheduleTrack(track: Track, seg: Segment): void {
     const ch = this.channels.get(track.id);
     if (!ch) return;
     for (const c of track.clips) {
       const buf = this.buffers.get(c.bufferId);
-      if (!buf || c.start + c.duration <= from) continue;
-      const skip = Math.max(0, from - c.start);
+      const end = Math.min(c.start + c.duration, seg.to);
+      if (!buf || end <= seg.from || c.start >= seg.to) continue;
+      const skip = Math.max(0, seg.from - c.start);
+      const when = seg.at + Math.max(0, c.start - seg.from);
+      const dur = end - Math.max(c.start, seg.from);
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       src.connect(ch.input);
-      src.start(t0 + Math.max(0, c.start - from), c.offset + skip, c.duration - skip);
-      this.sources.push(src);
+      src.start(when, c.offset + skip, dur);
+      this.sources.push({ src, end: when + dur });
     }
   }
 
   stop(): void {
     if (this._playing) this.startPos = this.position();
     this.stopSources();
-    this.stopMetronome();
+    this.stopScheduler();
     this._playing = false;
+    this.loop = null;
+    this.segments = [];
+    this.clicked.clear();
   }
 
   seek(pos: number): void {
     this.startPos = Math.max(0, pos);
   }
 
+  private stopScheduler(): void {
+    if (this.scheduler !== null) clearInterval(this.scheduler);
+    this.scheduler = null;
+  }
+
   private stopSources(): void {
-    for (const s of this.sources) {
+    for (const { src } of this.sources) {
       try {
-        s.stop();
+        src.stop();
       } catch {
         /* schon gestoppt */
       }
-      s.disconnect();
+      src.disconnect();
     }
     this.sources = [];
   }
 
   // ---------- Metronom ----------
 
-  private metroProject: Project | null = null;
-
   /** Metronom live an/aus schalten, während die Wiedergabe läuft. */
   setMetronome(p: Project): void {
+    this.metronomeOn = p.metronome;
     if (!this._playing) return;
     if (p.metronome) {
-      if (this.metroTimer === null) this.startMetronome(p, this.position(), this.ctx.currentTime);
-    } else this.stopMetronome();
-  }
-
-  private startMetronome(p: Project, from: number, t0: number): void {
-    this.stopMetronome();
-    this.metroProject = p;
-    this.nextBeat = firstBeatIndex(from, p.bpm);
-    const startPos = from;
-    const tick = () => {
-      const proj = this.metroProject!;
-      const beatLen = 60 / proj.bpm;
-      const horizon = this.ctx.currentTime + 0.12;
-      for (;;) {
-        const when = t0 + (this.nextBeat * beatLen - startPos);
-        if (when > horizon) break;
-        if (when >= this.ctx.currentTime - 0.01) {
-          this.click(when, beatInBar(this.nextBeat, proj.beatsPerBar) === 0);
-        }
-        this.nextBeat++;
+      // Nur Klicks ab jetzt planen, nichts nachholen
+      const now = this.ctx.currentTime;
+      for (const seg of this.segments) {
+        const pos = Math.min(seg.to, seg.from + Math.max(0, now - seg.at));
+        this.clicked.set(seg, Math.max(0, firstBeatIndex(pos, p.bpm) - firstBeatIndex(seg.from, p.bpm)));
       }
-    };
-    tick();
-    this.metroTimer = window.setInterval(tick, 25);
+      this.pump();
+    }
   }
 
-  private stopMetronome(): void {
-    if (this.metroTimer !== null) clearInterval(this.metroTimer);
-    this.metroTimer = null;
+  private scheduleClicks(p: Project, horizon: number): void {
+    const beat = 60 / p.bpm;
+    for (const seg of this.segments) {
+      if (seg.at > horizon) break;
+      // Nur Schläge bis zum Horizont, damit ein offenes Segment (ohne Loop) endlich bleibt
+      const to = Math.min(seg.to, seg.from + (horizon - seg.at));
+      const first = firstBeatIndex(seg.from, p.bpm);
+      let done = this.clicked.get(seg) ?? 0;
+      for (let i = first + done; i * beat < to - 1e-9; i = first + ++done) {
+        const when = seg.at + (i * beat - seg.from);
+        if (when >= this.ctx.currentTime - 0.01) this.click(when, beatInBar(i, p.beatsPerBar) === 0);
+      }
+      this.clicked.set(seg, done);
+    }
   }
 
   /** Kurzer Klick, wie ein klassisches Studio-Metronom (Bar-Eins höher). */
@@ -316,18 +373,21 @@ export class AudioEngine {
     this.recorder = null;
   }
 
-  /** Startet Aufnahme + Wiedergabe. Mit countIn läuft vorher ein Takt Vorzähler. */
-  async startRecording(p: Project, from: number, countIn: boolean): Promise<void> {
+  /**
+   * Startet Aufnahme + Wiedergabe. preRoll Takte Vorlauf (Vorzähler bzw. Punch-Vorlauf),
+   * countIn klickt diesen Vorlauf ein, wenn das Metronom aus ist.
+   */
+  async startRecording(p: Project, from: number, preRollBars: number, countIn: boolean): Promise<void> {
     await this.openMic();
     this.recChunks = [];
     this.recFirstTime = 0;
     this._recording = true;
     this.recorder!.port.postMessage('start');
     const beat = 60 / p.bpm;
-    const pre = countIn ? beat * p.beatsPerBar : 0;
+    const pre = beat * p.beatsPerBar * preRollBars;
     this.play(p, from - pre);
     if (countIn && !p.metronome) {
-      for (let i = 0; i < p.beatsPerBar; i++) this.click(this.startCtxTime + i * beat, i === 0);
+      for (let i = 0; i < p.beatsPerBar * preRollBars; i++) this.click(this.startCtxTime + i * beat, i % p.beatsPerBar === 0);
     }
   }
 

@@ -39,6 +39,19 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - Grabber (Clips verschieben, auch zwischen Spuren) und Selector (Cursor setzen)
   - Slip/Grid (Einrasten auf Taktschläge), Clip am Cursor trennen, Clip löschen
   - Ein Finger scrollt, zwei Finger zoomen (Pinch), Strg+Mausrad zoomt am Desktop
+- **Timeline** im Stil von Pro Tools: Marker-Lineal über dem Takt-Lineal, links daneben die Tasten
+  **+** (Marker), **☰** (Memory Locations), **LOOP** und **PUNCH**
+  - **Loop-Bereich**: in der Taktzeile aufziehen (oder mit dem Selector über die Spuren), Enden mit dem Finger ziehen.
+    Blau = Auswahl, grün = Loop Playback, rot = Punch. Play zeigt bei aktivem Loop den Loop-Pfeil
+  - **Loop Playback** wiederholt den Bereich nahtlos (jeder Durchlauf wird sample-genau geplant), Metronom läuft mit
+  - **Punch-In**: Aufnahme nur im Loop-Bereich, mit einem Takt Vorlauf, stoppt am Bereichsende von selbst
+  - **Marker** (Memory Locations): an der aktuellen Position setzen, antippen springt hin, ziehen verschiebt,
+    lange drücken benennt um oder löscht; lange drücken auf eine leere Stelle setzt dort einen Marker
+  - **Abschnitte** (Intro, Strophe, Refrain …) als farbige Bereiche: lange auf den Loop-Bereich drücken oder in den
+    Memory Locations „+ Abschnitt aus Loop“. Antippen macht den Abschnitt zum Loop-Bereich
+  - alles wird mit Session und Backup gespeichert
+
+  ![Timeline mit Loop, Markern und Abschnitten](docs/timeline-phone.png)
 - **Mix-Fenster** im Konsolen-Look: Langhub-Fader mit dB-Skala, Pan-Drehregler, beleuchtete REC/SOLO/MUTE-Tasten,
   analoge VU-Meter mit echter Zeigerballistik und Peak-LED, Scribble-Strips (antippen zum Umbenennen), Master-Sektion
   - Doppeltipp auf Fader/Regler setzt auf 0 dB bzw. Mitte zurück
@@ -75,12 +88,16 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 | Strg/Cmd + E | Clip am Cursor trennen |
 | Entf / Backspace | Gewählten Clip löschen |
 | Enter / Pos1 | Zum Anfang |
+| L | Loop Playback an/aus |
+| M | Marker an der aktuellen Position |
+| , / . | Zum vorigen / nächsten Marker oder Abschnitt |
 
 ## Aufbau
 
 ```
 src/
   model.ts            Datenmodell (Session, Spuren, Clips)
+  timeline.ts         Loop-Bereich, Wiedergabe-Segmente, Marker und Abschnitte
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
   audio/export.ts     Offline-Mixdown und WAV-Encoder
@@ -96,6 +113,7 @@ src/
   ui/comp.ts          DYN-Modul mit GR-LEDs und große Dynamics-Ansicht
   ui/transport.ts     Obere Leiste mit Transport und Zähler
   ui/session.ts       Session-Menü
+  ui/locations.ts     Memory Locations (Marker- und Abschnittsliste)
 public/
   recorder-worklet.js AudioWorklet für die Aufnahme
   sw.js               Service Worker (Offline-Cache)
