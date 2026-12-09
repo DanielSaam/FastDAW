@@ -16,9 +16,19 @@ import {
   paramToNorm,
 } from '../fx/registry';
 import type { FxDef, FxParamDef, FxUnit } from '../fx/types';
-import type { Track } from '../model';
 import { confirmDialog } from './confirm';
 import { RotaryKnob } from './controls';
+
+/** Kennung des Racks auf der Summe (statt einer Spur-ID) */
+export const MASTER_RACK = 'master';
+
+/** Wem das Rack gehört: einer Spur oder der Master-Sektion */
+interface RackHost {
+  id: string;
+  name: string;
+  color: string;
+  fx: FxUnit[];
+}
 
 function screw(): string {
   return `<span class="screw" style="--r:${Math.floor(Math.random() * 180)}deg"></span>`;
@@ -80,7 +90,7 @@ class UnitView {
     },
   ) {
     this.el = document.createElement('div');
-    this.el.className = 'fx-unit';
+    this.el.className = def.wide ? 'fx-unit fx-wide' : 'fx-unit';
     this.el.style.setProperty('--plate', def.plate);
     this.el.style.setProperty('--ink', def.ink);
     this.el.innerHTML = `${screw()}${screw()}
@@ -255,11 +265,13 @@ export class FxPanel {
     this.el.classList.add('hidden');
   }
 
-  private track(): Track | undefined {
+  private track(): RackHost | undefined {
+    if (this.trackId === MASTER_RACK) return { id: MASTER_RACK, name: 'MASTER', color: '#ddd', fx: this.app.project.master.fx };
     return this.app.track(this.trackId);
   }
 
   private step(dir: number): void {
+    if (this.trackId === MASTER_RACK) return;
     const tracks = this.app.project.tracks;
     const i = tracks.findIndex((t) => t.id === this.trackId);
     if (i < 0 || !tracks.length) return;
@@ -327,6 +339,8 @@ export class FxPanel {
     this.colorEl.style.background = t.color;
     this.el.style.setProperty('--c', t.color);
     this.el.classList.toggle('rolling', this.app.engine.playing);
+    const master = t.id === MASTER_RACK;
+    this.el.classList.toggle('fx-master', master);
     const key = t.id + ':' + t.fx.map((u) => u.id).join(',');
     if (key !== this.key) {
       this.key = key;
@@ -334,13 +348,12 @@ export class FxPanel {
     }
     t.fx.forEach((u, i) => this.views.get(u.id)?.update(u, i, t.fx.length));
     const on = activeUnits(t.fx);
-    this.readout.textContent = t.fx.length
-      ? `${on}/${t.fx.length} IN · POST EQ/DYN · PRE FADER`
-      : 'INSERT · POST EQ/DYN · PRE FADER';
+    const where = master ? 'POST BUS COMP · PRE WIDTH' : 'POST EQ/DYN · PRE FADER';
+    this.readout.textContent = t.fx.length ? `${on}/${t.fx.length} IN · ${where}` : `INSERT · ${where}`;
   }
 
   /** Module und leere Plätze neu stecken (nur wenn sich Bestückung oder Reihenfolge ändern). */
-  private build(t: Track): void {
+  private build(t: RackHost): void {
     const old = this.views;
     this.views = new Map();
     this.slotsEl.innerHTML = '';

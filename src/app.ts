@@ -65,6 +65,8 @@ export class App {
     }
     this.ui.selectedTrackId = this.project.tracks[0]?.id ?? null;
     this.engine.sync(this.project);
+    // Bus-Kompressor und Limiter (AudioWorklet) nachladen; bis dahin ist der Master durchgeschaltet
+    void this.engine.loadMasterDsp().then(() => this.engine.sync(this.project));
     // Ohne Dialog in Chrome; bleibt es abgelehnt, fragen wir nach Aufnahme/Import erneut
     void this.ensurePersistent();
   }
@@ -143,6 +145,12 @@ export class App {
         if (this.status === msg) this.setStatus('', true);
       }, 4000);
     }
+    this.emit();
+  }
+
+  /** MONO-Abhörschalter der Master-Sektion (nur Lautsprecher, wird nicht gespeichert) */
+  toggleMono(): void {
+    this.engine.mono = !this.engine.mono;
     this.emit();
   }
 

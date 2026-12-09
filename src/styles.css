@@ -2635,3 +2635,440 @@ textarea {
     transform: rotate(360deg);
   }
 }
+
+/* ---------- Master-Sektion: Stufen, Peak/RMS-Meter, große Ansicht ---------- */
+
+.strip-master {
+  flex-basis: 236px;
+}
+
+.master-body {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  display: flex;
+  gap: 5px;
+}
+
+.master-procs {
+  flex: 0 0 96px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.master-procs .proc-row {
+  display: flex;
+  gap: 3px;
+}
+
+.master-procs .fx-module {
+  flex: 1;
+  height: 22px;
+}
+
+.master-procs .btn-mono {
+  flex: 1;
+  height: 22px;
+}
+
+.btn-mono {
+  --off: #3c3a2c;
+  --on: #f4e9b0;
+}
+
+.master-out {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.master-out .fader-section {
+  gap: 3px;
+  min-height: 0;
+}
+
+.master-out .fader {
+  width: 70px;
+}
+
+/* Taste einer Master-Stufe: schwarzes Feld mit LED, Name und Wert */
+.mb-mod {
+  position: relative;
+  width: 100%;
+  flex-shrink: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 3px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#111, #2a2a2a);
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.mb-mod:active {
+  transform: translateY(1px);
+}
+
+.mb-head {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  height: 14px;
+  font: bold 8px var(--font-ui);
+  letter-spacing: 0.5px;
+  color: #e8c97a;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.mb-head .led {
+  width: 5px;
+  height: 5px;
+  flex-shrink: 0;
+}
+
+.mb-head b {
+  margin-left: auto;
+  font: bold 9px var(--font-mono);
+  color: #63f0ff;
+}
+
+.mb-head .mb-gr {
+  margin-left: 2px;
+}
+
+.mb-mod.mb-out .mb-head b,
+.mb-mod.mb-out .gr-needle {
+  opacity: 0.55;
+}
+
+.led-red {
+  background: radial-gradient(circle at 35% 35%, #5a1c1a, #240605);
+}
+
+.led-red.on {
+  background: radial-gradient(circle at 35% 35%, #ffd0c8, #ff3b2f 55%, #a80c06);
+  box-shadow: 0 0 6px #ff3b2f;
+}
+
+/* GR-Zeigerinstrument */
+.gr-needle {
+  height: 44px;
+  padding: 2px;
+  background: linear-gradient(#111, #2a2a2a);
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+.gr-needle canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+}
+
+.gr-needle-big {
+  width: 100%;
+  height: 100%;
+  min-height: 64px;
+}
+
+/* Peak/RMS-LED-Ketten neben dem Master-Fader */
+.peak-meter {
+  flex: 0 0 26px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 2px;
+}
+
+.peak-meter canvas {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  border-radius: 2px;
+  box-shadow: inset 0 0 2px #000, 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.clip-row {
+  display: flex;
+  gap: 2px;
+  height: 12px;
+  padding: 1px;
+  border: 1px solid #000;
+  border-radius: 2px;
+  background: #050505;
+}
+
+.clip-row i {
+  flex: 1;
+  border-radius: 1px;
+  background: #3a1210;
+}
+
+.clip-row i.on {
+  background: #ff3b2f;
+  box-shadow: 0 0 5px #ff3b2f;
+}
+
+.peak-legend {
+  font: bold 6px/7px var(--font-ui);
+  color: #c9c3b0;
+  text-align: center;
+  letter-spacing: 0.3px;
+}
+
+/* Große Ansicht: Stufen von links nach rechts im Signalfluss */
+.master-panel {
+  width: min(980px, 100%);
+}
+
+.master-readout {
+  margin-left: auto;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  font-size: 12px;
+  line-height: 24px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.master-flow {
+  display: flex;
+  align-items: stretch;
+  gap: 2px;
+  min-height: 0;
+  padding: 8px;
+  overflow-x: auto;
+}
+
+.ms-sec {
+  flex: 0 0 auto;
+  padding: 0 6px 6px;
+}
+
+.ms-sec .eq-band-label {
+  margin: 0 -6px;
+  font: bold 11px/20px var(--font-ui);
+  letter-spacing: 2px;
+  text-align: center;
+  color: #fff;
+  background: var(--band);
+  border-bottom: 1px solid #000;
+}
+
+.ms-sec.ms-out .eq-band-label {
+  filter: saturate(0.3) brightness(0.8);
+}
+
+.ms-knobs {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-end;
+  gap: 2px 4px;
+}
+
+.ms-comp {
+  flex: 1 1 auto;
+}
+
+.ms-comp-body {
+  flex: 1;
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+.ms-needle {
+  flex: 0 0 150px;
+  display: flex;
+  max-height: 130px;
+}
+
+.ms-needle {
+  align-items: center;
+}
+
+.ms-needle .gr-needle {
+  width: 100%;
+  height: auto;
+  min-height: 0;
+  aspect-ratio: 1.7;
+}
+
+.ms-comp-body .ms-knobs {
+  align-self: center;
+}
+
+.ms-comp .ms-knobs {
+  max-width: 330px;
+}
+
+.ms-in,
+.ms-mono {
+  width: 100%;
+  height: 34px;
+  margin-top: auto;
+}
+
+.ms-mono {
+  margin-top: 0;
+}
+
+.ms-in span,
+.ms-mono span {
+  line-height: 26px;
+  font-size: 12px;
+}
+
+.ms-limit-body {
+  display: flex;
+  gap: 8px;
+}
+
+.ms-limit .ms-knobs {
+  flex-direction: column;
+  flex-wrap: nowrap;
+}
+
+.ms-limit-gr {
+  width: 14px;
+  flex-direction: column-reverse;
+  margin-left: 16px;
+}
+
+.ms-limit-gr i {
+  position: relative;
+}
+
+.ms-limit-gr i::before {
+  content: attr(data-db);
+  position: absolute;
+  right: 18px;
+  top: 50%;
+  transform: translateY(-50%);
+  font: 9px var(--font-mono);
+  color: #c9c3b0;
+}
+
+.ms-arrow {
+  align-self: center;
+  color: #8b8f96;
+  font-size: 18px;
+}
+
+.ms-fx {
+  flex: 0 0 52px;
+  align-self: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding: 10px 4px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#2a2c2f, #17181a);
+  box-shadow: 0 2px 0 #0a0a0a, inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  font: bold 10px var(--font-ui);
+  color: #f0b45a;
+  letter-spacing: 1px;
+}
+
+.ms-fx b {
+  color: #e8e2cf;
+}
+
+.fx-master .eq-nav {
+  display: none;
+}
+
+@media (max-height: 480px) {
+  .strip-master {
+    flex-basis: 196px;
+  }
+
+  .master-procs {
+    flex-basis: 84px;
+  }
+
+  .master-out .fader {
+    width: 62px;
+  }
+
+  .master-flow {
+    padding: 5px;
+  }
+
+  .ms-needle {
+    flex-basis: 120px;
+  }
+
+  .ms-in,
+  .ms-mono {
+    height: 28px;
+  }
+
+  .ms-in span,
+  .ms-mono span {
+    line-height: 20px;
+  }
+}
+
+@media (max-height: 380px) {
+  .gr-needle {
+    height: 36px;
+  }
+
+  .master-procs {
+    gap: 3px;
+  }
+
+  .master-procs .fx-module,
+  .master-procs .btn-mono {
+    height: 20px;
+  }
+
+  .mb-head {
+    height: 12px;
+  }
+}
+
+/* Doppelt breite Frontplatte (z. B. PROGRAM EQ): Regler in drei Spalten */
+.fx-unit.fx-wide {
+  flex-basis: 285px;
+}
+
+.fx-wide .fx-ctrls {
+  grid-template-columns: repeat(3, 1fr);
+}
+
+.fx-wide .fx-switches {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.fx-wide .fx-switch-row {
+  gap: 2px;
+}
+
+.fx-wide .fx-opt {
+  padding: 1px;
+}
+
+.fx-wide .fx-opt span {
+  font-size: 8px;
+}
+
+.fx-wide .fx-switch-label {
+  font-size: 8px;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}

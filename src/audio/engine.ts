@@ -1,8 +1,10 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
+import { createMaster } from '../master';
 import { type Project, type Track, dbToGain, isAudible } from '../model';
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
+import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
 
@@ -33,8 +35,13 @@ export interface RecordResult {
 
 export class AudioEngine {
   readonly ctx: AudioContext;
-  readonly master: GainNode;
+  /** Master-Sektion: Summe aller Kanäle bis zum Ausgang (Bus-Kompressor, Rack, Breite, Fader, Limiter) */
+  readonly bus: MasterChain;
+  /** Abgriff hinter dem Limiter, links/rechts: genau das, was auch im Export landet */
   readonly masterMeters: [AnalyserNode, AnalyserNode];
+  /** MONO-Abhörschalter: nur Lautsprecher, nicht Meter oder Export */
+  private monoCheck: Insert;
+  private _mono = false;
   readonly inputMeter: AnalyserNode;
   readonly buffers = new Map<string, AudioBuffer>();
 
@@ -68,12 +75,15 @@ export class AudioEngine {
 
   constructor() {
     this.ctx = new AudioContext({ latencyHint: 'interactive' });
-    this.master = this.ctx.createGain();
+    this.bus = new MasterChain(this.ctx, createMaster(), 0);
+    this.monoCheck = new Insert(this.ctx);
+    this.monoCheck.setProc(new StereoMatrix(this.ctx, 0));
+    this.bus.output.connect(this.monoCheck.input);
+    this.monoCheck.output.connect(this.ctx.destination);
     const split = this.ctx.createChannelSplitter(2);
     const l = this.makeAnalyser();
     const r = this.makeAnalyser();
-    this.master.connect(this.ctx.destination);
-    this.master.connect(split);
+    this.bus.output.connect(split);
     split.connect(l, 0);
     split.connect(r, 1);
     this.masterMeters = [l, r];
@@ -88,6 +98,20 @@ export class AudioEngine {
     a.fftSize = 1024;
     a.smoothingTimeConstant = 0;
     return a;
+  }
+
+  /** Lädt Bus-Kompressor und Limiter (AudioWorklet). Bis dahin sind beide durchgeschaltet. */
+  async loadMasterDsp(): Promise<void> {
+    if (await loadMasterDsp(this.ctx)) this.bus.attachDsp();
+  }
+
+  get mono(): boolean {
+    return this._mono;
+  }
+
+  set mono(on: boolean) {
+    this._mono = on;
+    this.monoCheck.set(on, true);
   }
 
   get playing(): boolean {
@@ -156,7 +180,7 @@ export class AudioEngine {
       ch.pan.pan.setTargetAtTime(t.pan, now, 0.01);
       ch.mute.gain.setTargetAtTime(isAudible(p, t) ? 1 : 0, now, 0.005);
     }
-    this.master.gain.setTargetAtTime(dbToGain(p.masterDb), this.ctx.currentTime, 0.01);
+    this.bus.apply(p.master, p.masterDb);
   }
 
   private createChannel(t: Track): Channel {
@@ -171,7 +195,7 @@ export class AudioEngine {
     const preEq = t.comp.preEq;
     wireDynamics(input, eq, comp, preEq, fx.input);
     fx.output.connect(fader);
-    fader.connect(mute).connect(pan).connect(this.master);
+    fader.connect(mute).connect(pan).connect(this.bus.input);
     mute.connect(meter);
     const ch: Channel = { input, eq, comp, preEq, fx, fader, mute, pan, meter };
     this.channels.set(t.id, ch);

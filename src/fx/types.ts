@@ -57,5 +57,7 @@ export interface FxDef {
   params: FxParamDef[];
   /** Zierde auf der Frontplatte: 'reels' = zwei Bandspulen, die bei Wiedergabe laufen */
   deco?: 'reels';
+  /** Doppelt breite Frontplatte (belegt optisch zwei Plätze, Regler in drei Spalten) */
+  wide?: boolean;
   create(ctx: BaseAudioContext): FxProcessor;
 }

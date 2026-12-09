@@ -85,6 +85,24 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - wirkt live, im Bounce to Disk und wird mit Session und Backup gespeichert
 
   ![FX-Rack](docs/fx-phone.png)
+- **Master-Sektion** im Master-Kanalzug, Stufen in Signalfluss-Reihenfolge:
+  Summe → **BUS COMP** → **FX-Rack** → **WIDTH** → Master-Fader → **LIMIT** → Meter/Export → MONO → Lautsprecher
+  - **Bus-Kompressor** im Stil der klassischen Konsolen-Bus-Kompressoren: Ratio 2/4/10, Attack 0,1–30 ms,
+    Release 0,1/0,3/0,6/1,2 s und AUTO (programmabhängig: schnell nach kurzen Spitzen, langsam nach Dauerkompression),
+    Threshold, Make-up, stereo-gekoppelt, GR-Zeigerinstrument im Kanalzug und groß in der Master-Ansicht
+  - **FX-Rack auf der Summe** (dieselben Module wie auf den Spuren), dazu neu **PROGRAM EQ**: Röhren-Programm-EQ mit
+    Bass-Boost/Atten (20/30/60/100 Hz, inkl. Boost-und-Atten-Trick), Höhen-Boost mit Bandbreite und Höhen-Absenkung;
+    doppelt breite Frontplatte, steht auch auf den Spuren zur Verfügung
+  - **Stereobreite** über Mitte/Seite von MONO (0 %) bis doppelt breit (200 %)
+  - **MONO**-Abhörschalter: nur Lautsprecher, nicht in Meter und Export, wird nicht gespeichert
+  - **Limiter** mit Vorausschau (1,5 ms) und GAIN/CEILING: nichts kommt über die Decke, im Export garantiert
+  - **Peak/RMS-LED-Ketten** neben dem Master-Fader (Balken = RMS, Einzel-LED = Spitze mit Haltezeit) und je eine
+    **CLIP**-LED, die bis zum Antippen leuchtet; Meter und VUs zeigen genau das, was exportiert wird
+  - Kompressor sitzt vor dem Fader (Fader ändert die Verdichtung nicht), Limiter dahinter (fängt alles für den Export ab)
+  - überbrückte Stufen rechnen nicht; alles wirkt live und im Bounce to Disk und wird mit Session und Backup gespeichert
+
+  ![Master-Sektion](docs/master-phone.png)
+  ![Master-Ansicht](docs/master-panel-phone.png)
 - **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -119,11 +137,16 @@ src/
   audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
   audio/compchain.ts  Kanal-Kompressor und Verdrahtung PRE/POST EQ (live und offline)
   audio/fxrack.ts     FX-Rack: Module verketten, Bypass ohne Rechenzeit (live und offline)
+  audio/masterchain.ts Master-Sektion als Web-Audio-Kette, Inserts mit Bypass, Stereo-Matrix
+  audio/masterdsp.ts  Bus-Kompressor und Limiter (Sample für Sample, testbar)
+  audio/master-worklet.ts AudioWorklet um masterdsp.ts (Vite bündelt ihn als eigenes Skript)
+  master.ts           Master-Sektion: Datenmodell, Regelbereiche, Kennlinie, Breiten-Matrix
   comp.ts             Kompressor-Regelbereiche, Kennlinie, GR-Stufen
   fx/registry.ts      Liste aller Effekte, Rack-Logik (Einsetzen, Verschieben, Laden)
   fx/types.ts         Schnittstelle eines Effekts (FxDef)
   fx/tape.ts          TAPE 24
   fx/tube.ts          TUBE DRIVE
+  fx/progeq.ts        PROGRAM EQ
   fx/shaper.ts        Sättigungskennlinien
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
   storage/db.ts       IndexedDB
@@ -132,6 +155,7 @@ src/
   ui/mix.ts           Mix-Fenster (Konsole)
   ui/eq.ts            EQ-Modul im Kanalzug und große EQ-Ansicht
   ui/comp.ts          DYN-Modul mit GR-LEDs und große Dynamics-Ansicht
+  ui/master.ts        Master-Stufen im Kanalzug, GR-Zeiger, Peak/RMS-Meter, Master-Ansicht
   ui/fx.ts            FX-Taste im Kanalzug und Rack-Fenster (Frontplatten aus der Parameterliste)
   ui/transport.ts     Obere Leiste mit Transport und Zähler
   ui/session.ts       Session-Menü
@@ -176,6 +200,9 @@ Kompressor werden aus der Kette genommen und rechnen nicht mit. Meter werden nur
 FX-Module rechnen mit 4-fachem Oversampling (gegen Aliasing bei der Sättigung) und sind darum teurer: 16 Spuren mit
 je einem eingeschalteten TAPE 24 kamen auf 14 % eines Desktop-Kerns, dieselben 16 Spuren mit überbrücktem TAPE auf
 4 % (ohne Rack gleich viel). Ein Sättigungsmodul kostet also grob so viel wie ein voll eingestellter Kanalzug.
+
+Die Master-Sektion fällt kaum ins Gewicht (Offline-Render, Anteil eines Desktop-Kerns): alles aus 0,3 %, Bus-Kompressor
+0,6 %, Limiter 0,5 %, alle Stufen inklusive PROGRAM EQ 1,1 %.
 
 ## Bekannte Grenzen
 
