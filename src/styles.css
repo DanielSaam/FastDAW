@@ -1084,6 +1084,10 @@ button {
   color: #8fd8e0;
   letter-spacing: 1px;
   pointer-events: none;
+  /* Dunkles Feld hinter der Schrift, damit die Kurve sie nicht überdeckt */
+  padding: 0 3px 0 2px;
+  border-radius: 2px;
+  background: rgba(6, 11, 12, 0.85);
 }
 
 .eq-module-label .led {
@@ -1496,6 +1500,11 @@ button {
     height: 26px;
   }
 
+  /* Der Fader nimmt den Rest; lieber kürzer als einen abgeschnittenen Kanalzug */
+  .fader-section {
+    min-height: 64px;
+  }
+
   .eq-body {
     padding: 5px;
     gap: 5px;
@@ -1530,6 +1539,66 @@ button {
 
   .counter-main {
     font-size: 19px;
+  }
+}
+
+/* Sehr wenig Höhe (Handys mit hoher Pixeldichte, Browserleiste sichtbar):
+   alles noch etwas enger, damit der ganze Kanalzug inkl. Scribble-Strip sichtbar bleibt */
+@media (max-height: 380px) {
+  .strip {
+    gap: 2px;
+    padding-top: 11px;
+    padding-bottom: 4px;
+  }
+
+  .vu {
+    height: 34px;
+  }
+
+  /* Master hat Platz genug; schmale Doppel-VUs sonst unleserlich */
+  .strip-master .vu {
+    height: 42px;
+  }
+
+  .eq-module {
+    height: 20px;
+    padding: 2px;
+  }
+
+  .eq-module-label {
+    top: 3px;
+  }
+
+  .knob {
+    transform: scale(0.72);
+    margin: -8px 0 -10px;
+  }
+
+  .hw-btn {
+    height: 20px;
+  }
+
+  .hw-btn span {
+    line-height: 12px;
+  }
+
+  .lcd-small {
+    font-size: 10px;
+    padding: 0;
+  }
+
+  .scribble {
+    padding: 2px;
+  }
+
+  .scribble input,
+  .master-plate {
+    height: 18px;
+    line-height: 18px;
+  }
+
+  .fader-section {
+    min-height: 56px;
   }
 }
 
