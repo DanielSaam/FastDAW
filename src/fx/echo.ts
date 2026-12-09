@@ -133,6 +133,7 @@ export const ECHO: FxDef = {
   name: 'TAPE ECHO',
   short: 'ECHO',
   description: 'Bandecho: dumpfer werdende Wiederholungen, Wow/Flutter, Tempo-Sync',
+  category: 'space',
   plate: '#6b7a5a',
   ink: '#f1ecd8',
   wide: true,

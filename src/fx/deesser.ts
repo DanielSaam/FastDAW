@@ -10,6 +10,7 @@ export const DEESSER: FxDef = {
   name: 'DE-ESSER',
   short: 'DE-ESS',
   description: 'De-Esser: zähmt S- und Zischlaute im Gesang, mit LISTEN zum Suchen',
+  category: 'dyn',
   plate: '#2e4756',
   ink: '#eef3f4',
   meter: 'leds',

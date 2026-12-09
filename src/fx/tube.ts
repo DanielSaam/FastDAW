@@ -58,6 +58,7 @@ export const TUBE: FxDef = {
   name: 'TUBE DRIVE',
   short: 'TUBE',
   description: 'Röhren-Sättigung: warme Obertöne, mit Mischregler für Parallel-Betrieb',
+  category: 'color',
   plate: '#3a2f28',
   ink: '#f0c987',
   params: [

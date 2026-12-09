@@ -10,6 +10,7 @@ export const GATE: FxDef = {
   name: 'NOISE GATE',
   short: 'GATE',
   description: 'Noise Gate: schließt in Pausen, für Drums und Mikros, mit Key-Filter',
+  category: 'dyn',
   plate: '#24313b',
   ink: '#e6ecef',
   wide: true,

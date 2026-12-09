@@ -107,6 +107,7 @@ export const REVERB: FxDef = {
   name: 'PLATE · SPRING',
   short: 'VERB',
   description: 'Hall: Platte, Feder oder Raum. Am besten auf einem AUX-Return mit MIX 100 %',
+  category: 'space',
   plate: '#2f3a44',
   ink: '#d8e4ee',
   wide: true,

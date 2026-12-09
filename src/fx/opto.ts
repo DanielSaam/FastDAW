@@ -10,6 +10,7 @@ export const OPTO: FxDef = {
   name: 'OPTO LEVELER',
   short: 'OPTO',
   description: 'Opto-Kompressor: weich und programmabhängig, für Gesang und Bass',
+  category: 'dyn',
   plate: '#b4b6b3',
   ink: '#1d1e1f',
   wide: true,

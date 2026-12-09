@@ -5,12 +5,13 @@
 import type { App } from '../app';
 import { AUX_COLORS, AUX_COUNT, AUX_LETTERS } from '../aux';
 import {
-  FX_REGISTRY,
+  FX_CATEGORIES,
   MAX_FX,
   activeUnits,
   createUnit,
   defaultParams,
   formatParam,
+  fxByCategory,
   fxDef,
   moveUnit,
   paramFromNorm,
@@ -275,10 +276,13 @@ export class FxPanel {
           <div class="fx-rail"></div>
         </div>
         <div class="fx-picker hidden">
-          <div class="fx-picker-box">
-            <div class="fx-picker-title">EFFEKT EINSETZEN</div>
+          <div class="fx-picker-box" role="dialog" aria-label="Effekt einsetzen">
+            <div class="fx-picker-head">
+              <div class="fx-picker-title">EFFEKT EINSETZEN</div>
+              <div class="fx-picker-where"></div>
+              <button class="eq-close fx-picker-cancel" aria-label="Abbrechen">✕</button>
+            </div>
             <div class="fx-picker-list"></div>
-            <button class="hw-flat fx-picker-cancel">Abbrechen</button>
           </div>
         </div>
       </div>`;
@@ -294,17 +298,28 @@ export class FxPanel {
     for (const b of this.el.querySelectorAll<HTMLButtonElement>('.eq-nav')) {
       b.onclick = () => this.step(Number(b.dataset.dir));
     }
+    // Auswahl als Raster: eine Spalte je Kategorie, die Kacheln füllen die Höhe (große Tippflächen)
     const list = this.el.querySelector<HTMLElement>('.fx-picker-list')!;
-    for (const def of FX_REGISTRY) {
-      const b = document.createElement('button');
-      b.className = 'fx-pick';
-      b.style.setProperty('--plate', def.plate);
-      b.style.setProperty('--ink', def.ink);
-      b.innerHTML = '<b></b><span></span>';
-      b.querySelector('b')!.textContent = def.name;
-      b.querySelector('span')!.textContent = def.description;
-      b.onclick = () => this.insert(def.type);
-      list.append(b);
+    for (const cat of FX_CATEGORIES) {
+      const col = document.createElement('div');
+      col.className = 'fx-picker-col';
+      const head = document.createElement('div');
+      head.className = 'fx-picker-cat';
+      head.textContent = cat.label;
+      col.append(head);
+      for (const def of fxByCategory(cat.id)) {
+        const b = document.createElement('button');
+        b.className = 'fx-pick';
+        if (def.skin) b.classList.add(`fx-skin-${def.skin}`);
+        b.style.setProperty('--plate', def.plate);
+        b.style.setProperty('--ink', def.ink);
+        b.innerHTML = `${screw()}${screw()}<b class="fx-pick-name"></b><small class="fx-pick-desc"></small>`;
+        b.querySelector('.fx-pick-name')!.textContent = def.name;
+        b.querySelector('.fx-pick-desc')!.textContent = def.description;
+        b.onclick = () => this.insert(def.type);
+        col.append(b);
+      }
+      list.append(col);
     }
     this.el.querySelector<HTMLButtonElement>('.fx-picker-cancel')!.onclick = () => this.showPicker(false);
     this.picker.addEventListener('pointerdown', (e) => {
@@ -365,6 +380,8 @@ export class FxPanel {
 
   private showPicker(on: boolean): void {
     this.picker.classList.toggle('hidden', !on);
+    const t = on ? this.track() : undefined;
+    if (t) this.picker.querySelector('.fx-picker-where')!.textContent = `${t.name} · PLATZ ${t.fx.length + 1} VON ${MAX_FX}`;
   }
 
   private insert(type: string): void {

@@ -2,7 +2,7 @@
 //
 // Neuer Effekt: Datei mit einer FxDef anlegen (siehe tape.ts) und hier in FX_REGISTRY eintragen.
 // Die Reihenfolge hier ist die Reihenfolge in der Auswahlliste.
-import type { FxDef, FxParamDef, FxUnit } from './types';
+import type { FxCategory, FxDef, FxParamDef, FxUnit } from './types';
 import { TAPE } from './tape';
 import { TUBE } from './tube';
 import { PROGEQ } from './progeq';
@@ -14,9 +14,21 @@ import { DEESSER } from './deesser';
 import { CHORUS } from './chorus';
 import { GATE } from './gate';
 
-export type { FxDef, FxParamDef, FxUnit } from './types';
+export type { FxCategory, FxDef, FxParamDef, FxUnit } from './types';
 
 export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, TAPE, TUBE, PROGEQ, CHORUS, REVERB, ECHO];
+
+/** Spalten der Auswahlliste, in dieser Reihenfolge */
+export const FX_CATEGORIES: readonly { id: FxCategory; label: string }[] = [
+  { id: 'dyn', label: 'DYNAMIK' },
+  { id: 'color', label: 'EQ & SÄTTIGUNG' },
+  { id: 'space', label: 'MODULATION & RAUM' },
+];
+
+/** Effekte einer Spalte in Registry-Reihenfolge */
+export function fxByCategory(cat: FxCategory): FxDef[] {
+  return FX_REGISTRY.filter((d) => d.category === cat);
+}
 
 /** Plätze im Rack einer Spur */
 export const MAX_FX = 6;
