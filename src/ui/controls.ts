@@ -405,3 +405,89 @@ export class LedMeter {
     LedMeter.STEPS.forEach((s, i) => this.leds[i].classList.toggle('on', db >= s));
   }
 }
+
+// ---------- EQ-Drehregler mit farbiger Kappe ----------
+
+export interface RotaryOptions {
+  label: string;
+  /** Kappenfarbe (Farbcode des Bandes) */
+  color: string;
+  size?: 'lg' | 'sm';
+  /** Startwert (0…1) für Doppeltipp */
+  def: number;
+  /** Mittenrastung bei 0.5 (Gain-Regler) */
+  detent?: boolean;
+  /** Beschriftung links/rechts unter dem Knopf */
+  ends?: [string, string];
+}
+
+/**
+ * Drehregler mit normiertem Wert 0…1. Die Umrechnung in Hz/dB/Q macht der Aufrufer, damit
+ * derselbe Knopf für lineare und logarithmische Regelwege taugt.
+ */
+export class RotaryKnob {
+  readonly el: HTMLElement;
+  private cap: HTMLElement;
+  private value = 0;
+  onChange: (n: number) => void = () => {};
+  /** Wird beim Anfassen/Loslassen gerufen, z. B. um den Wert groß anzuzeigen */
+  onTouch: (active: boolean) => void = () => {};
+
+  constructor(opts: RotaryOptions) {
+    this.el = document.createElement('div');
+    this.el.className = `rotary rotary-${opts.size ?? 'lg'}`;
+    this.el.style.setProperty('--cap', opts.color);
+    const ticks = Array.from({ length: 11 }, (_, i) => {
+      const a = (-135 + i * 27) * (Math.PI / 180);
+      const r1 = 21, r2 = i % 5 === 0 ? 25 : 23.5;
+      return `<line x1="${26 + Math.sin(a) * r1}" y1="${26 - Math.cos(a) * r1}" x2="${26 + Math.sin(a) * r2}" y2="${26 - Math.cos(a) * r2}"/>`;
+    }).join('');
+    const [l, r] = opts.ends ?? ['', ''];
+    this.el.innerHTML = `
+      <div class="rotary-body">
+        <svg class="rotary-ticks" viewBox="0 0 52 52">${ticks}</svg>
+        <div class="rotary-skirt"><div class="rotary-cap"><i></i></div></div>
+      </div>
+      <div class="rotary-legend"><span>${l}</span><b>${opts.label}</b><span>${r}</span></div>`;
+    this.cap = this.el.querySelector('.rotary-skirt')!;
+
+    let startY = 0;
+    let startX = 0;
+    let startV = 0;
+    const area = this.el.querySelector<HTMLElement>('.rotary-body')!;
+    area.addEventListener('pointerdown', (e) => {
+      area.setPointerCapture(e.pointerId);
+      startY = e.clientY;
+      startX = e.clientX;
+      startV = this.value;
+      this.el.classList.add('touched');
+      this.onTouch(true);
+    });
+    area.addEventListener('pointermove', (e) => {
+      if (!area.hasPointerCapture(e.pointerId)) return;
+      // Voller Regelweg über ~180 px; mit Shift (Maus) viermal feiner
+      const d = ((startY - e.clientY + (e.clientX - startX)) / 180) * (e.shiftKey ? 0.25 : 1);
+      let v = Math.min(1, Math.max(0, startV + d));
+      if (opts.detent && Math.abs(v - 0.5) < 0.025) v = 0.5;
+      this.set(v, true);
+    });
+    const end = (e: PointerEvent) => {
+      if (area.hasPointerCapture(e.pointerId)) area.releasePointerCapture(e.pointerId);
+      this.el.classList.remove('touched');
+      this.onTouch(false);
+    };
+    area.addEventListener('pointerup', end);
+    area.addEventListener('pointercancel', end);
+    onDoubleTap(area, () => this.set(opts.def, true));
+  }
+
+  get norm(): number {
+    return this.value;
+  }
+
+  set(n: number, emit = false): void {
+    this.value = n;
+    this.cap.style.transform = `rotate(${(n - 0.5) * 270}deg)`;
+    if (emit) this.onChange(n);
+  }
+}

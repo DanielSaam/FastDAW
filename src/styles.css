@@ -1047,6 +1047,386 @@ button {
   margin-top: 4px;
 }
 
+/* --- Kanal-EQ: Mini-Display im Kanalzug --- */
+
+.eq-module {
+  position: relative;
+  width: 100%;
+  height: 38px;
+  flex-shrink: 0;
+  padding: 3px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#111, #2a2a2a);
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.eq-module canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  background: radial-gradient(ellipse at 50% 40%, #0f2125, #060b0c);
+}
+
+.eq-module:active {
+  transform: translateY(1px);
+}
+
+.eq-module-label {
+  position: absolute;
+  left: 5px;
+  top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font: bold 8px var(--font-ui);
+  color: #8fd8e0;
+  letter-spacing: 1px;
+  pointer-events: none;
+}
+
+.eq-module-label .led {
+  width: 5px;
+  height: 5px;
+}
+
+.eq-module.eq-out canvas {
+  opacity: 0.6;
+}
+
+.led-green {
+  background: radial-gradient(circle at 35% 35%, #2c5a33, #0c2410);
+}
+
+.led-green.on {
+  background: radial-gradient(circle at 35% 35%, #d4ffd8, #2bea4c 55%, #0b8a1f);
+  box-shadow: 0 0 6px #2bea4c;
+}
+
+/* --- EQ-Drehregler mit farbiger Kappe --- */
+
+.rotary {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.rotary-body {
+  position: relative;
+  width: 60px;
+  height: 60px;
+  touch-action: none;
+}
+
+.rotary-sm .rotary-body {
+  width: 48px;
+  height: 48px;
+}
+
+.rotary-ticks {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  stroke: #e8e2cf;
+  stroke-width: 1.2;
+}
+
+.rotary-skirt {
+  position: absolute;
+  inset: 17%;
+  border-radius: 50%;
+  /* Schwarzer, geriffelter Knopfkörper */
+  background: repeating-conic-gradient(#0c0c0c 0 8deg, #262626 8deg 16deg);
+  box-shadow: 0 3px 5px rgba(0, 0, 0, 0.7), 0 0 0 1px #000;
+}
+
+.rotary-cap {
+  position: absolute;
+  inset: 14%;
+  border-radius: 50%;
+  /* Farbige Kunststoffkappe mit Glanzpunkt */
+  background:
+    radial-gradient(circle at 38% 28%, rgba(255, 255, 255, 0.55), transparent 45%),
+    radial-gradient(circle at 50% 50%, var(--cap), color-mix(in srgb, var(--cap) 55%, #000) 95%);
+  box-shadow: inset 0 -1px 2px rgba(0, 0, 0, 0.5), 0 1px 1px #000;
+}
+
+.rotary-cap i {
+  position: absolute;
+  left: 50%;
+  top: 0;
+  width: 2px;
+  height: 42%;
+  margin-left: -1px;
+  background: #f4f4f0;
+  border-radius: 1px;
+  box-shadow: 0 0 1px #000;
+}
+
+.rotary.touched .rotary-skirt {
+  box-shadow: 0 0 0 2px rgba(99, 240, 255, 0.6), 0 3px 5px rgba(0, 0, 0, 0.7);
+}
+
+.rotary-legend {
+  display: flex;
+  justify-content: space-between;
+  width: 100%;
+  min-width: 48px;
+  margin-top: -4px;
+  font: bold 8px var(--font-ui);
+  color: #e8e2cf;
+  letter-spacing: 1px;
+}
+
+.rotary-legend span {
+  color: #9aa0a8;
+  font-weight: normal;
+  letter-spacing: 0;
+}
+
+/* --- Große EQ-Ansicht --- */
+
+.eq-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 15;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 8px;
+  background: rgba(0, 0, 0, 0.55);
+}
+
+.eq-panel {
+  width: min(1000px, 100%);
+  max-height: 100%;
+  display: flex;
+  flex-direction: column;
+  border: 1px solid #000;
+  border-radius: 4px;
+  overflow: hidden;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 2px),
+    linear-gradient(#4d535a, #3b4046);
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.7), inset 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+.eq-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  flex-shrink: 0;
+  padding: 0 4px 0 6px;
+  background: linear-gradient(#17181a, #2b2d31);
+  border-bottom: 1px solid #000;
+}
+
+.eq-nav,
+.eq-close {
+  width: 44px;
+  height: 36px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#3a3d42, #232528);
+  color: #e8e2cf;
+  font-size: 14px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.eq-close {
+  margin-left: auto;
+  font-size: 18px;
+}
+
+.eq-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 130px;
+  height: 30px;
+  padding: 0 10px 0 6px;
+  border-radius: 2px;
+  background: radial-gradient(ellipse at 50% 30%, #d8f27a, #a9cc3c 70%, #87a82a);
+  box-shadow: inset 0 0 4px rgba(0, 0, 0, 0.45);
+  font: bold 14px var(--font-mono);
+  color: #1d2a0b;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.eq-color {
+  width: 8px;
+  height: 18px;
+  border-radius: 1px;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.5);
+}
+
+.eq-model {
+  margin-left: 8px;
+  color: #c9b27c;
+  font: bold 11px Georgia, serif;
+  letter-spacing: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.eq-body {
+  display: flex;
+  min-height: 0;
+  gap: 8px;
+  padding: 8px;
+}
+
+.eq-side {
+  flex: 0 0 220px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.eq-screen {
+  flex: 1;
+  min-height: 90px;
+  padding: 3px;
+  border-radius: 3px;
+  background: linear-gradient(#111, #2a2a2a);
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.eq-screen canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border-radius: 2px;
+  background: radial-gradient(ellipse at 50% 40%, #0f2125, #060b0c);
+}
+
+.eq-readout {
+  height: 26px;
+  font-size: 13px;
+  line-height: 20px;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.eq-side-btns {
+  display: flex;
+  gap: 6px;
+}
+
+.eq-side-btns .hw-btn {
+  flex: 1;
+  height: 40px;
+}
+
+.eq-side-btns .hw-btn span {
+  line-height: 32px;
+  font-size: 12px;
+}
+
+.btn-eqin {
+  --off: #14401c;
+  --on: #39f05a;
+}
+
+.btn-flat {
+  --off: #8d8f92;
+  --on: #8d8f92;
+}
+
+.btn-bell {
+  --off: #2a3348;
+  --on: #e8eef9;
+  width: 58px;
+}
+
+.eq-bands {
+  flex: 1;
+  display: flex;
+  gap: 3px;
+  min-width: 0;
+}
+
+.eq-band {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  padding-bottom: 6px;
+  background: rgba(0, 0, 0, 0.15);
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  border-radius: 3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.eq-band-label {
+  align-self: stretch;
+  height: 20px;
+  font: bold 11px/20px var(--font-ui);
+  letter-spacing: 2px;
+  text-align: center;
+  color: #fff;
+  /* Farbcode des Bandes als lackierter Streifen */
+  background: color-mix(in srgb, var(--band) 85%, #000);
+  border-bottom: 1px solid #000;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.6);
+}
+
+.eq-band-ctrls {
+  flex: 1;
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-content: flex-start;
+  gap: 4px 6px;
+  padding: 0 4px;
+}
+
+.eq-knob {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.eq-value {
+  min-width: 54px;
+  padding: 1px 3px;
+  border-radius: 2px;
+  background: var(--lcd-bg);
+  color: var(--vfd);
+  font: 10px var(--font-mono);
+  text-align: center;
+  white-space: nowrap;
+  box-shadow: inset 0 1px 2px #000;
+}
+
+.eq-panel.eq-out .eq-band {
+  opacity: 0.55;
+}
+
+/* Gain-Regler oben über die ganze Breite, kleine Regler darunter nebeneinander */
+.eq-band-ctrls > .eq-knob:first-child {
+  flex-basis: 100%;
+}
+
+.eq-band-ctrls > .btn-bell {
+  align-self: center;
+  height: 32px;
+}
+
+.eq-band-ctrls > .btn-bell span {
+  line-height: 24px;
+}
+
 /* Wenig Höhe (Handy quer): Kanalzüge kompakter */
 @media (max-height: 480px) {
   :root {
@@ -1110,6 +1490,23 @@ button {
 
   .channel-num {
     display: none;
+  }
+
+  .eq-module {
+    height: 26px;
+  }
+
+  .eq-body {
+    padding: 5px;
+    gap: 5px;
+  }
+
+  .eq-side {
+    flex-basis: 170px;
+  }
+
+  .eq-head {
+    height: 40px;
   }
 
   .console-brand {

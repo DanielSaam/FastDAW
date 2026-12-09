@@ -1,9 +1,11 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
 import { type Project, type Track, dbToGain, isAudible } from '../model';
+import { EqChain } from './eqchain';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 
 interface Channel {
   input: GainNode;
+  eq: EqChain;
   fader: GainNode;
   mute: GainNode;
   pan: StereoPannerNode;
@@ -103,11 +105,14 @@ export class AudioEngine {
     for (const [id, ch] of this.channels) {
       if (!ids.has(id)) {
         ch.pan.disconnect();
+        ch.eq.disconnect();
         this.channels.delete(id);
       }
     }
     for (const t of p.tracks) {
-      const ch = this.channels.get(t.id) ?? this.createChannel(t.id);
+      const ch = this.channels.get(t.id) ?? this.createChannel(t);
+      if (ch.eq.model !== t.eq.model) this.rebuildEq(ch, t);
+      else ch.eq.apply(t.eq);
       const now = this.ctx.currentTime;
       ch.fader.gain.setTargetAtTime(dbToGain(t.volumeDb), now, 0.01);
       ch.pan.pan.setTargetAtTime(t.pan, now, 0.01);
@@ -116,17 +121,29 @@ export class AudioEngine {
     this.master.gain.setTargetAtTime(dbToGain(p.masterDb), this.ctx.currentTime, 0.01);
   }
 
-  private createChannel(id: string): Channel {
+  private createChannel(t: Track): Channel {
     const input = this.ctx.createGain();
+    const eq = new EqChain(this.ctx, t.eq);
     const fader = this.ctx.createGain();
     const mute = this.ctx.createGain();
     const pan = this.ctx.createStereoPanner();
     const meter = this.makeAnalyser();
-    input.connect(fader).connect(mute).connect(pan).connect(this.master);
+    input.connect(eq.input);
+    eq.output.connect(fader).connect(mute).connect(pan).connect(this.master);
     mute.connect(meter);
-    const ch = { input, fader, mute, pan, meter };
-    this.channels.set(id, ch);
+    const ch = { input, eq, fader, mute, pan, meter };
+    this.channels.set(t.id, ch);
     return ch;
+  }
+
+  /** Anderes EQ-Modell gewählt: Kette mit den neuen Bändern einsetzen. */
+  private rebuildEq(ch: Channel, t: Track): void {
+    const eq = new EqChain(this.ctx, t.eq);
+    ch.input.disconnect();
+    ch.eq.disconnect();
+    ch.input.connect(eq.input);
+    eq.output.connect(ch.fader);
+    ch.eq = eq;
   }
 
   /** Aktuelle (hörbare) Wiedergabeposition in Sekunden. */

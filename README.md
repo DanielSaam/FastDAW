@@ -42,6 +42,12 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 - **Mix-Fenster** im Konsolen-Look: Langhub-Fader mit dB-Skala, Pan-Drehregler, beleuchtete REC/SOLO/MUTE-Tasten,
   analoge VU-Meter mit echter Zeigerballistik und Peak-LED, Scribble-Strips (antippen zum Umbenennen), Master-Sektion
   - Doppeltipp auf Fader/Regler setzt auf 0 dB bzw. Mitte zurück
+- **Kanal-EQ** im Stil britischer Konsolen: Hochpass (12 dB/Okt.), LF- und HF-Shelf mit BELL-Taste,
+  zwei vollparametrische Mitten (LMF/HMF mit Q), EQ IN, farbcodierte Knöpfe
+  - Mini-Frequenzgang im Kanalzug antippen öffnet die große EQ-Ansicht mit ◀ ▶ zum Durchblättern der Kanäle
+  - wirkt live, im Bounce to Disk und wird mit Session und Backup gespeichert
+
+  ![Kanal-EQ](docs/eq-phone.png)
 - **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -69,10 +75,13 @@ src/
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
   audio/export.ts     Offline-Mixdown und WAV-Encoder
+  audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
+  eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
   storage/db.ts       IndexedDB
   ui/controls.ts      Fader, Drehregler, VU-Meter, LED-Kette
   ui/edit.ts          Edit-Fenster mit Touch-Gesten
   ui/mix.ts           Mix-Fenster (Konsole)
+  ui/eq.ts            EQ-Modul im Kanalzug und große EQ-Ansicht
   ui/transport.ts     Obere Leiste mit Transport und Zähler
   ui/session.ts       Session-Menü
 public/
