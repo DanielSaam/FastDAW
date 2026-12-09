@@ -2,7 +2,7 @@
 // Attack, Release, Make-up, IN-Taste und eine PRE-EQ-Taste, die den Kompressor vor den EQ legt.
 //
 // Alles hier ist reine Logik ohne Web Audio, damit es in Tests läuft. Die Audiokette steckt
-// in audio/compchain.ts, die Oberfläche in ui/comp.ts.
+// in audio/strip.ts (DSP in audio/stripdsp.ts), die Oberfläche in ui/comp.ts.
 
 export interface ChannelComp {
   /** DYN IN: false = überbrückt */

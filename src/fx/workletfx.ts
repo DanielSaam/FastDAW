@@ -14,14 +14,14 @@ export class WorkletFx implements FxProcessor {
   /** Zuletzt gemeldete Pegelreduktion in dB */
   reduction = 0;
   private node: AudioWorkletNode | null = null;
-  private params: Record<string, number> = {};
+  private params: object = {};
   private key = '';
   private report: boolean;
   private ready = false;
   private applied = false;
   private disposed = false;
 
-  /** channels = 1: rechnet einkanalig (Kanal-Kompressor einer Mono-Spur) */
+  /** channels = 1: rechnet einkanalig (Kanalzug einer Mono-Spur) */
   constructor(private ctx: BaseAudioContext, private name: string, private channels: 1 | 2 = 2) {
     this.input = ctx.createGain();
     this.output = ctx.createGain();
@@ -64,7 +64,7 @@ export class WorkletFx implements FxProcessor {
     this.node = null;
   }
 
-  apply(p: Record<string, number>): void {
+  apply(p: object): void {
     this.params = { ...p };
     this.applied = true;
     if (!this.node) {

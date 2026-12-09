@@ -7,8 +7,7 @@ import { type Project, type Track, dbToGain, isBus, nestDepth, outputOf } from '
 import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
-import { CompChain, wireDynamics } from './compchain';
-import { EqChain } from './eqchain';
+import { ChannelStrip } from './strip';
 import { FxRack } from './fxrack';
 import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain';
 import { TrackPanner, channelInput } from './panner';
@@ -39,10 +38,8 @@ const REC_STOP_TIMEOUT = 1500;
 
 interface Channel {
   input: GainNode;
-  eq: EqChain;
-  comp: CompChain;
-  /** Aktuelle Reihenfolge: Kompressor vor dem EQ */
-  preEq: boolean;
+  /** EQ und Kompressor in einem Worklet */
+  strip: ChannelStrip;
   /** Insert-Effekte hinter EQ/Kompressor, vor dem Fader */
   fx: FxRack;
   /** Laufzeitausgleich (PDC) zwischen FX-Rack und Fader, erst angelegt, wenn die Spur einen braucht */
@@ -272,7 +269,7 @@ export class AudioEngine {
 
   /** Pegelreduktion des Kanal-Kompressors in dB (positiv). */
   gainReduction(trackId: string): number {
-    return this.channels.get(trackId)?.comp.reduction ?? 0;
+    return this.channels.get(trackId)?.strip.reduction ?? 0;
   }
 
   /**
@@ -321,13 +318,7 @@ export class AudioEngine {
     for (const t of live.values()) {
       const ch = this.channels.get(t.id) ?? this.createChannel(t);
       this.route(ch, outputOf(p, t));
-      if (ch.eq.model !== t.eq.model) this.rebuildEq(ch, t);
-      else ch.eq.apply(t.eq);
-      ch.comp.apply(t.comp);
-      if (ch.preEq !== t.comp.preEq) {
-        ch.preEq = t.comp.preEq;
-        wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fx.input);
-      }
+      ch.strip.apply(t.eq, t.comp);
       ch.fx.apply(t.fx);
       const now = this.ctx.currentTime;
       for (const param of AUTO_PARAMS) this.syncParam(ch, t, param, now);
@@ -490,14 +481,13 @@ export class AudioEngine {
   private createChannel(t: Track): Channel {
     const stereo = t.stereo;
     const input = channelInput(this.ctx, stereo);
-    const eq = new EqChain(this.ctx, t.eq);
-    const comp = new CompChain(this.ctx, t.comp, stereo ? 2 : 1);
+    const strip = new ChannelStrip(this.ctx, t.eq, t.comp, stereo ? 2 : 1);
     const fader = this.ctx.createGain();
     const mute = this.ctx.createGain();
     const pan = new TrackPanner(this.ctx, stereo);
     const fx = new FxRack(this.ctx, t.fx);
-    const preEq = t.comp.preEq;
-    wireDynamics(input, eq, comp, preEq, fx.input);
+    input.connect(strip.input);
+    strip.output.connect(fx.input);
     const amute = this.ctx.createGain();
     fx.output.connect(amute).connect(fader);
     fader.connect(mute).connect(pan.input);
@@ -518,7 +508,7 @@ export class AudioEngine {
     amute.connect(preTap);
     const sends = new ChannelSends(this.ctx, preTap, pan.output, this.returns.map((r) => r.input));
     const auto: AutoTargets = { volume: fader.gain, pan: pan.param, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
-    const ch: Channel = { input, eq, comp, preEq, fx, pdc: null, pdcFrames: 0, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
+    const ch: Channel = { input, strip, fx, pdc: null, pdcFrames: 0, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
     this.channels.set(t.id, ch);
     return ch;
   }
@@ -528,8 +518,7 @@ export class AudioEngine {
     ch.pdc?.disconnect();
     ch.pan.dispose();
     ch.mute.disconnect();
-    ch.eq.disconnect();
-    ch.comp.dispose();
+    ch.strip.dispose();
     ch.fx.dispose();
     ch.sends.dispose();
   }
@@ -548,13 +537,6 @@ export class AudioEngine {
       v.blend?.disconnect();
       return false;
     });
-  }
-
-  /** Anderes EQ-Modell gewählt: Kette mit den neuen Bändern einsetzen. */
-  private rebuildEq(ch: Channel, t: Track): void {
-    ch.eq.disconnect();
-    ch.eq = new EqChain(this.ctx, t.eq);
-    wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fx.input);
   }
 
   /** Aktuelle (hörbare) Wiedergabeposition in Sekunden. */

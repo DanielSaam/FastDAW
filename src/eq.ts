@@ -1,7 +1,7 @@
 // Kanal-EQ: Datenmodell, Modell-Beschreibungen und Frequenzgang-Berechnung.
 //
 // Ein EQ-"Modell" beschreibt eine Konsolen-Charakteristik: welche Bänder es gibt, welche
-// Regelbereiche, welche Knopffarben. Die Audiokette (audio/eqchain.ts) und die Oberfläche
+// Regelbereiche, welche Knopffarben. Die Audiokette (audio/strip.ts) und die Oberfläche
 // (ui/eq.ts) werden komplett aus dieser Beschreibung gebaut. Zwei Modelle gibt es:
 //   brit = knackiger britischer Kanal (vollparametrische Mitten, nur Hochpass)
 //   nash = warmer amerikanischer 32er-Kanal (Mitten mit proportionalem Q, Hoch- und Tiefpass)
@@ -231,10 +231,11 @@ export function filterActive(eq: ChannelEq, s: FilterSetting): boolean {
 }
 
 /**
- * Betrag eines Biquads bei Frequenz f, nach den Formeln der Web-Audio-Spezifikation
- * (dieselben, die der Browser für BiquadFilterNode verwendet).
+ * Koeffizienten eines Biquads nach den Formeln der Web-Audio-Spezifikation (dieselben, die der
+ * Browser für BiquadFilterNode verwendet), auf a0 = 1 normiert: [b0, b1, b2, a1, a2].
+ * Der Kanalzug-Worklet (audio/stripdsp.ts) rechnet damit, die EQ-Kurve der Oberfläche auch.
  */
-export function biquadMagnitude(s: FilterSetting, f: number, sampleRate: number): number {
+export function biquadCoefs(s: FilterSetting, sampleRate: number, out: Float64Array = new Float64Array(5)): Float64Array {
   const nyq = sampleRate / 2;
   const f0 = Math.min(s.frequency, nyq * 0.999);
   const w0 = (2 * Math.PI * f0) / sampleRate;
@@ -288,8 +289,22 @@ export function biquadMagnitude(s: FilterSetting, f: number, sampleRate: number)
       break;
     }
     default:
-      return 1;
+      out[0] = 1;
+      out[1] = out[2] = out[3] = out[4] = 0;
+      return out;
   }
+  out[0] = b0 / a0;
+  out[1] = b1 / a0;
+  out[2] = b2 / a0;
+  out[3] = a1 / a0;
+  out[4] = a2 / a0;
+  return out;
+}
+
+/** Betrag eines Biquads bei Frequenz f (Formeln wie BiquadFilterNode). */
+export function biquadMagnitude(s: FilterSetting, f: number, sampleRate: number): number {
+  const [b0, b1, b2, a1, a2] = biquadCoefs(s, sampleRate);
+  const a0 = 1;
   const w = (2 * Math.PI * f) / sampleRate;
   // |H(e^jw)| über Real- und Imaginärteil von Zähler und Nenner
   const c1 = Math.cos(w);
