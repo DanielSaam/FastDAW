@@ -3,6 +3,7 @@
 // gelöscht, wenn keine gespeicherte Session mehr darauf verweist (pruneAudio).
 import type { Project } from '../model';
 import type { AudioData } from './backup';
+import { type Packed24, pack24, unpack24 } from './pcm24';
 import { type Peaks, cachedPeaks, computePeaks, setPeaks } from '../audio/peaks';
 import { type SessionInfo, audioToKeep, mostRecent, summarize } from '../sessions';
 
@@ -12,7 +13,29 @@ const DB_NAME = 'fastdaw';
 // v4: Store 'takes' sichert die laufende Aufnahme (Wiederherstellung nach Absturz)
 const DB_VERSION = 4;
 
-type StoredAudio = AudioData;
+/**
+ * So liegt Audio in IndexedDB: neu als 24 Bit (pcm24.ts), ältere Einträge als Float32 (AudioData).
+ * Beim Lesen wird beides zu AudioData.
+ */
+interface PackedAudio {
+  id: string;
+  sampleRate: number;
+  format: 'i24';
+  channels24: Packed24[];
+}
+type StoredAudio = AudioData | PackedAudio;
+
+function isPacked(a: StoredAudio): a is PackedAudio {
+  return (a as PackedAudio).format === 'i24';
+}
+
+function packAudio(a: AudioData): PackedAudio {
+  return { id: a.id, sampleRate: a.sampleRate, format: 'i24', channels24: a.channels.map(pack24) };
+}
+
+function unpackAudio(a: StoredAudio): AudioData {
+  return isPacked(a) ? { id: a.id, sampleRate: a.sampleRate, channels: a.channels24.map(unpack24) } : a;
+}
 /** So liegt eine Session in IndexedDB: das Projekt plus Zeitpunkt der letzten Speicherung. */
 type StoredProject = Project & { savedAt?: number };
 interface AudioInfo {
@@ -21,8 +44,8 @@ interface AudioInfo {
 
 let dbPromise: Promise<IDBDatabase> | null = null;
 
-function audioBytes(a: Pick<AudioData, 'channels'>): number {
-  return a.channels.reduce((n, ch) => n + ch.length * 4, 0);
+function audioBytes(a: StoredAudio): number {
+  return isPacked(a) ? a.channels24.reduce((n, ch) => n + ch.bytes.length, 0) : a.channels.reduce((n, ch) => n + ch.length * 4, 0);
 }
 
 function open(): Promise<IDBDatabase> {
@@ -159,14 +182,16 @@ export async function deleteProject(id: string): Promise<void> {
 
 export async function saveAudio(id: string, buffer: AudioBuffer): Promise<void> {
   const channels: Float32Array[] = [];
-  for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c).slice());
+  // Ohne Kopie: saveAudioData packt ohnehin in eigene 24-Bit-Puffer
+  for (let c = 0; c < buffer.numberOfChannels; c++) channels.push(buffer.getChannelData(c));
   await saveAudioData({ id, sampleRate: buffer.sampleRate, channels });
 }
 
 /** Speichert Audio und gleich die Wellenform dazu, damit sie beim nächsten Start nicht neu berechnet werden muss. */
 export async function saveAudioData(data: AudioData): Promise<void> {
-  await wrap((await store('audio', 'readwrite')).put(data));
-  await wrap((await store('audioInfo', 'readwrite')).put({ bytes: audioBytes(data) } satisfies AudioInfo, data.id));
+  const packed = packAudio(data);
+  await wrap((await store('audio', 'readwrite')).put(packed));
+  await wrap((await store('audioInfo', 'readwrite')).put({ bytes: audioBytes(packed) } satisfies AudioInfo, data.id));
   const peaks = cachedPeaks(data.id) ?? computePeaks(data.channels, data.sampleRate);
   setPeaks(data.id, peaks);
   await wrap((await store('peaks', 'readwrite')).put(peaks, data.id));
@@ -184,8 +209,9 @@ async function loadPeaks(data: AudioData): Promise<void> {
 }
 
 export async function loadAudio(id: string): Promise<AudioBuffer | null> {
-  const data = (await wrap((await store('audio')).get(id))) as StoredAudio | undefined;
-  if (!data) return null;
+  const stored = (await wrap((await store('audio')).get(id))) as StoredAudio | undefined;
+  if (!stored) return null;
+  const data = unpackAudio(stored);
   await loadPeaks(data);
   return toAudioBuffer(data);
 }
