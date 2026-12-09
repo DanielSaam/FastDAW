@@ -6,6 +6,8 @@ import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
 import { MasterChain, loadMasterDsp } from './masterchain';
 import { AUTO_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
+import { clipVoice } from './clipgain';
+import { clipGainDb, trackFades } from '../fades';
 import { type Project, projectLength } from '../model';
 import { scheduleLane } from './automation';
 
@@ -47,12 +49,14 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     fx.output.connect(amute);
     // Stumme Kanäle sind oben schon aussortiert, der PRE-Abgriff braucht hier kein eigenes Mute
     new ChannelSends(ctx, amute, pan, returns.map((r) => r.input)).apply(t.sends, false);
+    const fades = trackFades(t.clips);
     for (const c of t.clips) {
       const buf = buffers.get(c.bufferId);
       if (!buf) continue;
       const src = ctx.createBufferSource();
       src.buffer = buf;
-      src.connect(input);
+      // Fades, Crossfades und Clip-Gain wie live
+      src.connect(clipVoice(ctx, input, fades.get(c.id)!, c.duration, clipGainDb(c), c.start, 0, c.duration).input);
       src.start(c.start, c.offset, c.duration);
     }
   }

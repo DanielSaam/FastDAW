@@ -4,6 +4,7 @@ import { type TrackAuto, createAuto, normalizeAuto } from './automation';
 import { type AuxReturn, type Send, createReturns, createSends, normalizeReturns, normalizeSends } from './aux';
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
+import { type FadeShape, normalizeClipFades } from './fades';
 import { type FxUnit, normalizeRack } from './fx/registry';
 import { type MasterBus, createMaster, normalizeMaster } from './master';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
@@ -18,6 +19,14 @@ export interface Clip {
   offset: number;
   /** Länge in Sekunden */
   duration: number;
+  /** Fade-In-Länge in Sekunden (fehlt = kein Fade) */
+  fadeIn?: number;
+  /** Fade-Out-Länge in Sekunden */
+  fadeOut?: number;
+  fadeInShape?: FadeShape;
+  fadeOutShape?: FadeShape;
+  /** Clip-Gain in dB vor dem Kanalzug (fehlt = 0 dB) */
+  gainDb?: number;
 }
 
 export interface Track {
@@ -161,7 +170,7 @@ export function isAudible(p: Project, t: Track): boolean {
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends), auto: normalizeAuto(t.auto) }));
+  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends), auto: normalizeAuto(t.auto), clips: (t.clips ?? []).map(normalizeClipFades) }));
   p.master = normalizeMaster(saved.master);
   p.returns = normalizeReturns(saved.returns);
   p.loop = normalizeLoop(p.loop);

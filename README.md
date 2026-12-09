@@ -46,6 +46,19 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - Grabber (Clips verschieben, auch zwischen Spuren) und Selector (Cursor setzen)
   - Slip/Grid (Einrasten auf Taktschläge), Clip am Cursor trennen, Clip löschen
   - Ein Finger scrollt, zwei Finger zoomen (Pinch), Strg+Mausrad zoomt am Desktop
+- **Fades, Crossfades und Clip-Gain** wie in Pro Tools, direkt im Clip:
+  - Gewählter Clip hat oben in den Ecken je einen kleinen Fade-Griff: ziehen setzt Fade-In bzw. Fade-Out,
+    antippen wechselt die Kurve (LIN, EQ PWR = Equal Power, S-CRV = S-Kurve). Im Grid-Modus rastet das Fade-Ende ein
+  - Stößt ein Clip an den nächsten, macht derselbe Griff einen **Crossfade**: zentriert auf die Schnittstelle, beide
+    Clips werden dafür in ihr übriges Aufnahmematerial verlängert (fehlt Material auf einer Seite, rutscht er zur
+    anderen). Der Crossfade erscheint als Kästchen mit beiden Kurven; seine Eck-Griffe ändern die Länge, antippen
+    wechselt die Kurve (Standard: Equal Power). Überlappen sich zwei Clips, wird die Überlappung immer überblendet
+  - **Clip-Gain** (−36 … +12 dB) unten links im Clip: hoch/runter ziehen, doppelt tippen = 0 dB. Die Wellenform
+    wächst bzw. schrumpft mit, was über Vollaussteuerung ginge, wird rot. Clip-Gain wirkt vor EQ, Kompressor und FX
+  - Trennen und Überschreiben behalten die passenden Fades; alles klingt im Export genauso, wird gespeichert und ist
+    per Undo rücknehmbar
+
+  ![Fades, Crossfades und Clip-Gain](docs/fades-phone.png)
 - **Timeline** im Stil von Pro Tools: Marker-Lineal über dem Takt-Lineal, links daneben die Tasten
   **+** (Marker), **☰** (Memory Locations), **LOOP** und **PUNCH**
   - **Loop-Bereich**: in der Taktzeile aufziehen (oder mit dem Selector über die Spuren), Enden mit dem Finger ziehen.
@@ -176,8 +189,10 @@ src/
   timeline.ts         Loop-Bereich, Wiedergabe-Segmente, Marker und Abschnitte
   automation.ts       Automation: Linien, Modi, Schreibfahrten, Planung als AudioParam-Ereignisse
   fader.ts            Fader-Kennlinie (Position ↔ dB)
+  fades.ts            Fade-Kurven, Crossfades, Clip-Gain (Hüllkurven für Wiedergabe, Export und Anzeige)
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
+  audio/clipgain.ts   Fade- und Gain-Stufe pro Clip (geplante Kurven)
   audio/export.ts     Offline-Mixdown und WAV-Encoder
   audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
   audio/compchain.ts  Kanal-Kompressor und Verdrahtung PRE/POST EQ (live und offline)
@@ -264,6 +279,6 @@ Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy e
 
 ## Bekannte Grenzen
 
-- Kein Undo, keine Fades (die IN/OUT-Felder am Kanalzug sind derzeit Dekoration)
+- Fade-Änderungen während der Wiedergabe sind erst ab dem nächsten Start hörbar (Clip-Gain sofort)
 - Aufnahme nur mono und immer auf eine scharfgeschaltete Spur
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen
