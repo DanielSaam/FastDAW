@@ -8,7 +8,7 @@ import { MasterChain, loadMasterDsp } from './masterchain';
 import { AUTO_PARAMS, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
 import { clipVoice } from './clipgain';
 import { clipGainDb, trackFades } from '../fades';
-import { type Project, type Track, projectLength } from '../model';
+import { type Project, type Track, isBus, outputOf, projectLength } from '../model';
 import { rackTail } from '../fx/registry';
 import { scheduleLane } from './automation';
 import { TrackPanner, channelInput } from './panner';
@@ -52,14 +52,7 @@ function postFader(ctx: BaseAudioContext, t: Track, dest: AudioNode, from: numbe
  * Fader, in `out`. Clips ab Timeline-Position `from` liegen bei Kontextzeit 0.
  */
 function trackSource(ctx: BaseAudioContext, p: Project, t: Track, buffers: Map<string, AudioBuffer>, out: AudioNode, from: number): void {
-  // Gleiche EQ-, Kompressor- und FX-Kette wie live, damit der Bounce genauso klingt
-  const input = channelInput(ctx, t.stereo);
-  const eq = new EqChain(ctx, t.eq);
-  const comp = new CompChain(ctx, t.comp);
-  const fx = new FxRack(ctx, t.fx);
-  wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
-  fx.setTempo(p.bpm);
-  fx.output.connect(out);
+  const input = channelChain(ctx, p, t, out);
   const fades = trackFades(t.clips);
   for (const c of t.clips) {
     const buf = buffers.get(c.bufferId);
@@ -75,6 +68,21 @@ function trackSource(ctx: BaseAudioContext, p: Project, t: Track, buffers: Map<s
     src.connect(clipVoice(ctx, input, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, end - c.start - skip).input);
     src.start(when, c.offset + skip, end - c.start - skip);
   }
+}
+
+/**
+ * Kanalkette (Eingang mono/stereo, EQ, Kompressor, FX-Rack) bis vor den Fader, in `out`. Gleiche
+ * Kette wie live, damit Bounce und Export genauso klingen. Liefert den Eingang.
+ */
+function channelChain(ctx: BaseAudioContext, p: Project, t: Track, out: AudioNode): AudioNode {
+  const input = channelInput(ctx, t.stereo);
+  const eq = new EqChain(ctx, t.eq);
+  const comp = new CompChain(ctx, t.comp);
+  const fx = new FxRack(ctx, t.fx);
+  wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
+  fx.setTempo(p.bpm);
+  fx.output.connect(out);
+  return input;
 }
 
 /** Bereich einer Spur, den Bounce in Place rendert: erster bis letzter Clip. */
@@ -166,9 +174,20 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     r.output.connect(master);
     return r;
   });
+  const sends = returns.map((r) => r.input);
+  // Routing-Ordner wie live: eigener Kanalzug (EQ, DYN, FX, Fader, Sends), die Spuren laufen hinein
+  const busIn = new Map<string, AudioNode>();
+  for (const f of p.tracks) {
+    if (!isBus(f) || !audibleStatic(p, f)) continue;
+    busIn.set(f.id, channelChain(ctx, p, f, postFader(ctx, f, master, 0, sends)));
+  }
   for (const t of p.tracks) {
-    if (!audibleStatic(p, t)) continue;
-    const out = postFader(ctx, t, master, 0, returns.map((r) => r.input));
+    if (t.kind === 'folder' || !audibleStatic(p, t)) continue;
+    const bus = outputOf(p, t);
+    // Ordner stumm (bzw. nicht hörbar): dann ist es auch die Spur, siehe audibleStatic
+    const dest = bus !== null ? busIn.get(bus) : master;
+    if (!dest) continue;
+    const out = postFader(ctx, t, dest, 0, sends);
     trackSource(ctx, p, t, buffers, out, 0);
   }
   return ctx.startRendering();

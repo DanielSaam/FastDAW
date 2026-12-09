@@ -2,7 +2,7 @@
 // die Effekte als Module nebeneinander in einem Rahmen stecken (Signalfluss von links nach rechts,
 // wie in einem Lunchbox-Rack). Die Frontplatten baut das Fenster selbst aus den Parameterlisten
 // der Registry, neue Effekte brauchen also keinen eigenen Oberflächen-Code.
-import { visibleTracks } from '../model';
+import { shownTracks } from '../model';
 import type { App } from '../app';
 import { AUX_COLORS, AUX_COUNT, AUX_LETTERS } from '../aux';
 import {
@@ -371,7 +371,7 @@ export class FxPanel {
       this.render();
       return;
     }
-    const tracks = visibleTracks(this.app.project);
+    const tracks = shownTracks(this.app.project).filter((t) => t.kind !== 'folder' || t.bus);
     const i = tracks.findIndex((t) => t.id === this.trackId);
     if (i < 0 || !tracks.length) return;
     this.trackId = tracks[(i + dir + tracks.length) % tracks.length].id;

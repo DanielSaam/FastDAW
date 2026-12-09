@@ -1,7 +1,8 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
 import { AudioEngine } from './audio/engine';
 import { download, encodeWav, renderMix, renderTrack } from './audio/export';
-import { type Clip, type Project, type Track, MAX_TRACKS, TRACK_WARN, createProject, createTrack, inferStereo, legacyStereoIds, nextTrackIndex, normalizeProject, uid, visibleTracks } from './model';
+import { type Clip, type Project, type Track, MAX_TRACKS, TRACK_WARN, createFolder, createProject, createTrack, folderMembers, inferStereo, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, uid, visibleTracks } from './model';
+import { MAX_GROUPS, type TrackGroup, clipsInRange, groupLetter, linkedTracks, relativeDb } from './groups';
 import { bounceTarget, suffixName } from './bounce';
 import * as db from './storage/db';
 import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
@@ -66,6 +67,18 @@ interface Pass {
 }
 
 type Listener = (structural: boolean) => void;
+
+/** Ein Clip, der über die Edit-Gruppe mitgeht, mit seiner Lage beim Anfassen */
+export interface LinkedClip {
+  clip: Clip;
+  from: number;
+}
+
+/** Mitgehende Clips einer Ziehbewegung; from = Lage des angefassten Clips beim Anfassen */
+export interface ClipLink {
+  from: number;
+  clips: LinkedClip[];
+}
 
 export class App {
   engine = new AudioEngine();
@@ -745,6 +758,7 @@ export class App {
 
   toggleArm(trackId: string): void {
     if (this.engine.recording) return;
+    if (this.track(trackId)?.kind === 'folder') return;
     // Mono-Aufnahme: immer nur eine Spur scharf
     for (const t of this.project.tracks) t.armed = t.id === trackId ? !t.armed : false;
     const armed = this.project.tracks.find((t) => t.armed);
@@ -774,8 +788,11 @@ export class App {
     }
     const t = createTrack(nextTrackIndex(this.project.tracks), stereo);
     const i = after ? this.project.tracks.indexOf(after) : -1;
-    if (i >= 0) this.project.tracks.splice(i + 1, 0, t);
-    else this.project.tracks.push(t);
+    if (i >= 0) {
+      this.project.tracks.splice(i + 1, 0, t);
+      // Direkt unter einem Ordner bzw. einer seiner Spuren: die neue Spur kommt mit in den Ordner
+      t.folderId = after!.kind === 'folder' ? after!.id : after!.folderId;
+    } else this.project.tracks.push(t);
     this.ui.selectedTrackId = t.id;
     const n = this.project.tracks.length;
     // Weiche Grenze: nur ein Hinweis, die Spur wird trotzdem angelegt
@@ -794,12 +811,15 @@ export class App {
     }
     const i = this.project.tracks.findIndex((t) => t.id === id);
     if (i < 0) return false;
+    // Ordner löschen: seine Spuren bleiben und stehen danach wieder für sich
+    for (const m of folderMembers(this.project, id)) m.folderId = null;
     this.project.tracks.splice(i, 1);
     if (this.ui.selectedTrackId === id) {
       const rest = this.project.tracks.slice(i).concat(this.project.tracks.slice(0, i).reverse());
       this.ui.selectedTrackId = rest.find((t) => !t.hidden)?.id ?? null;
     }
     if (this.ui.selectedClipId && !this.findClip(this.ui.selectedClipId)) this.ui.selectedClipId = null;
+    delete this.ui.autoView[id];
     this.changed(true);
     this.pruneAudio();
     return true;
@@ -826,6 +846,7 @@ export class App {
     const t = this.track(id);
     if (!t || t.hidden) return;
     if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
+    if (t.kind === 'folder') return this.setStatus('Ordner lassen sich nicht ausblenden, nur zuklappen');
     if (visibleTracks(this.project).length <= 1) return this.setStatus('Die letzte sichtbare Spur bleibt stehen');
     this.deactivate(t);
     if (this.ui.selectedTrackId === id) this.ui.selectedTrackId = visibleTracks(this.project)[0]?.id ?? null;
@@ -908,6 +929,8 @@ export class App {
       orig.mute = true;
       orig.solo = false;
       orig.armed = false;
+      // Das stumme Original soll nicht über die Gruppe wieder angehen
+      orig.groupId = null;
       if (opts.original === 'hide') this.deactivate(orig);
       this.ui.selectedTrackId = shown.id;
       this.ui.selectedClipId = shown.clips[0]?.id ?? null;
@@ -923,6 +946,206 @@ export class App {
     }
   }
 
+  // ---------- Gruppen ----------
+
+  /** Mit der Spur verlinkte Spuren (Mix: Fader/Mute/Solo, Edit: Clips) */
+  linked(t: Track, kind: 'mix' | 'edit'): Track[] {
+    return linkedTracks(this.project.tracks, this.project.groups, t, kind);
+  }
+
+  group(id: string | null): TrackGroup | undefined {
+    return this.project.groups.find((g) => g.id === id);
+  }
+
+  /** Gruppenbuchstabe einer Spur (a, b, …) oder '' */
+  groupLetter(t: Track): string {
+    return groupLetter(this.project.groups, t.groupId);
+  }
+
+  /**
+   * Neue Mix/Edit-Gruppe aus den Spuren ids (wie "Create Group" in Pro Tools). Eine Spur gehört
+   * höchstens einer Gruppe an und wechselt dabei aus ihrer alten heraus.
+   */
+  createGroup(name: string, ids: readonly string[], opts: { mix: boolean; edit: boolean } = { mix: true, edit: true }): TrackGroup | null {
+    if (this.project.groups.length >= MAX_GROUPS) {
+      this.setStatus(`Maximal ${MAX_GROUPS} Gruppen`);
+      return null;
+    }
+    const g: TrackGroup = { id: uid(), name: name.slice(0, 12), on: true, mix: opts.mix, edit: opts.edit };
+    this.project.groups.push(g);
+    this.setMembers('groupId', g.id, ids);
+    this.setStatus(`Gruppe ${groupLetter(this.project.groups, g.id)} "${g.name}" mit ${ids.length} Spuren angelegt`);
+    this.changed(true);
+    return g;
+  }
+
+  /** Gruppe ändern: Name, was verlinkt ist, Mitglieder. */
+  updateGroup(id: string, patch: { name?: string; mix?: boolean; edit?: boolean; ids?: readonly string[] }): void {
+    const g = this.group(id);
+    if (!g) return;
+    if (patch.name) g.name = patch.name.slice(0, 12);
+    if (patch.mix !== undefined) g.mix = patch.mix;
+    if (patch.edit !== undefined) g.edit = patch.edit;
+    if (patch.ids) this.setMembers('groupId', id, patch.ids);
+    this.changed(true);
+  }
+
+  /** Gruppe auflösen; die Spuren bleiben, wie sie sind. */
+  deleteGroup(id: string): void {
+    const g = this.group(id);
+    if (!g) return;
+    for (const t of this.project.tracks) if (t.groupId === id) t.groupId = null;
+    this.project.groups = this.project.groups.filter((x) => x !== g);
+    this.setStatus(`Gruppe "${g.name}" aufgelöst`);
+    this.changed(true);
+  }
+
+  /** Gruppe vorübergehend ab- bzw. wieder einschalten (Spuren wirken dann einzeln). */
+  toggleGroup(id: string): void {
+    const g = this.group(id);
+    if (!g) return;
+    g.on = !g.on;
+    this.setStatus(`Gruppe ${groupLetter(this.project.groups, id)} "${g.name}" ${g.on ? 'aktiv' : 'aus (Spuren einzeln)'}`);
+    this.changed(true);
+  }
+
+  /** Mitglieder einer Gruppe bzw. eines Ordners auf genau ids setzen. */
+  private setMembers(key: 'groupId' | 'folderId', id: string, ids: readonly string[]): void {
+    const want = new Set(ids);
+    for (const t of this.project.tracks) {
+      if (key === 'folderId' && t.kind === 'folder') continue;
+      if (want.has(t.id)) t[key] = id;
+      else if (t[key] === id) t[key] = null;
+    }
+    if (key === 'folderId') normalizeMembership(this.project);
+  }
+
+  // ---------- Mix-Befehle mit Gruppen ----------
+
+  /** Stand der Fader beim Anfassen, für relative Gruppenbewegungen */
+  private faderBase: Map<string, number> | null = null;
+
+  /** Fader angefasst bzw. losgelassen; gilt für die ganze Mix-Gruppe. */
+  faderTouch(trackId: string, on: boolean): void {
+    const t = this.track(trackId);
+    if (!t) return;
+    const all = [t, ...this.linked(t, 'mix')];
+    this.faderBase = on ? new Map(all.map((x) => [x.id, this.liveValue(x, 'volume')])) : null;
+    for (const x of all) this.autoTouch(x.id, 'volume', on);
+  }
+
+  /**
+   * Fader bewegt. In einer Mix-Gruppe wandern die anderen Fader relativ mit (die Abstände bleiben).
+   * Schreibt eine Spur gerade Automation, geht ihr Wert in die Fahrt. touched = Finger liegt auf dem Fader.
+   */
+  setFader(trackId: string, db: number, touched: boolean): void {
+    const t = this.track(trackId);
+    if (!t) return;
+    const all = [t, ...this.linked(t, 'mix')];
+    const base = this.faderBase ?? new Map(all.map((x) => [x.id, this.liveValue(x, 'volume')]));
+    const lead = base.get(t.id) ?? t.volumeDb;
+    let changed = false;
+    for (const x of all) {
+      const v = x === t ? db : relativeDb(base.get(x.id) ?? x.volumeDb, lead, db);
+      if (this.autoInput(x.id, 'volume', v)) {
+        // Doppeltipp (0 dB) ohne Anfassen: kurzer Eingriff, danach zurück zur Linie
+        if (!touched) this.autoTouch(x.id, 'volume', false);
+        continue;
+      }
+      x.volumeDb = v;
+      changed = true;
+    }
+    if (changed) this.changed();
+  }
+
+  /** Mute-Taste: schaltet die Spur und ihre Mix-Gruppe (während einer Schreibfahrt als Automation). */
+  toggleMute(trackId: string): void {
+    const t = this.track(trackId);
+    if (!t) return;
+    const on = this.liveValue(t, 'mute') < 0.5;
+    let changed = false;
+    for (const x of [t, ...this.linked(t, 'mix')]) {
+      if (this.canWrite(x)) this.autoInput(x.id, 'mute', on ? 1 : 0);
+      else if (autoOn(x, 'mute')) this.autoHint(x, 'mute');
+      else if (x.mute !== on) {
+        x.mute = on;
+        changed = true;
+      }
+    }
+    if (changed) this.changed(true);
+  }
+
+  /** Solo-Taste: schaltet die Spur und ihre Mix-Gruppe. */
+  toggleSolo(trackId: string): void {
+    const t = this.track(trackId);
+    if (!t) return;
+    const on = !t.solo;
+    for (const x of [t, ...this.linked(t, 'mix')]) x.solo = on;
+    this.changed(true);
+  }
+
+  // ---------- Ordner ----------
+
+  /**
+   * Neuer Ordner mit den Spuren ids. Er steht dort, wo die erste dieser Spuren stand (sonst am
+   * Ende). bus = Routing-Ordner: eigener Kanalzug im Mixer, die Spuren laufen hinein.
+   */
+  createFolder(name: string, bus: boolean, ids: readonly string[]): Track | null {
+    if (this.project.tracks.length >= MAX_TRACKS) {
+      this.setStatus(`Maximal ${MAX_TRACKS} Spuren`);
+      return null;
+    }
+    if (this.engine.recording) {
+      this.setStatus('Während der Aufnahme nicht möglich');
+      return null;
+    }
+    const f = createFolder(name.slice(0, 12), bus);
+    const idx = this.project.tracks.findIndex((t) => ids.includes(t.id));
+    if (idx >= 0) this.project.tracks.splice(idx, 0, f);
+    else this.project.tracks.push(f);
+    this.setMembers('folderId', f.id, ids);
+    this.ui.selectedTrackId = f.id;
+    this.setStatus(`${bus ? 'Routing-Ordner' : 'Ordner'} "${f.name}" mit ${folderMembers(this.project, f.id).length} Spuren angelegt`);
+    this.changed(true);
+    return f;
+  }
+
+  /** Ordner ändern: Name, Routing (Bus) und Spuren darin. */
+  updateFolder(id: string, patch: { name?: string; bus?: boolean; ids?: readonly string[] }): void {
+    const f = this.track(id);
+    if (!f || f.kind !== 'folder') return;
+    if (this.engine.recording && patch.bus !== undefined && patch.bus !== f.bus) return this.setStatus('Während der Aufnahme nicht möglich');
+    if (patch.name) f.name = patch.name.slice(0, 12);
+    if (patch.bus !== undefined) {
+      f.bus = patch.bus;
+      f.stereo = patch.bus;
+    }
+    if (patch.ids) this.setMembers('folderId', id, patch.ids);
+    this.changed(true);
+  }
+
+  /** Ordner auf- bzw. zuklappen. Die Spuren darin spielen weiter (kein Undo-Schritt). */
+  toggleFolder(id: string): void {
+    const f = this.track(id);
+    if (!f || f.kind !== 'folder') return;
+    f.collapsed = !f.collapsed;
+    const sel = this.track(this.ui.selectedTrackId);
+    if (f.collapsed && sel?.folderId === id) this.ui.selectedTrackId = id;
+    const clip = this.findClip(this.ui.selectedClipId);
+    if (f.collapsed && clip?.track.folderId === id) this.ui.selectedClipId = null;
+    this.changed(true);
+  }
+
+  /** Spur in einen Ordner legen bzw. herausnehmen (folderId null). */
+  moveToFolder(trackId: string, folderId: string | null): void {
+    const t = this.track(trackId);
+    if (!t || t.kind === 'folder' || t.folderId === folderId) return;
+    t.folderId = folderId;
+    // Herausgenommen steht die Spur danach direkt unter dem Ordner (orderFolders)
+    normalizeMembership(this.project);
+    this.changed(true);
+  }
+
   // ---------- Clips ----------
 
   findClip(id: string | null): { track: Track; clip: Clip } | null {
@@ -931,6 +1154,24 @@ export class App {
       if (clip) return { track, clip };
     }
     return null;
+  }
+
+  /** Clips, die über die Edit-Gruppe mit dem Clip mitgehen: gleicher Zeitbereich auf den anderen Spuren */
+  linkedClips(clipId: string | null): { track: Track; clip: Clip }[] {
+    const found = this.findClip(clipId);
+    if (!found) return [];
+    const { clip } = found;
+    return this.linked(found.track, 'edit').flatMap((track) =>
+      clipsInRange(track.clips, clip.start, clip.start + clip.duration).map((c) => ({ track, clip: c })),
+    );
+  }
+
+  /** Was beim Anfassen eines Clips mitgeht (für moveClip/commitMove) */
+  clipLink(clipId: string): ClipLink | undefined {
+    const found = this.findClip(clipId);
+    if (!found) return undefined;
+    const clips = this.linkedClips(clipId).map(({ clip }) => ({ clip, from: clip.start }));
+    return clips.length ? { from: found.clip.start, clips } : undefined;
   }
 
   get gridSpec(): GridSpec {
@@ -962,13 +1203,19 @@ export class App {
     const n = Math.max(1, Math.min(MAX_REPEAT, Math.floor(times)));
     const { track, clip } = found;
     const step = duplicateStep(clip.duration, this.ui.grid ? gridStep(this.gridSpec) : null);
-    const res = duplicateClip(track.clips, clip, n, step);
-    track.clips = res.clips;
-    // Automation unter dem Clip wandert mit (wie Duplicate in Pro Tools), alle Linien der Spur
-    for (const param of AUTO_PARAMS) {
-      const piece = extractRange(track.auto[param], clip.start, clip.start + clip.duration, param);
-      for (const copy of res.copies) track.auto[param] = pasteRange(track.auto[param], piece, copy.start, param);
+    // Edit-Gruppe: die Clips im selben Bereich auf den anderen Spuren werden im selben Abstand kopiert
+    let res!: ReturnType<typeof duplicateClip>;
+    for (const it of [found, ...this.linkedClips(clip.id)]) {
+      const r = duplicateClip(it.track.clips, it.clip, n, step);
+      it.track.clips = r.clips;
+      if (it.clip === clip) res = r;
+      // Automation unter dem Clip wandert mit (wie Duplicate in Pro Tools), alle Linien der Spur
+      for (const param of AUTO_PARAMS) {
+        const piece = extractRange(it.track.auto[param], it.clip.start, it.clip.start + it.clip.duration, param);
+        for (const copy of r.copies) it.track.auto[param] = pasteRange(it.track.auto[param], piece, copy.start, param);
+      }
     }
+    void track;
     this.ui.selectedClipId = res.copies[res.copies.length - 1].id;
     this.setStatus(n === 1 ? 'Clip dupliziert' : `Clip ${n}× wiederholt`);
     this.changed(true);
@@ -979,33 +1226,50 @@ export class App {
     track.clips = replaceRange(track.clips, from, to, except);
   }
 
-  moveClip(clipId: string, start: number, trackId: string): void {
+  /**
+   * Clip verschieben. link = Clips der Edit-Gruppe samt ihrer Lage beim Anfassen (siehe
+   * clipLink): Sie wandern um denselben Betrag mit; die Spur wechselt dann keiner der Clips.
+   */
+  moveClip(clipId: string, start: number, trackId: string, link?: ClipLink): void {
     const found = this.findClip(clipId);
     if (!found) return;
     const { track, clip } = found;
+    if (link?.clips.length) {
+      // Verschiebung gegenüber dem Anfassen; kein Clip darf vor 0 rutschen
+      const d = Math.max(start - link.from, -link.from, ...link.clips.map((l) => -l.from));
+      clip.start = link.from + d;
+      for (const l of link.clips) l.clip.start = l.from + d;
+      this.ui.selectedTrackId = track.id;
+      return;
+    }
     clip.start = Math.max(0, start);
-    const target = this.track(trackId) ?? track;
-    if (target !== track) {
+    // Auf einen Ordner lässt sich kein Clip legen
+    const target = this.track(trackId);
+    if (target && target !== track && target.kind !== 'folder') {
       track.clips = track.clips.filter((c) => c !== clip);
       target.clips.push(clip);
-    }
-    this.ui.selectedTrackId = target.id;
+      this.ui.selectedTrackId = target.id;
+    } else this.ui.selectedTrackId = track.id;
   }
 
   /** Nach dem Loslassen: andere Clips überschreiben, die vom verschobenen Clip verdeckt werden. */
-  commitMove(clipId: string): void {
+  commitMove(clipId: string, link?: ClipLink): void {
     const found = this.findClip(clipId);
     if (!found) return;
     this.replaceRange(found.track, found.clip.start, found.clip.start + found.clip.duration, clipId);
+    for (const l of link?.clips ?? []) {
+      const t = this.findClip(l.clip.id)?.track;
+      if (t) this.replaceRange(t, l.clip.start, l.clip.start + l.clip.duration, l.clip.id);
+    }
     this.changed(true);
   }
 
   /** Clip am Edit-Cursor trennen ("Separate" in Pro Tools). */
   splitAtCursor(): void {
     const t = this.ui.cursor;
-    const tracks = this.ui.selectedClipId
-      ? [this.findClip(this.ui.selectedClipId)?.track].filter(Boolean) as Track[]
-      : this.project.tracks.filter((x) => x.id === this.ui.selectedTrackId);
+    const lead = this.ui.selectedClipId ? this.findClip(this.ui.selectedClipId)?.track : this.track(this.ui.selectedTrackId);
+    // Edit-Gruppe: auf allen Spuren der Gruppe an derselben Stelle trennen
+    const tracks = lead ? [lead, ...this.linked(lead, 'edit')] : [];
     let did = false;
     for (const track of tracks) {
       const clip = clipAt(track.clips, t);
@@ -1013,7 +1277,7 @@ export class App {
       const [left, right] = splitClip(clip, t);
       track.clips[track.clips.indexOf(clip)] = left;
       track.clips.push(right);
-      this.ui.selectedClipId = right.id;
+      if (track === lead) this.ui.selectedClipId = right.id;
       did = true;
     }
     if (did) this.changed(true);
@@ -1023,7 +1287,8 @@ export class App {
   deleteSelectedClip(): void {
     const found = this.findClip(this.ui.selectedClipId);
     if (!found) return;
-    found.track.clips = found.track.clips.filter((c) => c !== found.clip);
+    // Edit-Gruppe: die Clips im selben Bereich auf den anderen Spuren gehen mit
+    for (const { track, clip } of [found, ...this.linkedClips(found.clip.id)]) track.clips = track.clips.filter((c) => c !== clip);
     this.ui.selectedClipId = null;
     this.changed(true);
     this.pruneAudio();
@@ -1044,7 +1309,10 @@ export class App {
     // Ein Import ist ein Undo-Schritt, auch wenn er mehrere Dateien und neue Spuren umfasst
     this.holdHistory();
     const sel = this.track(this.ui.selectedTrackId);
-    let track: Track | undefined | null = sel && !sel.hidden ? sel : visibleTracks(this.project)[0];
+    const audio = (t: Track) => !t.hidden && t.kind !== 'folder';
+    const tracks = this.project.tracks;
+    // Ordner gewählt: auf seine erste Spur (bzw. die nächste normale Spur) importieren
+    let track: Track | undefined | null = sel && audio(sel) ? sel : (sel ? tracks.slice(tracks.indexOf(sel) + 1).find(audio) : undefined) ?? tracks.find(audio);
     for (const file of Array.from(files)) {
       if (!track) {
         track = this.addTrack();
@@ -1078,7 +1346,7 @@ export class App {
       }
       // Bei mehreren Dateien auf die jeweils nächste Spur legen
       const idx = this.project.tracks.indexOf(track!);
-      track = this.project.tracks.slice(idx + 1).find((t) => !t.hidden);
+      track = this.project.tracks.slice(idx + 1).find(audio);
     }
     void this.ensurePersistent();
     this.changed(true);

@@ -11,6 +11,7 @@
 //
 // Reine Logik ohne Web Audio, damit testbar. Audio: audio/auxbus.ts.
 import { type FxUnit, createUnit, normalizeRack, rackTail } from './fx/registry';
+import { type MonitorSource, folderOf, monitorAudible } from './monitor';
 
 export const AUX_COUNT = 2;
 export const AUX_LETTERS = ['A', 'B'] as const;
@@ -111,11 +112,7 @@ export function formatSend(db: number): string {
   return `${db > 0 ? '+' : ''}${db.toFixed(1)}`;
 }
 
-interface SendSource {
-  mute: boolean;
-  solo: boolean;
-  /** Ausgeblendete (inaktive) Spuren schicken nichts */
-  hidden?: boolean;
+interface SendSource extends MonitorSource {
   sends: Send[];
   /** Send-Automation (siehe automation.ts), hier nur so weit wie nötig beschrieben */
   auto?: { mode: string; sendA: readonly { v: number }[]; sendB: readonly { v: number }[] };
@@ -139,8 +136,7 @@ export function sendLive(t: SendSource, index: number): boolean {
 export function returnActive(tracks: readonly SendSource[], returns: readonly AuxReturn[], index: number): boolean {
   const r = returns[index];
   if (!r || r.mute || r.volumeDb <= -100) return false;
-  const anySolo = tracks.some((t) => t.solo && !t.hidden);
-  return tracks.some((t) => !t.hidden && !t.mute && (!anySolo || t.solo) && sendLive(t, index));
+  return tracks.some((t) => monitorAudible(tracks, t) && sendLive(t, index));
 }
 
 /** Höchstens so viel Ausklang hängt der Export an (s) */
@@ -151,9 +147,13 @@ export const MAX_TAIL = 12;
  * Returns und auf der Summe). Der WAV-Export rendert so viel länger.
  */
 export function mixTail(p: { bpm: number; tracks: readonly (SendSource & { fx: FxUnit[] })[]; returns: readonly AuxReturn[]; master: { fx: FxUnit[] } }): number {
-  const anySolo = p.tracks.some((t) => t.solo && !t.hidden);
   let tracks = 0;
-  for (const t of p.tracks) if (!t.hidden && !t.mute && (!anySolo || t.solo)) tracks = Math.max(tracks, rackTail(t.fx, p.bpm));
+  for (const t of p.tracks) {
+    if (!monitorAudible(p.tracks, t)) continue;
+    // Eine Spur im Routing-Ordner klingt zusätzlich durch dessen Rack aus
+    const f = folderOf(p.tracks, t) as (SendSource & { fx: FxUnit[]; bus?: boolean }) | undefined;
+    tracks = Math.max(tracks, rackTail(t.fx, p.bpm) + (f?.bus ? rackTail(f.fx, p.bpm) : 0));
+  }
   let returns = 0;
   p.returns.forEach((r, i) => {
     if (returnActive(p.tracks, p.returns, i)) returns = Math.max(returns, rackTail(r.fx, p.bpm));

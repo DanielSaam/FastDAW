@@ -3,7 +3,7 @@ import { AUX_COUNT, createReturns, returnActive, sendLive } from '../aux';
 import { createMaster } from '../master';
 import { AUTO_PARAMS, type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, isSendParam, staticValue, valueAt } from '../automation';
 import { clipGainDb, trackFades } from '../fades';
-import { type Project, type Track, dbToGain } from '../model';
+import { type Project, type Track, dbToGain, isBus, outputOf } from '../model';
 import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
@@ -49,6 +49,10 @@ interface Channel {
   sig: Partial<Record<AutoParam, string>>;
   /** Stand der Clips (Lage, Fades), mit dem die laufende Wiedergabe geplant wurde */
   clipSig: string;
+  /** Wohin der Kanal ausgibt: Routing-Ordner (ID) oder null = Summe */
+  out: string | null;
+  /** Knoten, an dem der Ausgang gerade steckt */
+  outNode: AudioNode;
 }
 
 /** Eine geplante Clip-Wiedergabe */
@@ -248,8 +252,11 @@ export class AudioEngine {
   sync(p: Project): void {
     // Nach Undo oder Laden ist es ein neues Objekt: Loop-Durchläufe und Automation planen danach
     if (this._playing) this.project = p;
-    // Ausgeblendete Spuren sind inaktiv: kein Kanalzug, keine Wiedergabe
-    const live = new Map(p.tracks.filter((t) => !t.hidden).map((t) => [t.id, t]));
+    // Ausgeblendete Spuren sind inaktiv: kein Kanalzug, keine Wiedergabe. Einfache Ordner sind nur
+    // Ordnung und haben keinen; Routing-Ordner (Bus) zuerst, damit ihre Spuren dort einstecken können.
+    const active = p.tracks.filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)));
+    active.sort((a, b) => Number(isBus(b)) - Number(isBus(a)));
+    const live = new Map(active.map((t) => [t.id, t]));
     for (const [id, ch] of this.channels) {
       const t = live.get(id);
       // Mono/Stereo umgeschaltet: Kanalzug neu aufbauen (Eingang und Pan-Stufe ändern sich)
@@ -261,6 +268,7 @@ export class AudioEngine {
     }
     for (const t of live.values()) {
       const ch = this.channels.get(t.id) ?? this.createChannel(t);
+      this.route(ch, outputOf(p, t));
       if (ch.eq.model !== t.eq.model) this.rebuildEq(ch, t);
       else ch.eq.apply(t.eq);
       ch.comp.apply(t.comp);
@@ -379,6 +387,20 @@ export class AudioEngine {
     }
   }
 
+  /** Kanalausgang auf die Summe oder in einen Routing-Ordner stecken. */
+  private route(ch: Channel, out: string | null): void {
+    const node = (out !== null ? this.channels.get(out)?.input : undefined) ?? this.bus.input;
+    if (node === ch.outNode) return;
+    try {
+      ch.pan.output.disconnect(ch.outNode);
+    } catch {
+      /* war nicht verbunden */
+    }
+    ch.pan.output.connect(node);
+    ch.outNode = node;
+    ch.out = node === this.bus.input ? null : out;
+  }
+
   private createChannel(t: Track): Channel {
     const stereo = t.stereo;
     const input = channelInput(this.ctx, stereo);
@@ -410,7 +432,7 @@ export class AudioEngine {
     amute.connect(preTap);
     const sends = new ChannelSends(this.ctx, preTap, pan.output, this.returns.map((r) => r.input));
     const auto: AutoTargets = { volume: fader.gain, pan: pan.param, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
-    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '' };
+    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
     this.channels.set(t.id, ch);
     return ch;
   }
