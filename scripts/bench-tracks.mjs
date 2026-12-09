@@ -4,7 +4,7 @@
 //   node scripts/bench-tracks.mjs [url] [throttle]
 //
 // Misst zwei Dinge:
-//  1. Audio: rendert die Kanalzüge offline (gleiche EqChain/CompChain wie live) und setzt die
+//  1. Audio: rendert die Kanalzüge offline (gleicher Kanalzug-Worklet wie live) und setzt die
 //     Rechenzeit ins Verhältnis zur Audiodauer. 25 % heißt: ein CPU-Kern ist zu einem Viertel
 //     mit dem Audiothread beschäftigt. Ab etwa 60–70 % drohen auf dem Handy Aussetzer.
 //  2. Oberfläche: Bildrate im Mixer und im Edit-Fenster während der Wiedergabe, mit per
