@@ -11,17 +11,12 @@
 // 0 dB ist mathematisch neutral, das Umstecken ist also unhörbar). Ist der EQ ganz aus, wird
 // die Kette nach der Überblendung vom Eingang getrennt. Der Browser überspringt Knoten, die
 // nur Stille bekommen, sobald ihr Nachklingen vorbei ist.
-import { type ChannelEq, type FilterSetting, eqFilters } from '../eq';
+import { type ChannelEq, eqFilters, filterActive } from '../eq';
 
 /** Zeit für die wet/dry-Überblendung, bevor eine ausgeschaltete Kette abgetrennt wird */
 const BYPASS_MS = 120;
 
-/** Verändert dieser Filter das Signal? Index 0 ist immer der Hochpass. */
-export function filterActive(eq: ChannelEq, s: FilterSetting, index: number): boolean {
-  if (index === 0) return eq.hpf > 0;
-  if (s.type === 'peaking' || s.type === 'lowshelf' || s.type === 'highshelf') return s.gain !== 0;
-  return true;
-}
+export { filterActive };
 
 export class EqChain {
   readonly input: GainNode;
@@ -81,7 +76,7 @@ export class EqChain {
         f.Q.value = s.Q;
         f.gain.value = s.gain;
       }
-      if (filterActive(eq, s, i)) active.push(i);
+      if (filterActive(eq, s)) active.push(i);
     });
     this.rewire(active.join(','));
     if (eq.on) {

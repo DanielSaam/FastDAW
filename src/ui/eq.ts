@@ -3,7 +3,11 @@
 import type { App } from '../app';
 import {
   type ChannelEq,
+  type EqModelId,
   type Range,
+  EQ_MODELS,
+  EQ_MODEL_IDS,
+  convertEq,
   createEq,
   eqResponseDb,
   eqSpec,
@@ -38,9 +42,11 @@ export function drawEqCurve(canvas: HTMLCanvasElement, eq: ChannelEq, opts: { mi
   const x = (f: number) => (Math.log(f / F_MIN) / Math.log(F_MAX / F_MIN)) * w;
   const y = (db: number) => h / 2 - (db / DB_RANGE) * (h / 2 - 2);
 
+  // Displayfarbe des Modells (Hex), Raster und Schrift als durchscheinende Varianten
+  const col = eqSpec(eq).screen;
   // Raster: Dekaden und ±6/12 dB
   g.lineWidth = 1;
-  g.strokeStyle = 'rgba(99, 240, 255, 0.12)';
+  g.strokeStyle = `${col}1f`;
   g.beginPath();
   for (const f of [50, 100, 200, 500, 1000, 2000, 5000, 10000]) {
     const px = Math.round(x(f)) + 0.5;
@@ -55,14 +61,14 @@ export function drawEqCurve(canvas: HTMLCanvasElement, eq: ChannelEq, opts: { mi
     }
   }
   g.stroke();
-  g.strokeStyle = 'rgba(99, 240, 255, 0.3)';
+  g.strokeStyle = `${col}4d`;
   g.beginPath();
   g.moveTo(0, Math.round(y(0)) + 0.5);
   g.lineTo(w, Math.round(y(0)) + 0.5);
   g.stroke();
 
   if (!opts.mini) {
-    g.fillStyle = 'rgba(99, 240, 255, 0.45)';
+    g.fillStyle = `${col}73`;
     g.font = '9px "Courier New", monospace';
     g.textBaseline = 'bottom';
     for (const [f, t] of [[100, '100'], [1000, '1k'], [10000, '10k']] as const) g.fillText(t, x(f) + 2, h - 1);
@@ -83,9 +89,9 @@ export function drawEqCurve(canvas: HTMLCanvasElement, eq: ChannelEq, opts: { mi
     if (i === 0) g.moveTo(px, py);
     else g.lineTo(px, py);
   }
-  g.strokeStyle = on ? '#63f0ff' : 'rgba(99, 240, 255, 0.35)';
+  g.strokeStyle = on ? col : `${col}59`;
   g.lineWidth = opts.mini ? 1.3 : 2;
-  g.shadowColor = on ? '#63f0ff' : 'transparent';
+  g.shadowColor = on ? col : 'transparent';
   g.shadowBlur = on ? 5 : 0;
   g.stroke();
   g.shadowBlur = 0;
@@ -93,7 +99,7 @@ export function drawEqCurve(canvas: HTMLCanvasElement, eq: ChannelEq, opts: { mi
     g.lineTo(w, y(0));
     g.lineTo(0, y(0));
     g.closePath();
-    g.fillStyle = 'rgba(99, 240, 255, 0.08)';
+    g.fillStyle = `${col}14`;
     g.fill();
   }
 }
@@ -125,6 +131,7 @@ export class EqModule {
     // LED nur an, wenn der EQ wirklich eingreift
     this.led.classList.toggle('on', !isEqFlat(eq));
     this.el.classList.toggle('eq-out', !eq.on);
+    this.el.dataset.model = eq.model;
     drawEqCurve(this.canvas, eq, { mini: true });
   }
 }
@@ -168,6 +175,9 @@ export class EqPanel {
           <div class="eq-name"><span class="eq-color"></span><b></b></div>
           <button class="eq-nav" data-dir="1" aria-label="Nächster Kanal">▶</button>
           <div class="eq-model"></div>
+          <div class="eq-models" role="group" aria-label="EQ-Modell">${EQ_MODEL_IDS.map(
+            (id) => `<button class="eq-model-btn" data-model="${id}">${EQ_MODELS[id].short}</button>`,
+          ).join('')}</div>
           <button class="eq-close" aria-label="Schließen">✕</button>
         </div>
         <div class="eq-body">
@@ -203,6 +213,9 @@ export class EqPanel {
       t.eq.on = !t.eq.on;
       this.app.changed();
     };
+    for (const b of this.el.querySelectorAll<HTMLButtonElement>('.eq-model-btn')) {
+      b.onclick = () => this.setModel(b.dataset.model as EqModelId);
+    }
     this.el.querySelector<HTMLButtonElement>('.btn-flat')!.onclick = () => {
       const t = this.track();
       if (!t) return;
@@ -227,6 +240,14 @@ export class EqPanel {
     this.el.classList.add('hidden');
   }
 
+  /** Anderes EQ-Modell für diesen Kanal; Einstellungen werden sinnvoll übernommen (rückgängig machbar). */
+  private setModel(model: EqModelId): void {
+    const t = this.track();
+    if (!t || t.eq.model === model || !EQ_MODELS[model]) return;
+    t.eq = convertEq(t.eq, model);
+    this.app.changed();
+  }
+
   private track(): Track | undefined {
     return this.app.track(this.trackId);
   }
@@ -244,6 +265,11 @@ export class EqPanel {
     const spec = eqSpec(eq);
     this.model = spec.id;
     this.modelEl.textContent = spec.name;
+    // Frontplatte des Modells (Farben per CSS)
+    this.el.querySelector<HTMLElement>('.eq-panel')!.dataset.model = spec.id;
+    for (const b of this.el.querySelectorAll<HTMLButtonElement>('.eq-model-btn')) {
+      b.classList.toggle('on', b.dataset.model === spec.id);
+    }
     this.bandsEl.innerHTML = '';
     this.bindings = [];
     this.bellBtns = [];
@@ -286,15 +312,27 @@ export class EqPanel {
 
     // Hochpass: ganz links = aus
     const hpf = spec.hpf;
-    const hpfSec = section('HPF', hpf.color);
+    const lpf = spec.lpf;
+    const hpfSec = section(lpf ? 'FILTERS' : 'HPF', hpf.color);
     const hpfLog = (eq2: ChannelEq) => (eq2.hpf > 0 ? 0.04 + 0.96 * toNorm(eq2.hpf, hpf, true) : 0);
-    addKnob(hpfSec, 'HPF', new RotaryKnob({ label: 'FREQ', color: hpf.color, def: 0 }), {
+    addKnob(hpfSec, 'HPF', new RotaryKnob({ label: lpf ? 'HPF' : 'FREQ', color: hpf.color, def: 0 }), {
       read: hpfLog,
       write: (e, n) => {
         e.hpf = n < 0.04 ? 0 : Math.round(fromNorm((n - 0.04) / 0.96, hpf, true));
       },
       text: (e) => (e.hpf > 0 ? `${formatHz(e.hpf)} Hz` : 'OUT'),
     });
+    if (lpf) {
+      // Tiefpass: ganz rechts = aus
+      addKnob(hpfSec, 'LPF', new RotaryKnob({ label: 'LPF', color: lpf.color, def: 1 }), {
+        read: (e) => (e.lpf > 0 ? 0.96 * toNorm(e.lpf, lpf, true) : 1),
+        write: (e, n) => {
+          e.lpf = n > 0.96 ? 0 : Math.round(fromNorm(n / 0.96, lpf, true));
+        },
+        text: (e) => (e.lpf > 0 ? `${formatHz(e.lpf)} Hz` : 'OUT'),
+      });
+      hpfSec.classList.add('eq-filters');
+    }
 
     spec.bands.forEach((band, i) => {
       const sec = section(band.label, band.color);
