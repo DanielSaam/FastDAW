@@ -9,7 +9,8 @@ import { type SessionInfo, audioToKeep, mostRecent, summarize } from '../session
 const DB_NAME = 'fastdaw';
 // v2: Store 'peaks' für die vorberechneten Wellenformen
 // v3: mehrere Sessions: 'audioInfo' (Größe je Aufnahme für den Session-Browser), savedAt je Session
-const DB_VERSION = 3;
+// v4: Store 'takes' sichert die laufende Aufnahme (Wiederherstellung nach Absturz)
+const DB_VERSION = 4;
 
 type StoredAudio = AudioData;
 /** So liegt eine Session in IndexedDB: das Projekt plus Zeitpunkt der letzten Speicherung. */
@@ -36,6 +37,7 @@ function open(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
         if (!db.objectStoreNames.contains('peaks')) db.createObjectStore('peaks');
         if (!db.objectStoreNames.contains('audioInfo')) db.createObjectStore('audioInfo');
+        if (!db.objectStoreNames.contains('takes')) db.createObjectStore('takes');
         if (e.oldVersion > 0 && e.oldVersion < 3) migrateV3(tx);
       };
       req.onsuccess = () => resolve(req.result);
@@ -211,4 +213,58 @@ export async function pruneAudio(keep: Iterable<string> = []): Promise<void> {
     const s2 = await store(name, 'readwrite');
     await Promise.all(keys.filter((k) => !all.has(k)).map((k) => wrap(s2.delete(k))));
   }
+}
+
+// ---------- Sicherung der laufenden Aufnahme ----------
+// Schlüssel 'info' = TakeInfo, Zahlen 0, 1, 2 … = Blöcke (je Kanal ein Float32Array) in Reihenfolge.
+
+export interface TakeInfo {
+  sessionId: string;
+  trackId: string;
+  trackName: string;
+  /** Timeline-Position des ersten Samples (latenzkorrigiert); null, solange unbekannt */
+  start: number | null;
+  recordFrom: number;
+  recordTo: number | null;
+  sampleRate: number;
+  channels: number;
+  /** Date.now() beim Start */
+  startedAt: number;
+}
+
+export async function takeBegin(info: TakeInfo): Promise<void> {
+  const s = await store('takes', 'readwrite');
+  await wrap(s.clear());
+  await wrap(s.put(info, 'info'));
+}
+
+export async function takeUpdate(info: TakeInfo): Promise<void> {
+  await wrap((await store('takes', 'readwrite')).put(info, 'info'));
+}
+
+export async function takeAppend(seq: number, channels: Float32Array[]): Promise<void> {
+  await wrap((await store('takes', 'readwrite')).put(channels, seq));
+}
+
+export async function takeClear(): Promise<void> {
+  await wrap((await store('takes', 'readwrite')).clear());
+}
+
+/** Gesicherte Aufnahme laden (Blöcke zusammengesetzt) oder null, wenn keine da ist. */
+export async function takeLoad(): Promise<{ info: TakeInfo; channels: Float32Array[] } | null> {
+  const s = await store('takes');
+  const info = (await wrap(s.get('info'))) as TakeInfo | undefined;
+  if (!info) return null;
+  const keys = (await wrap(s.getAllKeys())).filter((k): k is number => typeof k === 'number').sort((a, b) => a - b);
+  const blocks: Float32Array[][] = [];
+  for (const k of keys) blocks.push((await wrap((await store('takes')).get(k))) as Float32Array[]);
+  const n = blocks.reduce((m, b) => m + (b[0]?.length ?? 0), 0);
+  const channels = Array.from({ length: info.channels }, () => new Float32Array(n));
+  let o = 0;
+  for (const b of blocks) {
+    const len = b[0]?.length ?? 0;
+    channels.forEach((ch, c) => ch.set((b[c] ?? b[0]).subarray(0, len), o));
+    o += len;
+  }
+  return { info, channels };
 }
