@@ -4,7 +4,7 @@ import globals from 'globals';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules'] },
+  { ignores: ['dist', 'node_modules', 'test-results', 'playwright-report'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {
@@ -12,8 +12,8 @@ export default tseslint.config(
     languageOptions: { globals: globals.browser },
   },
   {
-    // Node-Skripte, deren page.evaluate-Callbacks im Browser laufen
-    files: ['scripts/**/*.mjs'],
+    // Node-Skripte und End-to-End-Tests, deren page.evaluate-Callbacks im Browser laufen
+    files: ['scripts/**/*.mjs', 'e2e/**/*.ts', 'playwright.config.ts'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
   {

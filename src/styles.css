@@ -4939,6 +4939,7 @@ body.reordering * {
 .color-swatch.on {
   outline: 3px solid #111;
   outline-offset: 1px;
+}
 /* ==========================================================================
    Mixer-Ansicht: Seitenwange mit VIEW/NARROW, ausgeblendete Sektionen, Narrow Mix
    ========================================================================== */

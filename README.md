@@ -13,7 +13,27 @@ npm install
 npm run dev      # Entwicklungsserver, auch im LAN erreichbar (--host)
 npm run build    # Typecheck + Produktions-Build nach dist/
 npm run preview  # Build lokal testen
+npm run check    # Lint, Typecheck, Unit-Tests
+npm run e2e      # End-to-End-Tests (einmalig vorher: npx playwright install chromium)
 ```
+
+### End-to-End-Tests
+
+`e2e/` spielt komplette Songs im Handy-Querformat (780×360, Touch) mit Playwright durch, gegen den
+Produktions-Build (`vite preview`). Bedient wird wie am Handy: Tasten antippen, Fader, Knöpfe und Clips
+per Touch-Geste ziehen. Jeder Schritt wird am Modell und am exportierten WAV nachgemessen (Pegel,
+Frequenz, Hall-Ausklang, kein Clipping, kein NaN). Das Mikrofon ist der Fake-Eingang von Chromium (Piepser).
+
+| Datei | Song |
+| --- | --- |
+| `record-edit.spec.ts` | Neue Session, Import, Aufnahme, Trennen, Grid-Verschieben, Fade, Clip-Gain, DUP, Löschen, Undo/Redo, Reload, Export |
+| `mix.spec.ts` | Solo, Fader (Pegel = Fader-Wert), EQ-Hochpass, Kompressor, Rack (TUBE), Send auf PLATE (Ausklang), Mute |
+| `automation-routing.spec.ts` | Automation WRITE/READ, Gruppen, Routing-Ordner, Bounce in Place, Loop/Marker, reproduzierbarer Export |
+| `sessions.spec.ts` | Speichern unter, Session-Browser, Reload, Backup speichern/laden, Löschen mit geteilten Aufnahmen |
+| `big-session.spec.ts` | 24 Spuren, alle 10 Rack-Effekte über die Auswahlliste, Limiter, Wiedergabe und Export |
+
+Hilfen in `e2e/fixtures.ts` (`daw.drag`, `daw.fader`, `daw.turn`, `daw.bounceToDisk` …), WAV-Erzeugung und
+-Messung in `e2e/wav.ts`. Fehler in der Seite (Exceptions, `console.error`) lassen jeden Test scheitern.
 
 Zum Testen auf dem Handy: `npm run dev` starten und die angezeigte Netzwerk-Adresse auf dem Android-Gerät öffnen.
 Für Mikrofonzugriff verlangt Chrome HTTPS oder `localhost`. Im LAN geht das am einfachsten über
@@ -199,7 +219,7 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   im Mixer) schaltet um
   - Stereo-Spur: Clips und Aufnahmen behalten beide Kanäle, der Pan-Regler heißt BAL und wirkt als Balance
     (Mitte = beide Seiten unverändert, zur Gegenseite -3 dB bei halb, ganz = aus)
-  - Mono-Spur: Stereo-Clips werden zu Mono gemischt, Pan setzt das Signal ins Panorama
+  - Mono-Spur: Stereo-Clips werden zu Mono gemischt, Pan setzt das Signal mit -3-dB-Pan-Law ins Panorama (Mitte je Seite -3 dB, ganz außen 0 dB, wie Pro Tools). Ältere Sessions werden beim Öffnen einmalig um +3 dB auf Fader und Volume-Automation ausgeglichen und klingen in der Mitte gleich laut wie vorher
   - Import: eine Stereo-Datei macht eine leere Mono-Spur zur Stereo-Spur, sonst kommt sie auf eine neue Stereo-Spur darunter
   - Aufnahme stereo, wenn die Spur stereo ist und der Eingang zwei Kanäle liefert (USB-Interface, Stereo-Mikrofon),
     sonst mono auf beide Seiten (Hinweis in der Statuszeile)
