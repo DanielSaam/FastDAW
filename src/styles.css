@@ -3072,3 +3072,247 @@ textarea {
   letter-spacing: 0.5px;
   white-space: nowrap;
 }
+
+/* --- AUX-Sends im Kanalzug und Return-Kanäle --- */
+
+/* Bei genug Höhe: Sends nebeneinander, Pan in eigener Reihe darunter */
+.knob-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  align-items: flex-start;
+  gap: 2px 10px;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.knob-row .knob {
+  margin: 0 20%;
+}
+
+.send {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 44px;
+}
+
+.send .rotary-sm .rotary-body {
+  width: 44px;
+  height: 44px;
+}
+
+.send .rotary-legend {
+  display: none;
+}
+
+/* Zugedrehter Send: Kappe matt, damit man offene Wege auf einen Blick sieht */
+.send:not(.open) .rotary-cap {
+  filter: saturate(0.35) brightness(0.75);
+}
+
+.send-pre {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  width: 100%;
+  height: 13px;
+  margin-top: -3px;
+  padding: 0;
+  border: 1px solid #000;
+  border-radius: 2px;
+  background: linear-gradient(#2a2c2f, #17181a);
+  font: bold 8px var(--font-ui);
+  letter-spacing: 0.5px;
+  color: #e8e2cf;
+}
+
+.send:nth-child(1) .send-pre:not(.on) b {
+  color: #6fb6f0;
+}
+
+.send:nth-child(2) .send-pre:not(.on) b {
+  color: #f0b85a;
+}
+
+.send-pre span {
+  font-size: 7px;
+  color: #5d6168;
+}
+
+.send-pre.on {
+  background: linear-gradient(#ffc04d, #d98a12);
+  box-shadow: 0 0 5px rgba(255, 170, 40, 0.7);
+}
+
+.send-pre.on b,
+.send-pre.on span {
+  color: #1b1304;
+}
+
+.console-returns {
+  display: flex;
+  flex: 0 0 auto;
+  margin-left: 8px;
+  border-left: 2px solid #15171a;
+}
+
+.strip-return {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 2px),
+    linear-gradient(90deg, #3a4048, #4c545e 12%, #434a53 50%, #394047 88%, #2f3439);
+}
+
+.ret-module {
+  width: 100%;
+  height: 30px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 0 3px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#111, #2a2a2a);
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.15);
+  font: bold 9px var(--font-ui);
+  letter-spacing: 1px;
+  color: #f0b45a;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.ret-module:active {
+  transform: translateY(1px);
+}
+
+.ret-module .led {
+  width: 6px;
+  height: 6px;
+  flex-shrink: 0;
+}
+
+.ret-module.ret-out {
+  color: #7d7462;
+}
+
+.ret-tag {
+  width: 100%;
+  text-align: center;
+  font: bold 8px var(--font-ui);
+  letter-spacing: 2px;
+  color: #e8e2cf;
+}
+
+.ret-tag b {
+  display: inline-block;
+  min-width: 13px;
+  margin-right: 4px;
+  padding: 0 2px;
+  border-radius: 2px;
+  background: var(--c);
+  color: #101214;
+  letter-spacing: 0;
+}
+
+@media (max-height: 480px) {
+  /* Handy quer: Send A, Send B und Pan in einer Reihe, damit der Fader seine Länge behält */
+  .knob-row {
+    flex-wrap: nowrap;
+    justify-content: space-between;
+    align-items: flex-start;
+    gap: 0;
+  }
+
+  .knob-row .knob {
+    transform: none;
+    margin: 0;
+    width: 30px;
+    height: 41px;
+  }
+
+  .knob-row .knob-ticks {
+    width: 30px;
+    height: 30px;
+  }
+
+  .knob-row .knob-skirt {
+    left: 4px;
+    top: 4px;
+    width: 22px;
+    height: 22px;
+  }
+
+  .knob-row .knob-cap {
+    inset: 3px;
+  }
+
+  .knob-row .knob-cap i {
+    height: 7px;
+  }
+
+  .knob-row .knob-legend {
+    font-size: 7px;
+    letter-spacing: 0;
+    line-height: 11px;
+    height: 11px;
+  }
+
+  .knob-row .knob-legend span {
+    display: none;
+  }
+
+  .knob-row .knob-legend b {
+    width: 100%;
+    text-align: center;
+  }
+
+  .send {
+    width: 27px;
+  }
+
+  .send .rotary-sm .rotary-body {
+    width: 30px;
+    height: 30px;
+  }
+
+  .send-pre {
+    height: 11px;
+    margin-top: 0;
+    gap: 1px;
+    letter-spacing: 0;
+  }
+
+  .send-pre span {
+    font-size: 6px;
+  }
+
+  .ret-module {
+    height: 26px;
+  }
+}
+
+@media (max-height: 380px) {
+  .ret-module {
+    height: 20px;
+    font-size: 8px;
+  }
+
+  .ret-tag {
+    font-size: 7px;
+    line-height: 9px;
+  }
+}
+
+/* Ein einzelner Stufenschalter auf breiter Frontplatte (TYPE, SYNC) bekommt die ganze Breite */
+.fx-wide .fx-switch:only-child {
+  grid-column: 1 / -1;
+}
+
+.strip-return .channel-num {
+  width: auto;
+  padding: 0 6px;
+  white-space: nowrap;
+}

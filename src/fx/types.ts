@@ -26,7 +26,7 @@ export interface FxParamDef {
   step?: number;
   /** Schalter mit festen Stellungen statt Drehknopf; Werte 0 … options.length - 1 */
   options?: string[];
-  /** Einheit für die Wertanzeige: 'dB', '%', 'Hz' */
+  /** Einheit für die Wertanzeige: 'dB', '%', 'Hz', 'ms', 's' */
   unit?: string;
   /** Kappenfarbe des Knopfs */
   color?: string;
@@ -40,6 +40,8 @@ export interface FxProcessor {
   readonly output: AudioNode;
   /** Reglerwerte übernehmen; smooth = klickfrei gleiten (live), sonst direkt setzen (Export). */
   apply(params: Record<string, number>, smooth: boolean): void;
+  /** Songtempo, für Effekte mit Tempo-Sync (Echo). Wird vom Rack bei jeder Änderung gemeldet. */
+  setTempo?(bpm: number): void;
 }
 
 export interface FxDef {
@@ -59,5 +61,7 @@ export interface FxDef {
   deco?: 'reels';
   /** Doppelt breite Frontplatte (belegt optisch zwei Plätze, Regler in drei Spalten) */
   wide?: boolean;
+  /** Ausklang in s hinter dem letzten Ton (Hall, Echo), damit der Export ihn nicht abschneidet */
+  tail?(params: Record<string, number>, bpm: number): number;
   create(ctx: BaseAudioContext): FxProcessor;
 }

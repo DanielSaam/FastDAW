@@ -1,5 +1,6 @@
 // Datenmodell der Session. Alles hier ist reines JSON und landet so in IndexedDB.
 // Die Audiodaten selbst liegen getrennt (siehe storage/db.ts), Clips verweisen nur per bufferId.
+import { type AuxReturn, type Send, createReturns, createSends, normalizeReturns, normalizeSends } from './aux';
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
 import { type FxUnit, normalizeRack } from './fx/registry';
@@ -35,6 +36,8 @@ export interface Track {
   comp: ChannelComp;
   /** FX-Rack: Insert-Effekte hinter EQ und Kompressor, vor dem Fader. Reihenfolge = Signalweg. */
   fx: FxUnit[];
+  /** AUX-Sends A und B (Pegel, PRE/POST Fader) */
+  sends: Send[];
   clips: Clip[];
 }
 
@@ -46,6 +49,8 @@ export interface Project {
   masterDb: number;
   /** Master-Sektion: Bus-Kompressor, FX-Rack, Stereobreite, Limiter */
   master: MasterBus;
+  /** AUX-Returns A und B: Hall und Echo, münden vor dem Bus-Kompressor in die Summe */
+  returns: AuxReturn[];
   tracks: Track[];
   /** Manueller Latenzausgleich in ms. null = automatisch schätzen */
   latencyMs: number | null;
@@ -104,6 +109,7 @@ export function createTrack(index: number): Track {
     eq: createEq(),
     comp: createComp(),
     fx: [],
+    sends: createSends(),
     clips: [],
   };
 }
@@ -116,6 +122,7 @@ export function createProject(): Project {
     beatsPerBar: 4,
     masterDb: 0,
     master: createMaster(),
+    returns: createReturns(),
     tracks: [0, 1, 2, 3].map(createTrack),
     latencyMs: null,
     metronome: false,
@@ -150,8 +157,9 @@ export function isAudible(p: Project, t: Track): boolean {
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx) }));
+  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends) }));
   p.master = normalizeMaster(saved.master);
+  p.returns = normalizeReturns(saved.returns);
   p.loop = normalizeLoop(p.loop);
   p.loopOn = !!p.loopOn && p.loop !== null;
   p.punch = !!p.punch;

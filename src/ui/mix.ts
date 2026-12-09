@@ -1,10 +1,12 @@
 // Mix-Fenster: Kanalzüge im Look einer analogen Studiokonsole.
 import type { App } from '../app';
+import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, formatSend, returnActive, sendFromNorm, sendOpen, sendToNorm } from '../aux';
+import { activeUnits, fxDef } from '../fx/registry';
 import type { Track } from '../model';
-import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
+import { Fader, Knob, RotaryKnob, VuMeter, formatDb, formatPan } from './controls';
 import { CompModule, CompPanel } from './comp';
 import { EqModule, EqPanel } from './eq';
-import { FxModule, MASTER_RACK } from './fx';
+import { FxModule, MASTER_RACK, auxRackId } from './fx';
 import { MasterModules, MasterPanel, PeakRmsMeter } from './master';
 import { DELETE, renameDialog } from './rename';
 import { confirmRemoveTrack } from './confirm';
@@ -14,6 +16,9 @@ interface Strip {
   el: HTMLElement;
   fader: Fader;
   knob: Knob;
+  sends: SendKnob[];
+  /** Send, dessen Knopf gerade angefasst ist: Sein Pegel steht solange im LCD unter den Knöpfen */
+  touchedSend: number | null;
   vu: VuMeter;
   eq: EqModule;
   dyn: CompModule;
@@ -33,6 +38,36 @@ function screw(): string {
   return `<span class="screw" style="--r:${Math.floor(Math.random() * 180)}deg"></span>`;
 }
 
+/** Aux-Send im Kanalzug: kleiner Knopf in der Farbe des Wegs, darunter die PRE-Taste. */
+class SendKnob {
+  readonly el: HTMLElement;
+  readonly knob: RotaryKnob;
+  readonly pre: HTMLButtonElement;
+
+  constructor(index: number) {
+    this.el = document.createElement('div');
+    this.el.className = 'send';
+    this.knob = new RotaryKnob({ label: '', color: AUX_COLORS[index], size: 'sm', def: 0 });
+    this.pre = document.createElement('button');
+    this.pre.className = 'send-pre';
+    this.pre.innerHTML = `<b>${AUX_LETTERS[index]}</b><span>PRE</span>`;
+    this.pre.setAttribute('aria-label', `Send ${AUX_LETTERS[index]} vor oder hinter dem Fader abgreifen`);
+    this.knob.el.setAttribute('aria-label', `Send ${AUX_LETTERS[index]}`);
+    this.el.append(this.knob.el, this.pre);
+  }
+}
+
+interface ReturnStrip {
+  el: HTMLElement;
+  vu: VuMeter;
+  fader: Fader;
+  dbLcd: HTMLElement;
+  mute: HTMLButtonElement;
+  module: HTMLButtonElement;
+  name: HTMLInputElement;
+  key: string;
+}
+
 function button(cls: string, label: string): HTMLButtonElement {
   const b = document.createElement('button');
   b.className = `hw-btn ${cls}`;
@@ -43,6 +78,7 @@ function button(cls: string, label: string): HTMLButtonElement {
 export class MixWindow {
   readonly el: HTMLElement;
   private strips: Strip[] = [];
+  private returns: ReturnStrip[] = [];
   private stripsEl: HTMLElement;
   private masterVu: [VuMeter, VuMeter];
   private masterFader: Fader;
@@ -115,9 +151,15 @@ export class MixWindow {
       app.changed();
     };
 
+    // AUX-Returns stehen wie an der Konsole zwischen den Kanälen und der Summe
+    const returnsEl = document.createElement('div');
+    returnsEl.className = 'console-returns';
+    this.returns = Array.from({ length: AUX_COUNT }, (_, i) => this.buildReturn(i));
+    returnsEl.append(...this.returns.map((r) => r.el));
+
     const bed = document.createElement('div');
     bed.className = 'console-bed';
-    bed.append(this.stripsEl, master);
+    bed.append(this.stripsEl, returnsEl, master);
     this.observer = new IntersectionObserver(
       (entries) => {
         for (const e of entries) {
@@ -174,7 +216,13 @@ export class MixWindow {
       s.fader.setDb(t.volumeDb);
       s.dbLcd.textContent = formatDb(t.volumeDb);
       s.knob.set(t.pan);
-      s.panLcd.textContent = formatPan(t.pan);
+      s.sends.forEach((k, i) => {
+        const send = t.sends[i];
+        if (s.touchedSend !== i) k.knob.set(sendToNorm(send.level));
+        k.el.classList.toggle('open', sendOpen(send));
+        k.pre.classList.toggle('on', send.pre);
+      });
+      s.panLcd.textContent = s.touchedSend === null ? formatPan(t.pan) : `${AUX_LETTERS[s.touchedSend]} ${formatSend(t.sends[s.touchedSend].level)}`;
       s.rec.classList.toggle('on', t.armed);
       s.rec.classList.toggle('blink', t.armed && this.app.engine.recording);
       s.solo.classList.toggle('on', t.solo);
@@ -194,6 +242,7 @@ export class MixWindow {
         s.procRow.before(first);
       }
     }
+    this.returns.forEach((r, i) => this.renderReturn(r, p.returns[i], returnActive(p.tracks, p.returns, i)));
     this.eqPanel.render();
     this.compPanel.render();
     this.masterPanel.render();
@@ -220,6 +269,11 @@ export class MixWindow {
     procRow.className = 'proc-row';
     procRow.append(dyn.el, fx.el);
     const knob = new Knob('PAN');
+    // Sends sitzen wie an der Konsole direkt beim Pan; bei wenig Höhe alle drei in einer Reihe
+    const sends = Array.from({ length: AUX_COUNT }, (_, i) => new SendKnob(i));
+    const knobRow = document.createElement('div');
+    knobRow.className = 'knob-row';
+    knobRow.append(...sends.map((s) => s.el), knob.el);
     const panLcd = document.createElement('div');
     panLcd.className = 'lcd lcd-small';
     const btns = document.createElement('div');
@@ -249,9 +303,9 @@ export class MixWindow {
     num.className = 'channel-num';
     num.textContent = String(index + 1);
 
-    el.append(vu.el, eq.el, procRow, knob.el, panLcd, btns, dbLcd, fsec, scribble, num);
+    el.append(vu.el, eq.el, procRow, knobRow, panLcd, btns, dbLcd, fsec, scribble, num);
 
-    const strip: Strip = { track, el, fader, knob, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, name };
+    const strip: Strip = { track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, name };
     fader.onChange = (db) => {
       strip.track.volumeDb = db;
       dbLcd.textContent = formatDb(db);
@@ -262,6 +316,22 @@ export class MixWindow {
       panLcd.textContent = formatPan(v);
       app.changed();
     };
+    sends.forEach((s, i) => {
+      s.knob.onChange = (n) => {
+        strip.track.sends[i].level = sendFromNorm(n);
+        app.changed();
+      };
+      s.knob.onTouch = (active) => {
+        strip.touchedSend = active ? i : strip.touchedSend === i ? null : strip.touchedSend;
+        app.emit();
+      };
+      s.pre.onclick = () => {
+        const send = strip.track.sends[i];
+        send.pre = !send.pre;
+        app.setStatus(`Send ${AUX_LETTERS[i]}: ${send.pre ? 'PRE Fader' : 'POST Fader'}`);
+        app.changed();
+      };
+    });
     rec.onclick = () => app.toggleArm(strip.track.id);
     solo.onclick = () => {
       strip.track.solo = !strip.track.solo;
@@ -284,6 +354,79 @@ export class MixWindow {
     return strip;
   }
 
+  /** Return-Kanal: wie ein Kanalzug, statt EQ/DYN/Pan aber nur das Rack mit Hall bzw. Echo. */
+  private buildReturn(index: number): ReturnStrip {
+    const app = this.app;
+    const ret = () => app.project.returns[index];
+    const letter = AUX_LETTERS[index];
+    const el = document.createElement('div');
+    el.className = 'strip strip-return';
+    el.style.setProperty('--c', AUX_COLORS[index]);
+    el.innerHTML = `${screw()}${screw()}<div class="strip-color"></div>
+      <div class="io-label"><span>IN</span> AUX ${letter}</div>
+      <div class="io-label"><span>OUT</span> MAIN</div>`;
+    const vu = new VuMeter();
+    const module = document.createElement('button');
+    module.className = 'ret-module';
+    module.setAttribute('aria-label', `Effekte von Return ${letter} öffnen`);
+    module.innerHTML = '<i class="led led-amber"></i><span></span>';
+    module.onclick = () => this.onFx(auxRackId(index));
+    const tag = document.createElement('div');
+    tag.className = 'ret-tag';
+    tag.innerHTML = `<b>${letter}</b>RETURN`;
+    const mute = button('btn-mute', 'MUTE');
+    const btns = document.createElement('div');
+    btns.className = 'strip-buttons';
+    btns.append(mute);
+    const fader = new Fader();
+    const dbLcd = document.createElement('div');
+    dbLcd.className = 'lcd lcd-small';
+    const fsec = document.createElement('div');
+    fsec.className = 'fader-section';
+    fsec.append(fader.el);
+    const scribble = document.createElement('div');
+    scribble.className = 'scribble';
+    const name = document.createElement('input');
+    name.readOnly = true;
+    name.tabIndex = -1;
+    name.setAttribute('aria-label', 'Return umbenennen');
+    scribble.append(name);
+    const num = document.createElement('div');
+    num.className = 'channel-num';
+    num.textContent = `AUX ${letter}`;
+    el.append(vu.el, module, tag, btns, dbLcd, fsec, scribble, num);
+    fader.onChange = (db) => {
+      ret().volumeDb = db;
+      dbLcd.textContent = formatDb(db);
+      app.changed();
+    };
+    mute.onclick = () => {
+      ret().mute = !ret().mute;
+      app.changed();
+    };
+    name.onclick = async () => {
+      const v = await renameDialog(`Return ${letter} umbenennen`, ret().name, { maxLength: 12 });
+      if (!v || v === DELETE) return;
+      ret().name = v;
+      app.changed(true);
+    };
+    return { el, vu, fader, dbLcd, mute, module, name, key: '' };
+  }
+
+  private renderReturn(s: ReturnStrip, r: AuxReturn, active: boolean): void {
+    s.fader.setDb(r.volumeDb);
+    s.dbLcd.textContent = formatDb(r.volumeDb);
+    s.mute.classList.toggle('on', r.mute);
+    s.name.value = r.name;
+    const key = `${active}|${r.fx.map((u) => `${u.type}${u.on}`).join(',')}`;
+    if (key === s.key) return;
+    s.key = key;
+    // Die Lampe brennt, wenn der Return gerade Signal bekommt und rechnet
+    s.module.querySelector('.led')!.classList.toggle('on', active && activeUnits(r.fx) > 0);
+    s.module.querySelector('span')!.textContent = r.fx.length ? r.fx.map((u) => fxDef(u.type)?.short ?? u.type).join(' › ') : 'LEER';
+    s.module.classList.toggle('ret-out', activeUnits(r.fx) === 0);
+  }
+
   /** Meter animieren (nur wenn das Fenster sichtbar ist). */
   tick(dt: number): void {
     const e = this.app.engine;
@@ -294,6 +437,7 @@ export class MixWindow {
       s.vu.update(a, dt);
       s.dyn.meter(e.gainReduction(s.track.id), dt);
     }
+    this.returns.forEach((r, i) => r.vu.update(e.returnMeter(i) ?? null, dt));
     this.compPanel.tick(dt);
     this.masterVu[0].update(e.masterMeters[0], dt);
     this.masterVu[1].update(e.masterMeters[1], dt);

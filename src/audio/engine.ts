@@ -1,6 +1,8 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
+import { AUX_COUNT, createReturns, returnActive } from '../aux';
 import { createMaster } from '../master';
 import { type Project, type Track, dbToGain, isAudible } from '../model';
+import { ChannelSends, ReturnChain } from './auxbus';
 import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
@@ -25,6 +27,9 @@ interface Channel {
   mute: GainNode;
   pan: StereoPannerNode;
   meter: AnalyserNode;
+  /** Abgriff vor dem Fader für PRE-Sends; folgt Mute/Solo, damit ein stummer Kanal nichts schickt */
+  preTap: GainNode;
+  sends: ChannelSends;
 }
 
 export interface RecordResult {
@@ -42,6 +47,9 @@ export class AudioEngine {
   /** MONO-Abhörschalter: nur Lautsprecher, nicht Meter oder Export */
   private monoCheck: Insert;
   private _mono = false;
+  /** AUX-Returns A und B, münden vor dem Bus-Kompressor in die Summe */
+  readonly returns: ReturnChain[];
+  private returnMeters: AnalyserNode[];
   readonly inputMeter: AnalyserNode;
   readonly buffers = new Map<string, AudioBuffer>();
 
@@ -87,6 +95,13 @@ export class AudioEngine {
     split.connect(l, 0);
     split.connect(r, 1);
     this.masterMeters = [l, r];
+    this.returns = createReturns().map((ret) => new ReturnChain(this.ctx, ret, false, 120));
+    this.returnMeters = this.returns.map((ret) => {
+      const m = this.makeAnalyser();
+      ret.output.connect(this.bus.input);
+      ret.output.connect(m);
+      return m;
+    });
     this.inputMeter = this.makeAnalyser();
     this.clickGain = this.ctx.createGain();
     this.clickGain.gain.value = 0.5;
@@ -148,6 +163,10 @@ export class AudioEngine {
     return this.channels.get(trackId)?.comp.reduction ?? 0;
   }
 
+  returnMeter(index: number): AnalyserNode | undefined {
+    return this.returnMeters[index];
+  }
+
   /** Wie viele FX-Module der Spur gerade rechnen (überbrückte zählen nicht). */
   activeFx(trackId: string): number {
     return this.channels.get(trackId)?.fx.activeCount ?? 0;
@@ -162,6 +181,7 @@ export class AudioEngine {
         ch.eq.disconnect();
         ch.comp.dispose();
         ch.fx.dispose();
+        ch.sends.dispose();
         this.channels.delete(id);
       }
     }
@@ -178,8 +198,14 @@ export class AudioEngine {
       const now = this.ctx.currentTime;
       ch.fader.gain.setTargetAtTime(dbToGain(t.volumeDb), now, 0.01);
       ch.pan.pan.setTargetAtTime(t.pan, now, 0.01);
-      ch.mute.gain.setTargetAtTime(isAudible(p, t) ? 1 : 0, now, 0.005);
+      const audible = isAudible(p, t) ? 1 : 0;
+      ch.mute.gain.setTargetAtTime(audible, now, 0.005);
+      ch.preTap.gain.setTargetAtTime(audible, now, 0.005);
+      ch.fx.setTempo(p.bpm);
+      ch.sends.apply(t.sends);
     }
+    for (let i = 0; i < AUX_COUNT; i++) this.returns[i].apply(p.returns[i], returnActive(p.tracks, p.returns, i), p.bpm);
+    this.bus.rack.setTempo(p.bpm);
     this.bus.apply(p.master, p.masterDb);
   }
 
@@ -197,7 +223,10 @@ export class AudioEngine {
     fx.output.connect(fader);
     fader.connect(mute).connect(pan).connect(this.bus.input);
     mute.connect(meter);
-    const ch: Channel = { input, eq, comp, preEq, fx, fader, mute, pan, meter };
+    const preTap = this.ctx.createGain();
+    fx.output.connect(preTap);
+    const sends = new ChannelSends(this.ctx, preTap, pan, this.returns.map((r) => r.input));
+    const ch: Channel = { input, eq, comp, preEq, fx, fader, mute, pan, meter, preTap, sends };
     this.channels.set(t.id, ch);
     return ch;
   }
