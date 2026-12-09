@@ -82,8 +82,22 @@ export class App {
     }
   }
 
-  setStatus(msg: string): void {
+  private statusTimer: number | null = null;
+
+  /**
+   * Zeigt eine Meldung oben rechts. Normale Meldungen verschwinden nach ein paar Sekunden,
+   * sticky-Meldungen (laufende Vorgänge wie Aufnahme oder Import) bleiben, bis eine neue kommt.
+   */
+  setStatus(msg: string, sticky = false): void {
     this.status = msg;
+    if (this.statusTimer !== null) clearTimeout(this.statusTimer);
+    this.statusTimer = null;
+    if (!sticky && msg) {
+      this.statusTimer = window.setTimeout(() => {
+        this.statusTimer = null;
+        if (this.status === msg) this.setStatus('', true);
+      }, 4000);
+    }
     this.emit();
   }
 
@@ -150,7 +164,7 @@ export class App {
       this.recordFrom = this.ui.cursor;
       await this.engine.startRecording(this.project, this.ui.cursor, this.project.countIn);
       this.lockScreen(true);
-      this.setStatus(`Aufnahme auf ${armed.name}…`);
+      this.setStatus(`Aufnahme auf ${armed.name}…`, true);
     } catch (e) {
       console.error(e);
       this.setStatus('Kein Mikrofonzugriff: ' + (e as Error).message);
@@ -336,7 +350,7 @@ export class App {
         track = this.project.tracks[this.project.tracks.length - 1];
       }
       try {
-        this.setStatus(`Importiere ${file.name}…`);
+        this.setStatus(`Importiere ${file.name}…`, true);
         const buf = await this.engine.ctx.decodeAudioData(await file.arrayBuffer());
         const id = uid();
         this.engine.buffers.set(id, buf);
@@ -363,7 +377,7 @@ export class App {
       this.setStatus('Nichts zu exportieren');
       return;
     }
-    this.setStatus('Bounce to Disk…');
+    this.setStatus('Bounce to Disk…', true);
     const mix = await renderMix(this.project, this.engine.buffers, this.engine.ctx.sampleRate);
     const name = (this.project.name || 'mix').replace(/[^\w\- äöüÄÖÜß]/g, '_');
     download(encodeWav(mix), `${name}.wav`);
