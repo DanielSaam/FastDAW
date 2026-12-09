@@ -68,12 +68,44 @@ async function boot(): Promise<void> {
   window.addEventListener('pointerdown', unlock, { once: true });
   window.addEventListener('keydown', unlock, { once: true });
 
+  // Undo: alles, was während einer Zeigergeste passiert (Fader ziehen, Clip schieben), ist ein Schritt.
+  // Losgelassen wird erst nach den Handlern des Elements, darum der Timeout.
+  const pointers = new Set<number>();
+  const pointerEnd = (e: PointerEvent) => {
+    if (pointers.delete(e.pointerId)) setTimeout(() => app.releaseHistory(), 0);
+  };
+  window.addEventListener(
+    'pointerdown',
+    (e) => {
+      if (pointers.has(e.pointerId)) return;
+      pointers.add(e.pointerId);
+      app.holdHistory();
+    },
+    true,
+  );
+  window.addEventListener('pointerup', pointerEnd, true);
+  window.addEventListener('pointercancel', pointerEnd, true);
+  // Geht ein Loslassen verloren (Finger verlässt das Fenster), bleibt die History nicht hängen
+  window.addEventListener('blur', () => {
+    for (const id of [...pointers]) {
+      pointers.delete(id);
+      app.releaseHistory();
+    }
+  });
+
   // Tastenkürzel (für Tablet mit Tastatur / Desktop), angelehnt an Pro Tools
   window.addEventListener('keydown', (e) => {
     const tag = (e.target as HTMLElement).tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
     const mod = e.ctrlKey || e.metaKey;
-    if (e.code === 'Space') {
+    if (mod && e.key.toLowerCase() === 'z') {
+      e.preventDefault();
+      if (e.shiftKey) app.redo();
+      else app.undo();
+    } else if (mod && e.key.toLowerCase() === 'y') {
+      e.preventDefault();
+      app.redo();
+    } else if (e.code === 'Space') {
       e.preventDefault();
       app.togglePlay();
     } else if (mod && e.key === '=') {

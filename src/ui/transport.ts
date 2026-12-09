@@ -15,6 +15,8 @@ const ICONS = {
   select: '<svg viewBox="0 0 24 24"><path d="M9 3h6M9 21h6M12 3v18" stroke="currentColor" stroke-width="2" fill="none"/></svg>',
   split: '<svg viewBox="0 0 24 24"><path d="M3 7h7v10H3zM14 7h7v10h-7z"/><path d="M12 2v20" stroke="currentColor" stroke-width="1.5"/></svg>',
   del: '<svg viewBox="0 0 24 24"><path d="M6 7h12l-1 13H7zM9 4h6l1 2H8z"/></svg>',
+  undo: '<svg viewBox="0 0 24 24"><path d="M9 4L3 10l6 6v-4h5a4 4 0 010 8h-3v3h3a7 7 0 000-14H9z"/></svg>',
+  redo: '<svg viewBox="0 0 24 24"><path d="M15 4l6 6-6 6v-4h-5a4 4 0 000 8h3v3h-3a7 7 0 010-14h5z"/></svg>',
   menu: '<svg viewBox="0 0 24 24"><path d="M4 6h16v2H4zM4 11h16v2H4zM4 16h16v2H4z"/></svg>',
   zin: '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6" stroke="currentColor" stroke-width="2" fill="none"/><path d="M7 9h6v2H7zM9 7h2v6H9zM14 15l6 6-1.5 1.5-6-6z"/></svg>',
   zout: '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6" stroke="currentColor" stroke-width="2" fill="none"/><path d="M7 9h6v2H7zM14 15l6 6-1.5 1.5-6-6z"/></svg>',
@@ -48,6 +50,15 @@ export class TransportBar {
     vEdit.onclick = () => this.setView('edit');
     vMix.onclick = () => this.setView('mix');
     views.append(vEdit, vMix);
+
+    // Undo/Redo: in beiden Fenstern sichtbar
+    const hist = document.createElement('div');
+    hist.className = 'seg';
+    const undo = btn('seg-btn icon', ICONS.undo, 'Rückgängig (Strg+Z)');
+    const redo = btn('seg-btn icon', ICONS.redo, 'Wiederholen (Strg+Umschalt+Z)');
+    undo.onclick = () => app.undo();
+    redo.onclick = () => app.redo();
+    hist.append(undo, redo);
 
     const tools = document.createElement('div');
     tools.className = 'seg edit-only';
@@ -120,9 +131,9 @@ export class TransportBar {
 
     const row = document.createElement('div');
     row.className = 'topbar-row';
-    row.append(views, tools, transport, counter, tempo, menu);
+    row.append(views, hist, tools, transport, counter, tempo, menu);
     this.el.append(row, this.status);
-    this.refs = { vEdit, vMix, tGrab, tSel, tGrid, play, rec, click, countIn, stop };
+    this.refs = { vEdit, vMix, tGrab, tSel, tGrid, play, rec, click, countIn, stop, undo, redo };
   }
 
   private setView(v: 'edit' | 'mix'): void {
@@ -139,6 +150,8 @@ export class TransportBar {
     r.tSel.classList.toggle('on', ui.tool === 'select');
     r.tGrid.classList.toggle('on', ui.grid);
     r.tGrid.textContent = ui.grid ? 'GRID' : 'SLIP';
+    r.undo.disabled = !this.app.canUndo;
+    r.redo.disabled = !this.app.canRedo;
     r.play.classList.toggle('on', engine.playing);
     r.rec.classList.toggle('on', engine.recording);
     r.rec.classList.toggle('armed', project.tracks.some((t) => t.armed));

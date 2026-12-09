@@ -38,6 +38,10 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 - **Spuren**: kein festes Limit. **+ Neue Spur** im Edit-Fenster bzw. der **+ KANAL**-Einschub rechts im Mixer legt eine
   Spur an; löschen mit **✕** im Spurkopf oder im Scribble-Strip-Dialog (**Löschen**), jeweils mit Rückfrage wie in
   Pro Tools. Ab 16 Spuren kommt ein Hinweis, dass es auf schwächeren Handys eng werden kann (siehe *Performance*)
+- **Undo/Redo**: die beiden Pfeiltasten oben links (in beiden Fenstern) nehmen bis zu 64 Schritte zurück: Clips,
+  Aufnahmen, Import, Spuren, Marker, Abschnitte, Loop-Bereich und alle Mixer-Einstellungen (Fader, Pan, Mute, EQ,
+  Kompressor, FX-Rack, Master). Eine Fader- oder Knopfbewegung ist ein Schritt. Solo, REC und die Transportschalter
+  bleiben wie in Pro Tools außen vor. Die History gilt bis zum Neuladen der Seite
 - **Edit-Fenster**: Clips mit Wellenform, Lineal in Takten, Edit-Cursor und Playhead
   - Grabber (Clips verschieben, auch zwischen Spuren) und Selector (Cursor setzen)
   - Slip/Grid (Einrasten auf Taktschläge), Clip am Cursor trennen, Clip löschen
@@ -119,6 +123,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 | R | Aufnahme |
 | Strg/Cmd + = | Edit/Mix umschalten |
 | Strg/Cmd + E | Clip am Cursor trennen |
+| Strg/Cmd + Z | Rückgängig |
+| Strg/Cmd + Umschalt + Z (oder Strg + Y) | Wiederholen |
 | Entf / Backspace | Gewählten Clip löschen |
 | Enter / Pos1 | Zum Anfang |
 | L | Loop Playback an/aus |
