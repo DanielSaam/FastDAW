@@ -977,6 +977,11 @@ export class EditWindow {
     let longPress: number | null = null;
     /** Langes Drücken im Lineal erkannt, Aktion folgt beim Loslassen */
     let held = false;
+    /**
+     * Element unter dem Finger beim Aufsetzen. Wegen setPointerCapture ist das Ziel von
+     * pointerup immer der Scroller, ein angetippter Clip ließe sich daran nicht mehr erkennen.
+     */
+    let downTarget: HTMLElement | null = null;
     const sc = this.scroller;
 
     const cancelLongPress = () => {
@@ -1026,6 +1031,7 @@ export class EditWindow {
       }
       if (pointers.size > 2) return;
       start = { x: e.clientX, y: e.clientY, sl: sc.scrollLeft, st: sc.scrollTop };
+      downTarget = e.target as HTMLElement;
       const r = sc.getBoundingClientRect();
       if (e.clientY - r.top < RULER_H) {
         mode = 'ruler';
@@ -1225,7 +1231,7 @@ export class EditWindow {
         insertPoint(h.track.auto[h.param], { t: this.app.snap(h.time), v: laneValue(h.param, h.y, h.h) });
         this.app.ui.selectedTrackId = h.track.id;
         this.app.changed();
-      } else if (mode === 'tap' && e.type === 'pointerup') this.tap(e);
+      } else if (mode === 'tap' && e.type === 'pointerup') this.tap(e, downTarget);
       autoTap = null;
       this.snapLine = null;
       if (mode === 'clip' && drag) this.app.commitMove(drag.clip.id, drag.link);
@@ -1522,8 +1528,8 @@ export class EditWindow {
     if (typeof name === 'string') this.app.addSection(name);
   }
 
-  private tap(e: PointerEvent): void {
-    const target = e.target as HTMLElement;
+  private tap(e: PointerEvent, downTarget: HTMLElement | null): void {
+    const target = downTarget ?? (e.target as HTMLElement);
     const t = this.app.snap(this.timeAt(e.clientX));
     const track = this.trackAt(e.clientY);
     const clipEl = target.closest<HTMLElement>('.clip');
