@@ -969,7 +969,16 @@ export class EditWindow {
     /** Fade-, Crossfade- oder Clip-Gain-Griff, der gerade gezogen wird */
     let ce: ClipEdit | null = null;
     let start = { x: 0, y: 0, sl: 0, st: 0 };
-    let drag: { clip: Clip; el: HTMLElement; startTime: number; grabTime: number; link?: ClipLink; els: Map<string, HTMLElement> } | null = null;
+    let drag: {
+      clip: Clip;
+      el: HTMLElement;
+      startTime: number;
+      grabTime: number;
+      /** Spur und Listenplatz beim Anfassen, für den Abbruch */
+      origin: { trackId: string; index: number; start: number };
+      link?: ClipLink;
+      els: Map<string, HTMLElement>;
+    } | null = null;
     let pinch = { dist: 0, px: 0, time: 0, midX: 0, midY: 0, st: 0 };
     /** Was im Lineal angefasst wurde */
     let rul: RulerGrab | null = null;
@@ -1012,9 +1021,10 @@ export class EditWindow {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.gestureActive = true;
       if (pointers.size === 2) {
-        // Zweiter Finger: laufenden Drag abbrechen und in den Pinch-Zoom wechseln
+        // Zweiter Finger: laufenden Drag abbrechen und in den Pinch-Zoom wechseln. Der Clip geht
+        // dorthin zurück, wo er angefasst wurde (sonst bliebe er halb verschoben über anderen Clips liegen)
         cancelLongPress();
-        if (drag) this.app.emit(true);
+        if (drag) this.app.cancelMove(drag.clip.id, drag.origin, drag.link);
         drag = null;
         this.snapLine = null;
         ad = null;
@@ -1095,7 +1105,8 @@ export class EditWindow {
             const x = this.lanes.querySelector<HTMLElement>(`.clip[data-clip="${l.clip.id}"]`);
             if (x) els.set(l.clip.id, x);
           }
-          drag = { clip: found.clip, el: clipEl, startTime: found.clip.start, grabTime: this.timeAt(e.clientX), link, els };
+          const origin = { trackId: found.track.id, index: found.track.clips.indexOf(found.clip), start: found.clip.start };
+          drag = { clip: found.clip, el: clipEl, startTime: found.clip.start, grabTime: this.timeAt(e.clientX), origin, link, els };
           this.app.ui.selectedClipId = found.clip.id;
           this.app.ui.selectedTrackId = found.track.id;
           this.lanes.querySelectorAll('.clip.selected, .clip.linked').forEach((x) => x.classList.remove('selected', 'linked'));
