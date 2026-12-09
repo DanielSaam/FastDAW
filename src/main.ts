@@ -116,6 +116,14 @@ async function boot(): Promise<void> {
     } else if (mod && e.key.toLowerCase() === 'e') {
       e.preventDefault();
       app.splitAtCursor();
+    } else if (mod && e.key.toLowerCase() === 'd') {
+      // Duplicate wie Cmd/Strg+D in Pro Tools
+      e.preventDefault();
+      app.duplicateSelected();
+    } else if (e.altKey && e.code === 'KeyR') {
+      // Repeat wie Alt+R in Pro Tools
+      e.preventDefault();
+      void edit.repeatDialog();
     } else if (e.key === 'Delete' || e.key === 'Backspace') {
       app.deleteSelectedClip();
     } else if (e.key === 'Enter' || e.key === 'Home') {

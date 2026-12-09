@@ -1,12 +1,6 @@
 // Reine Clip-Logik ohne DOM und Audio, damit sie sich einfach testen lässt.
 import { type Clip, uid } from './model';
 
-/** Rastet eine Zeit auf den nächsten Taktschlag ein (Grid-Modus). */
-export function snapToBeat(t: number, bpm: number): number {
-  const beat = 60 / bpm;
-  return Math.round(t / beat) * beat;
-}
-
 /**
  * Überschreibt den Bereich [from, to) (wie beim Aufnehmen/Verschieben in Pro Tools):
  * Clips darin verschwinden, angeschnittene Clips werden gekürzt bzw. geteilt.
@@ -74,4 +68,34 @@ export function trimTake(
   }
   const duration = Math.min(length - offset, recordTo - start);
   return { start, offset, duration };
+}
+
+/** Obergrenze für "Repeat": schützt vor versehentlich riesigen Zahlen. */
+export const MAX_REPEAT = 99;
+
+/**
+ * Abstand zwischen Original und Kopie beim Duplizieren: im Slip-Modus direkt hinter dem Clip
+ * (wie "Duplicate" in Pro Tools), im Grid-Modus auf volle Rasterschritte aufgerundet, damit
+ * Kopien eines Clips, der auf dem Raster liegt, wieder auf dem Raster landen.
+ */
+export function duplicateStep(duration: number, gridStep: number | null): number {
+  if (!gridStep) return duration;
+  return Math.max(1, Math.ceil(duration / gridStep - 1e-6)) * gridStep;
+}
+
+/**
+ * Legt `times` Kopien eines Clips hintereinander ("Duplicate" bzw. "Repeat"). Was an dieser
+ * Stelle auf der Spur lag, wird überschrieben (angeschnittene Clips gekürzt). Gibt die neue
+ * Clip-Liste und die Kopien zurück; Fades und Clip-Gain wandern mit.
+ */
+export function duplicateClip(clips: Clip[], clip: Clip, times: number, step: number): { clips: Clip[]; copies: Clip[] } {
+  const copies: Clip[] = [];
+  let out = clips;
+  for (let i = 1; i <= times; i++) {
+    const copy: Clip = { ...clip, id: uid(), start: clip.start + i * step };
+    out = replaceRange(out, copy.start, copy.start + copy.duration);
+    out.push(copy);
+    copies.push(copy);
+  }
+  return { clips: out, copies };
 }

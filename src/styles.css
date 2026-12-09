@@ -271,7 +271,14 @@ button {
 .edit-content {
   position: relative;
   min-height: 100%;
-  background: repeating-linear-gradient(90deg, transparent 0 59px, rgba(0, 0, 0, 0.04) 59px 60px);
+}
+
+/* Rasterlinien über den Spuren (Canvas, folgt dem sichtbaren Ausschnitt) */
+.grid-lines {
+  position: absolute;
+  display: block;
+  pointer-events: none;
+  z-index: 1;
 }
 
 .ruler-row {
@@ -292,7 +299,7 @@ button {
 .ruler-corner {
   position: sticky;
   left: 0;
-  width: 156px;
+  width: 172px;
   height: 46px;
   z-index: 2;
   background: linear-gradient(#bdbdb9, #9b9b98);
@@ -372,6 +379,71 @@ button {
   background: color-mix(in srgb, var(--lc, #3d63b0) 14%, transparent);
   border-left: 1px solid var(--lc, #3d63b0);
   border-right: 1px solid var(--lc, #3d63b0);
+}
+
+/* Rasterwert im Lineal-Eck: leuchtet im Grid-Modus */
+.rc-grid {
+  font-family: var(--font-mono);
+}
+
+.rc-grid.on {
+  background: linear-gradient(#9fd0ff, #3d7fd0);
+  color: #04203f;
+}
+
+.grid-menu {
+  position: fixed;
+  z-index: 50;
+  display: grid;
+  grid-template-columns: repeat(6, 40px);
+  gap: 3px;
+  padding: 4px;
+  background: linear-gradient(#c9c9c6, #a5a5a2);
+  border: 1px solid #222;
+  border-radius: 3px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.5);
+}
+
+.grid-menu button {
+  height: 32px;
+  min-height: 0;
+  padding: 0;
+  font: bold 11px var(--font-mono);
+}
+
+.grid-menu button.trip {
+  color: #5a2a8a;
+}
+
+.grid-menu button.on {
+  background: linear-gradient(#9fd0ff, #3d7fd0);
+  color: #04203f;
+}
+
+/* DUP / ×N rechts neben dem gewählten Clip */
+.clip-tools {
+  position: absolute;
+  top: 2px;
+  margin-left: 2px;
+  display: flex;
+  gap: 2px;
+  z-index: 2;
+}
+
+.clip-tools button {
+  width: 30px;
+  height: 22px;
+  padding: 0;
+  border: 1px solid #222;
+  border-radius: 2px;
+  background: linear-gradient(#ededea, #b3b3b0);
+  box-shadow: inset 0 1px 0 #fff, 0 1px 2px rgba(0, 0, 0, 0.4);
+  font: bold 9px Tahoma, Verdana, sans-serif;
+  color: #222;
+}
+
+.clip-tools button:active {
+  background: linear-gradient(#a8a8a5, #d6d6d3);
 }
 
 /* Memory Locations */

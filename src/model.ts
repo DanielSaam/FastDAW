@@ -6,6 +6,7 @@ import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
 import { type FadeShape, normalizeClipFades } from './fades';
 import { type FxUnit, normalizeRack } from './fx/registry';
+import { DEFAULT_GRID, type GridValue, normalizeGridValue } from './grid';
 import { type MasterBus, createMaster, normalizeMaster } from './master';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
 
@@ -58,6 +59,8 @@ export interface Project {
   name: string;
   bpm: number;
   beatsPerBar: number;
+  /** Rasterwert für den Grid-Modus (Notenwert, z. B. 1/16) */
+  gridValue: GridValue;
   masterDb: number;
   /** Master-Sektion: Bus-Kompressor, FX-Rack, Stereobreite, Limiter */
   master: MasterBus;
@@ -133,6 +136,7 @@ export function createProject(): Project {
     name: 'Neue Session',
     bpm: 120,
     beatsPerBar: 4,
+    gridValue: DEFAULT_GRID,
     masterDb: 0,
     master: createMaster(),
     returns: createReturns(),
@@ -176,6 +180,7 @@ export function normalizeProject(saved: Project): Project {
   p.loop = normalizeLoop(p.loop);
   p.loopOn = !!p.loopOn && p.loop !== null;
   p.punch = !!p.punch;
+  p.gridValue = normalizeGridValue(p.gridValue);
   p.markers = normalizeMarkers(p.markers);
   p.sections = normalizeSections(p.sections);
   return p;

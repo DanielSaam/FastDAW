@@ -12,6 +12,8 @@ import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } fr
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
 import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
 import { dbToGain } from '../model';
+import { GRID_VALUES, type GridLine, formatBBT, gridLines } from '../grid';
+import { MAX_REPEAT } from '../clips';
 
 /** Spurkopf; etwas breiter seit Track View und Automationsmodus darin sitzen */
 const HEADER_W = 172;
@@ -38,6 +40,10 @@ export class EditWindow {
   private playhead: HTMLElement;
   private cursorLine: HTMLElement;
   private loopShade: HTMLElement;
+  /** Rasterlinien über den Spuren (nur der sichtbare Ausschnitt, wie das Lineal) */
+  private gridCanvas: HTMLCanvasElement;
+  /** Beim Ziehen eines Clips im Grid-Modus: Rasterlinie, auf der der Clip landet */
+  private snapLine: number | null = null;
   private corner: HTMLElement;
   /** Öffnet die Memory-Locations-Liste (setzt main.ts) */
   onLocations: () => void = () => {};
@@ -78,6 +84,7 @@ export class EditWindow {
       <div class="rc-row rc-bars">
         <button class="rc-btn rc-loop" data-act="loop" title="Loop Playback">LOOP</button>
         <button class="rc-btn rc-punch" data-act="punch" title="Punch-In: nur im Loop-Bereich aufnehmen">PUNCH</button>
+        <button class="rc-btn rc-grid" data-act="grid" title="Rasterwert (Grid)">1/16</button>
       </div>`;
     corner.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest('button')?.dataset.act;
@@ -85,12 +92,15 @@ export class EditWindow {
       else if (act === 'locs') this.onLocations();
       else if (act === 'loop') app.toggleLoop();
       else if (act === 'punch') app.togglePunch();
+      else if (act === 'grid') this.gridMenu((e.target as HTMLElement).closest('button')!);
     });
     this.corner = corner;
     const rulerRow = document.createElement('div');
     rulerRow.className = 'ruler-row';
     rulerRow.append(corner, this.ruler);
-    this.content.append(rulerRow, this.lanes, this.loopShade, this.cursorLine, this.playhead);
+    this.gridCanvas = document.createElement('canvas');
+    this.gridCanvas.className = 'grid-lines';
+    this.content.append(rulerRow, this.lanes, this.gridCanvas, this.loopShade, this.cursorLine, this.playhead);
     this.scroller.append(this.content);
     this.el.append(this.scroller);
     this.scroller.addEventListener('scroll', () => {
@@ -170,6 +180,9 @@ export class EditWindow {
     this.lanes.querySelectorAll<HTMLElement>('.xfade').forEach((el) => {
       el.style.left = `${Number(el.dataset.from) * this.px}px`;
       el.style.width = `${Number(el.dataset.len) * this.px}px`;
+    });
+    this.lanes.querySelectorAll<HTMLElement>('.clip-tools').forEach((el) => {
+      el.style.left = `${Number(el.dataset.end) * this.px}px`;
     });
     this.updateCursor();
     if (this.zoomTimer !== null) clearTimeout(this.zoomTimer);
@@ -279,6 +292,77 @@ export class EditWindow {
       cv.dataset.track = t.id;
       lane.append(cv);
     }
+    const sel = t.clips.find((c) => c.id === this.app.ui.selectedClipId);
+    if (sel && !view && !this.app.engine.recording) lane.append(this.clipTools(sel));
+  }
+
+  /**
+   * Kleine Leiste rechts neben dem gewählten Clip: DUP legt eine Kopie direkt dahinter
+   * ("Duplicate"), ×N wiederholt ihn mehrfach ("Repeat"). Sitzt außerhalb des Clips, damit sie
+   * auch bei sehr kurzen Clips (Hi-Hats) erreichbar bleibt.
+   */
+  private clipTools(c: Clip): HTMLElement {
+    const el = document.createElement('div');
+    el.className = 'clip-tools';
+    const end = c.start + c.duration;
+    el.dataset.end = String(end);
+    el.style.left = `${end * this.px}px`;
+    el.innerHTML = `<button data-act="dup" title="Duplizieren (Strg+D): Kopie direkt dahinter">DUP</button>
+      <button data-act="rep" title="Wiederholen (Alt+R): mehrere Kopien hintereinander">×N</button>`;
+    // Eigene Tasten: nicht als Geste im Spurbereich behandeln
+    el.addEventListener('pointerdown', (e) => e.stopPropagation());
+    el.addEventListener('click', (e) => {
+      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      if (act === 'dup') this.app.duplicateSelected();
+      else if (act === 'rep') void this.repeatDialog();
+    });
+    return el;
+  }
+
+  /** Fragt, wie oft der gewählte Clip wiederholt werden soll ("Repeat" in Pro Tools). */
+  async repeatDialog(): Promise<void> {
+    if (!this.app.findClip(this.app.ui.selectedClipId)) return this.app.setStatus('Erst einen Clip wählen');
+    const v = await renameDialog('Clip wiederholen: Anzahl Kopien', this.lastRepeat, {
+      maxLength: 2,
+      presets: ['2', '3', '4', '7', '8', '15', '16'],
+      numeric: true,
+    });
+    const n = Math.floor(Number(v));
+    if (!v || !(n >= 1)) return;
+    this.lastRepeat = String(Math.min(MAX_REPEAT, n));
+    this.app.duplicateSelected(n);
+  }
+
+  private lastRepeat = '4';
+
+  /** Auswahl des Rasterwerts unter der Taste im Lineal-Eck. */
+  private gridMenu(anchor: HTMLElement): void {
+    document.querySelector('.grid-menu')?.remove();
+    const menu = document.createElement('div');
+    menu.className = 'grid-menu';
+    const cur = this.app.project.gridValue;
+    for (const v of GRID_VALUES) {
+      const b = document.createElement('button');
+      b.className = 'hw-flat' + (v === cur ? ' on' : '') + (v.endsWith('T') ? ' trip' : '');
+      b.textContent = v;
+      b.onclick = () => {
+        close();
+        this.app.setGridValue(v);
+      };
+      menu.append(b);
+    }
+    const r = anchor.getBoundingClientRect();
+    menu.style.left = `${r.left}px`;
+    menu.style.top = `${r.bottom + 2}px`;
+    const close = () => {
+      menu.remove();
+      document.removeEventListener('pointerdown', outside, true);
+    };
+    const outside = (e: PointerEvent) => {
+      if (!menu.contains(e.target as Node)) close();
+    };
+    document.addEventListener('pointerdown', outside, true);
+    document.body.append(menu);
   }
 
   /** Nur eine Spur neu aufbauen (beim Ziehen von Fades und Clip-Gain). */
@@ -399,7 +483,8 @@ export class EditWindow {
       if (!c || !wave || !buf) return;
       const left = c.start * this.px;
       const w = Math.max(1, Math.round(c.duration * this.px));
-      const base = `${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|${clipGainDb(c)}|`;
+      // Mit Clip-id: Duplikate teilen sich sonst Kachel-Canvases, die nur in einem Clip hängen können
+      const base = `${c.id}|${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|${clipGainDb(c)}|`;
       const tiles = Math.ceil(w / TILE);
       const present = new Map<number, HTMLCanvasElement>();
       for (const cv of wave.querySelectorAll('canvas')) present.set(Number(cv.dataset.tile), cv);
@@ -612,8 +697,73 @@ export class EditWindow {
         for (let k = 1; k < project.beatsPerBar; k++) g.fillRect(Math.round(x + k * beat * this.px), RULER_H - 6, 1, 6);
       }
     }
+    if (this.app.ui.grid) {
+      // Rasterteilung als kurze Striche unten im Lineal
+      g.fillStyle = '#777';
+      for (const l of gridLines(sl / this.px, (sl + w) / this.px, this.app.gridSpec, this.px)) {
+        if (l.level === 2) g.fillRect(Math.round(X(l.time)), RULER_H - 3, 1, 3);
+      }
+    }
     g.fillStyle = '#888';
     g.fillRect(0, RULER_H - 1, w, 1);
+    this.drawGrid();
+  }
+
+  /**
+   * Rasterlinien über den Spuren ("Grid Lines"). Im Grid-Modus jede Rasterlinie, Taktstriche am
+   * kräftigsten, Zählzeiten mittel, Unterteilungen zart; im Slip-Modus nur die Taktstriche.
+   * Die Linien liegen über den Clips, damit man kurze Clips genau an einer Linie ausrichten kann.
+   */
+  private drawGrid(): void {
+    const cv = this.gridCanvas;
+    const sc = this.scroller;
+    const w = sc.clientWidth - HEADER_W;
+    const add = this.lanes.lastElementChild as HTMLElement | null;
+    const tracksBottom = add ? add.offsetTop : 0;
+    const top = sc.scrollTop + RULER_H;
+    const h = Math.min(sc.clientHeight - RULER_H, tracksBottom - top);
+    if (w <= 0 || h <= 0) {
+      cv.style.display = 'none';
+      return;
+    }
+    cv.style.display = 'block';
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const W = Math.round(w * dpr), H = Math.round(h * dpr);
+    if (cv.width !== W) cv.width = W;
+    if (cv.height !== H) cv.height = H;
+    cv.style.width = `${w}px`;
+    cv.style.height = `${h}px`;
+    cv.style.left = `${sc.scrollLeft + HEADER_W}px`;
+    cv.style.top = `${top}px`;
+    const g = cv.getContext('2d')!;
+    g.setTransform(1, 0, 0, 1, 0, 0);
+    g.clearRect(0, 0, W, H);
+    const sl = sc.scrollLeft;
+    const grid = this.app.ui.grid;
+    const lines: GridLine[] = gridLines(sl / this.px, (sl + w) / this.px, this.app.gridSpec, this.px, grid ? 6 : 24);
+    const style = grid ? GRID_STYLE : SLIP_STYLE;
+    for (const l of lines) {
+      const s = style[l.level];
+      if (!s) continue;
+      g.fillStyle = s;
+      g.fillRect(Math.round((l.time * this.px - sl) * dpr), 0, Math.max(1, Math.round(dpr * (l.level === 0 ? 1 : 0.75))), H);
+    }
+    if (this.snapLine !== null) {
+      // Ziel beim Einrasten: kräftige Linie mit Position, wie die Vorschau beim Ziehen in Pro Tools
+      const x = Math.round((this.snapLine * this.px - sl) * dpr);
+      g.fillStyle = '#ff9d00';
+      g.fillRect(x - Math.round(dpr), 0, Math.round(2 * dpr), H);
+      const p = this.app.project;
+      const label = formatBBT(this.snapLine, p.bpm, p.beatsPerBar);
+      g.font = `bold ${10 * dpr}px Tahoma, Verdana, sans-serif`;
+      g.textBaseline = 'top';
+      const tw = g.measureText(label).width + 6 * dpr;
+      const lx = Math.min(x + 3 * dpr, W - tw);
+      g.fillStyle = 'rgba(20,22,26,0.85)';
+      g.fillRect(lx, 2 * dpr, tw, 14 * dpr);
+      g.fillStyle = '#ffcf7a';
+      g.fillText(label, lx + 3 * dpr, 4 * dpr);
+    }
   }
 
   /** Farbe des Loop-Bereichs: rot bei Punch, grün bei Loop Playback, sonst blau (Auswahl). */
@@ -634,6 +784,9 @@ export class EditWindow {
     }
     this.corner.querySelector('.rc-loop')!.classList.toggle('on', p.loopOn);
     this.corner.querySelector('.rc-punch')!.classList.toggle('on', p.punch);
+    const gb = this.corner.querySelector<HTMLElement>('.rc-grid')!;
+    gb.textContent = p.gridValue;
+    gb.classList.toggle('on', this.app.ui.grid);
     this.drawRuler();
     this.drawAutomation();
   }
@@ -733,6 +886,7 @@ export class EditWindow {
         cancelLongPress();
         if (drag) this.app.emit(true);
         drag = null;
+        this.snapLine = null;
         ad = null;
         autoTap = null;
         this.autoActive = null;
@@ -864,6 +1018,7 @@ export class EditWindow {
       if (mode === 'tap' && Math.hypot(dx, dy) > 8) {
         // Selector: Ziehen wählt einen Zeitbereich (wird zum Loop-Bereich), Grabber: Clip/Scrollen
         mode = drag ? 'clip' : this.app.ui.tool === 'select' ? 'select' : 'pan';
+        if (mode === 'clip') this.lanes.querySelectorAll('.clip-tools').forEach((x) => x.remove());
       }
       if (mode === 'pan') {
         sc.scrollLeft = start.sl - dx;
@@ -877,6 +1032,10 @@ export class EditWindow {
         const before = this.app.findClip(drag.clip.id)?.track;
         this.app.moveClip(drag.clip.id, t, target?.id ?? before!.id);
         drag.el.style.left = `${drag.clip.start * this.px}px`;
+        if (this.app.ui.grid) {
+          this.snapLine = drag.clip.start;
+          this.drawGrid();
+        }
         if (target && before && target !== before) {
           // Clip optisch in die neue Spur hängen
           const lane = this.lanes.querySelector(`[data-track="${target.id}"] .lane`);
@@ -929,7 +1088,9 @@ export class EditWindow {
         this.app.changed();
       } else if (mode === 'tap' && e.type === 'pointerup') this.tap(e);
       autoTap = null;
+      this.snapLine = null;
       if (mode === 'clip' && drag) this.app.commitMove(drag.clip.id);
+      else this.drawGrid();
       drag = null;
       mode = 'none';
       this.gestureActive = false;
@@ -1182,6 +1343,10 @@ export class EditWindow {
     sc.scrollLeft = centerT * this.px - (sc.clientWidth - HEADER_W) / 2;
   }
 }
+
+/** Farben der Rasterlinien je Ebene (Taktstrich, Zählzeit, Unterteilung) */
+const GRID_STYLE = ['rgba(20,24,40,0.55)', 'rgba(20,24,40,0.3)', 'rgba(20,24,40,0.15)'];
+const SLIP_STYLE = ['rgba(20,24,40,0.22)', null, null];
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 

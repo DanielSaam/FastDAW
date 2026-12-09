@@ -44,7 +44,18 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   bleiben wie in Pro Tools außen vor. Die History gilt bis zum Neuladen der Seite
 - **Edit-Fenster**: Clips mit Wellenform, Lineal in Takten, Edit-Cursor und Playhead
   - Grabber (Clips verschieben, auch zwischen Spuren) und Selector (Cursor setzen)
-  - Slip/Grid (Einrasten auf Taktschläge), Clip am Cursor trennen, Clip löschen
+  - Slip/Grid, Clip am Cursor trennen, Clip löschen
+  - **Raster** wie in Pro Tools: Rasterwert (1/1 … 1/32, Triolen 1/2T … 1/16T) über die Taste rechts neben PUNCH,
+    die Wahl schaltet GRID ein. Im Grid-Modus liegen Rasterlinien über den Spuren: Taktstriche kräftig, Zählzeiten
+    mittel, Unterteilungen zart; was beim aktuellen Zoom zu eng wäre, wird ausgeblendet. Clip-Anfänge, Cursor,
+    Loop-Bereich, Marker und Fade-Enden rasten auf die nächste Linie ein. Beim Ziehen eines Clips zeigt eine orange
+    Linie mit Takt|Zählzeit|Ticks, wo er landet. Im Slip-Modus bleiben nur zarte Taktstriche
+  - **Duplizieren**: neben dem gewählten Clip erscheinen **DUP** (Kopie direkt dahinter, Strg+D) und **×N**
+    (mehrere Kopien hintereinander, Alt+R). Im Grid-Modus wird der Abstand auf volle Rasterschritte aufgerundet,
+    so landen Kopien eines kurzen Clips (Hi-Hat) wieder genau auf dem Raster. Die letzte Kopie ist danach gewählt,
+    DUP mehrmals tippen setzt die Reihe fort. Was dort lag, wird überschrieben; ein Undo-Schritt pro Aktion
+
+  ![Rasterlinien und Einrast-Vorschau beim Ziehen](docs/grid-phone.png)
   - Ein Finger scrollt, zwei Finger zoomen (Pinch), Strg+Mausrad zoomt am Desktop
 - **Fades, Crossfades und Clip-Gain** wie in Pro Tools, direkt im Clip:
   - Gewählter Clip hat oben in den Ecken je einen kleinen Fade-Griff: ziehen setzt Fade-In bzw. Fade-Out,
@@ -173,6 +184,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 | R | Aufnahme |
 | Strg/Cmd + = | Edit/Mix umschalten |
 | Strg/Cmd + E | Clip am Cursor trennen |
+| Strg/Cmd + D | Gewählten Clip duplizieren |
+| Alt + R | Gewählten Clip mehrfach wiederholen |
 | Strg/Cmd + Z | Rückgängig |
 | Strg/Cmd + Umschalt + Z (oder Strg + Y) | Wiederholen |
 | Entf / Backspace | Gewählten Clip löschen |

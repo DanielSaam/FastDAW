@@ -21,7 +21,8 @@ import {
   writePass,
   writes,
 } from './automation';
-import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from './clips';
+import { MAX_REPEAT, clipAt, duplicateClip, duplicateStep, replaceRange, splitClip, trimTake } from './clips';
+import { type GridSpec, type GridValue, gridStep, snapToGrid } from './grid';
 import {
   type Marker,
   type Range,
@@ -39,7 +40,7 @@ export type View = 'edit' | 'mix';
 export interface UiState {
   view: View;
   tool: Tool;
-  /** Grid-Modus: Clips rasten auf Taktschläge ein (wie "Grid" in Pro Tools). Sonst "Slip". */
+  /** Grid-Modus: Clips rasten am Raster ein (wie "Grid" in Pro Tools, Wert in project.gridValue). Sonst "Slip". */
   grid: boolean;
   pxPerSec: number;
   selectedTrackId: string | null;
@@ -767,8 +768,40 @@ export class App {
     return null;
   }
 
+  get gridSpec(): GridSpec {
+    const p = this.project;
+    return { bpm: p.bpm, beatsPerBar: p.beatsPerBar, value: p.gridValue };
+  }
+
   snap(t: number): number {
-    return this.ui.grid ? snapToBeat(t, this.project.bpm) : t;
+    return this.ui.grid ? snapToGrid(t, this.gridSpec) : t;
+  }
+
+  /** Rasterwert wählen; schaltet dabei in den Grid-Modus. Kein Undo-Schritt (siehe history.ts). */
+  setGridValue(v: GridValue): void {
+    this.project.gridValue = v;
+    this.ui.grid = true;
+    this.setStatus(`Grid ${v}`);
+    this.changed();
+  }
+
+  /**
+   * Gewählten Clip duplizieren ("Duplicate", Strg+D): die Kopie liegt direkt dahinter, im
+   * Grid-Modus auf den nächsten Rasterschritt aufgerundet. times > 1 = "Repeat" (Alt+R).
+   * Danach ist die letzte Kopie gewählt, so lässt sich mehrfach hintereinander duplizieren.
+   */
+  duplicateSelected(times = 1): void {
+    if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
+    const found = this.findClip(this.ui.selectedClipId);
+    if (!found) return this.setStatus('Erst einen Clip wählen');
+    const n = Math.max(1, Math.min(MAX_REPEAT, Math.floor(times)));
+    const { track, clip } = found;
+    const step = duplicateStep(clip.duration, this.ui.grid ? gridStep(this.gridSpec) : null);
+    const res = duplicateClip(track.clips, clip, n, step);
+    track.clips = res.clips;
+    this.ui.selectedClipId = res.copies[res.copies.length - 1].id;
+    this.setStatus(n === 1 ? 'Clip dupliziert' : `Clip ${n}× wiederholt`);
+    this.changed(true);
   }
 
   /** Überschreibt einen Bereich auf einer Spur (wie beim Aufnehmen/Verschieben in Pro Tools). */
