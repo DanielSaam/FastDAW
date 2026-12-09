@@ -302,7 +302,8 @@ export class VuMeter {
       g.strokeStyle = t > 0 ? '#c8201b' : '#222';
       g.lineWidth = 1.2;
       g.stroke();
-      if (w > 60 || [-20, -10, -5, 0, 3].includes(t)) {
+      // Schmale Meter (Narrow Mix) nur mit den wichtigsten Zahlen, sonst laufen sie ineinander
+      if (w > 60 || (w >= 56 ? [-20, -10, -5, 0, 3] : [-20, -7, 0, 3]).includes(t)) {
         g.fillStyle = t >= 0 ? '#c8201b' : '#222';
         const lr = r + h * 0.17;
         g.fillText(t > 0 ? `+${t}` : `${Math.abs(t)}`, cx + s * lr, cy - c * lr);
@@ -310,7 +311,8 @@ export class VuMeter {
     }
     g.fillStyle = '#222';
     g.font = `700 ${fs * 1.3}px Georgia, serif`;
-    g.fillText(this.el.dataset.label ?? 'VU', cx, h * 0.62);
+    // Schmal ist kein Platz für die Aufschrift zwischen den Zahlen
+    if (w >= 56) g.fillText(this.el.dataset.label ?? 'VU', cx, h * 0.62);
     // Minus/Plus-Zeichen an den Enden
     g.font = `700 ${fs}px Arial`;
     g.fillText('–', w * 0.09, h * 0.2);
