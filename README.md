@@ -221,7 +221,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - MIX: Fader wandern relativ mit (gleicher Weg, die Abstände bleiben, auch nach dem Anschlag), Mute und Solo gemeinsam,
     auch beim Schreiben von Automation
   - EDIT: Clips im selben Zeitbereich auf den anderen Spuren werden mit markiert und gemeinsam verschoben, getrennt,
-    dupliziert und gelöscht
+    dupliziert und gelöscht. Fades, Crossfades und Fade-Kurven gehen auf den Clips mit, deren Kante an derselben
+    Stelle liegt (bis 1 s daneben); Clip-Gain ändert sich auf allen relativ
   - Gruppenbuchstabe im Spurkopf und als Etikett oben auf dem Kanalzug; antippen schaltet die Gruppe vorübergehend
     ab (Spuren wirken einzeln), bearbeitet oder löst sie auf
   - REC bleibt einzeln, weil immer nur eine Spur aufnimmt
@@ -232,10 +233,22 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - ROUTING (BUS): der Ordner bekommt einen eigenen Kanalzug im Mixer (EQ, DYN, FX-Rack, Fader, Pan, Sends,
     Automation), die Spuren laufen dort hinein und dann vor dem Bus-Kompressor auf den Master; z. B. alle Drums
     gemeinsam komprimieren. Live und im Bounce to Disk gleich
-  - ein einfacher Ordner kostet keine Rechenzeit; Ordner löschen lässt die Spuren stehen
+  - ein einfacher Ordner kostet keine Rechenzeit; Ordner löschen lässt die Spuren stehen (sie rücken in den
+    umgebenden Ordner)
+  - Ordner in Ordnern, bis zu drei Ebenen: je Ebene ein Streifen in der Ordnerfarbe am Spurkopf. Mute, Solo und
+    Zuklappen wirken über alle Ebenen; eine Spur läuft in den nächsten Routing-Ordner über ihr, ein Routing-Ordner
+    im Routing-Ordner in den äußeren
+- **Spuren umsortieren**: im Edit-Fenster den geriffelten Farbstreifen links am Spurkopf ziehen, im Mixer lange auf
+  den Scribble-Strip drücken und ziehen. Eine orange Linie zeigt, wo die Spur landet; auf der Mitte eines Ordners
+  leuchtet er auf und die Spur kommt hinein. Ein Ordner nimmt seinen Inhalt mit, am Rand scrollt die Liste mit.
+  Ein Undo-Schritt
+- **Spurfarben** (Spurmenü → „Farbe…“): Palette mit 32 Farben; färbt Spurkopf, Clips, das Farbetikett über dem
+  Kanalzug und die Kante unter dem Scribble-Strip. Bei Ordnern auf Wunsch samt Inhalt (AUCH INHALT)
 
   ![Routing-Ordner und Gruppe im Edit-Fenster](docs/groups-edit-phone.png)
   ![Ordner-Kanalzug und Gruppenbuchstaben im Mixer](docs/groups-mix-phone.png)
+  ![Spur in einen Ordner ziehen](docs/reorder-edit-phone.png)
+  ![Farbwahl](docs/color-picker-phone.png)
 - **Aufnahme** (mono oder stereo) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -276,6 +289,7 @@ src/
   model.ts            Datenmodell (Session, Spuren, Ordner, Clips)
   groups.ts           Mix/Edit-Gruppen: Verlinkung, relative Fader
   monitor.ts          Mute/Solo samt Ordnern (was hörbar ist)
+  order.ts            Spuren umsortieren (Ziehen, in/aus Ordnern, Ordner in Ordnern)
   timeline.ts         Loop-Bereich, Wiedergabe-Segmente, Marker und Abschnitte
   automation.ts       Automation: Linien, Modi, Schreibfahrten, Planung als AudioParam-Ereignisse
   fader.ts            Fader-Kennlinie (Position ↔ dB)
@@ -333,6 +347,8 @@ src/
   ui/menu.ts          Aufklappmenü
   ui/trackmenu.ts     Spurmenü (Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden), Bounce-Dialog
   ui/groups.ts        Dialoge für Gruppen und Ordner (Häkchenliste), Menü am Gruppenbuchstaben
+  ui/reorder.ts       Ziehen zum Umsortieren (Edit: Griff am Spurkopf, Mixer: Scribble-Strip lang drücken)
+  ui/color.ts         Farbwahl für Spuren und Ordner
 scripts/
   bench-tracks.mjs    Performance-Messung mit 8–32 Spuren
   bench-fx.mjs        CPU je FX-Modul
@@ -414,6 +430,7 @@ Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy e
 - Fade-Änderungen während der Wiedergabe sind erst ab dem nächsten Start hörbar (Clip-Gain sofort)
 - Aufnahme immer auf eine scharfgeschaltete Spur; stereo nur, wenn Browser und Gerät zwei Eingangskanäle liefern
 - Stereo-Clips zeigen eine gemeinsame Wellenform (nicht L/R getrennt)
-- Ordner haben eine Ebene (kein Ordner im Ordner); Spuren lassen sich noch nicht per Ziehen umsortieren
-- Edit-Gruppen verlinken Auswahl, Verschieben, Trennen, Duplizieren und Löschen, aber noch nicht Fades und Clip-Gain
+- Ordner gehen höchstens drei Ebenen tief
+- Im Mixer haben einfache Ordner keinen Kanalzug: Wer einen Kanalzug vor den ersten Kanal eines Ordners zieht,
+  legt ihn in diesen Ordner (wie im Edit-Fenster); die Statuszeile sagt, wo er gelandet ist
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen

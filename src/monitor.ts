@@ -17,19 +17,44 @@ export function folderOf<T extends MonitorSource>(tracks: readonly T[], t: Monit
   return tracks.find((x) => x.id === t.folderId && x.kind === 'folder');
 }
 
+/** Höchstens so tief wird nach oben gesucht (Schutz gegen kaputte, zirkuläre Verweise) */
+const MAX_CHAIN = 16;
+
+/** Alle Ordner, in denen die Spur liegt, vom direkten Ordner nach außen (Ordner in Ordnern). */
+export function ancestors<T extends MonitorSource>(tracks: readonly T[], t: MonitorSource): T[] {
+  const out: T[] = [];
+  let cur: MonitorSource = t;
+  for (let i = 0; i < MAX_CHAIN; i++) {
+    const f = folderOf(tracks, cur);
+    if (!f || f === t || out.includes(f)) break;
+    out.push(f);
+    cur = f;
+  }
+  return out;
+}
+
+/** Liegt x (auch über mehrere Ebenen) im Ordner folderId? */
+export function insideFolder(tracks: readonly MonitorSource[], x: MonitorSource, folderId: string): boolean {
+  return ancestors(tracks, x).some((f) => f.id === folderId);
+}
+
 /** Irgendeine (aktive) Spur oder ein Ordner hat Solo */
 export function soloActive(tracks: readonly MonitorSource[]): boolean {
   return tracks.some((x) => x.solo && !x.hidden);
 }
 
 /**
- * Wirkt Solo auf diese Spur? Wie in Pro Tools: Solo am Ordner gilt für alle Spuren darin, und
- * ein Ordner ist hörbar, sobald eine seiner Spuren Solo hat (sonst bliebe die Spur stumm).
+ * Wirkt Solo auf diese Spur? Wie in Pro Tools: Solo am Ordner gilt für alle Spuren darin (auch in
+ * Unterordnern), und ein Ordner ist hörbar, sobald eine seiner Spuren Solo hat (sonst bliebe die Spur stumm).
  */
 export function soloed(tracks: readonly MonitorSource[], t: MonitorSource): boolean {
   if (t.solo) return true;
-  if (t.kind === 'folder') return tracks.some((m) => m.folderId === t.id && m.solo && !m.hidden);
-  return !!folderOf(tracks, t)?.solo;
+  if (ancestors(tracks, t).some((f) => f.solo)) return true;
+  if (t.kind === 'folder' && t.id) {
+    const id = t.id;
+    return tracks.some((m) => m.solo && !m.hidden && insideFolder(tracks, m, id));
+  }
+  return false;
 }
 
 /**
@@ -39,7 +64,6 @@ export function soloed(tracks: readonly MonitorSource[], t: MonitorSource): bool
  */
 export function monitorAudible(tracks: readonly MonitorSource[], t: MonitorSource, mute = t.mute): boolean {
   if (t.hidden || mute) return false;
-  const f = folderOf(tracks, t);
-  if (f && (f.mute || f.hidden)) return false;
+  if (ancestors(tracks, t).some((f) => f.mute || f.hidden)) return false;
   return !soloActive(tracks) || soloed(tracks, t);
 }

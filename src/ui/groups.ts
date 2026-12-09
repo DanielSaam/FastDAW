@@ -2,7 +2,7 @@
 // (auf dem Handy einfacher als Mehrfachauswahl im Edit-Fenster). Dazu das Menü am Gruppenbuchstaben.
 import type { App } from '../app';
 import { MAX_GROUPS, groupLetter } from '../groups';
-import { type Track, folderOf } from '../model';
+import { type Track, canNest, folderOf, insideFolder } from '../model';
 import { confirmRemoveTrack } from './confirm';
 import { popupMenu } from './menu';
 
@@ -177,7 +177,8 @@ export async function groupDialog(app: App, groupId: string | null, preselect?: 
 export async function folderDialog(app: App, folderId: string | null, preselect?: string, bus = false): Promise<void> {
   const p = app.project;
   const f = folderId ? app.track(folderId) : undefined;
-  const tracks = p.tracks.filter((t) => !t.hidden && t.kind !== 'folder');
+  // Auch Ordner lassen sich hineinlegen (Ordner im Ordner), nur nicht der Ordner selbst oder einer, in dem er liegt
+  const tracks = p.tracks.filter((t) => !t.hidden && t.id !== f?.id && !(f && insideFolder(p.tracks, f, t.id)) && (!f || t.folderId === f.id || canNest(p.tracks, t, f.id)));
   const checked = new Set(f ? tracks.filter((t) => t.folderId === f.id).map((t) => t.id) : preselect ? [preselect] : []);
   const r = await memberDialog({
     title: f ? `Ordner "${f.name}" bearbeiten` : 'Neuer Ordner',
@@ -186,7 +187,8 @@ export async function folderDialog(app: App, folderId: string | null, preselect?
     values: { bus: f?.bus ?? bus },
     tracks: tracks.map((t) => {
       const in_ = folderOf(p.tracks, t);
-      return { t, note: in_ && in_.id !== f?.id ? `in ${in_.name}` : '' };
+      const kind = t.kind === 'folder' ? (t.bus ? 'BUS' : 'ORDNER') : '';
+      return { t, note: [kind, in_ && in_.id !== f?.id ? `in ${in_.name}` : ''].filter(Boolean).join(' · ') };
     }),
     checked,
     hint: (v) =>

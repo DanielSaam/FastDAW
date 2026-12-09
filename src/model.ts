@@ -9,8 +9,8 @@ import { type FxUnit, normalizeRack } from './fx/registry';
 import { DEFAULT_GRID, type GridValue, normalizeGridValue } from './grid';
 import { type MasterBus, createMaster, normalizeMaster } from './master';
 import { type TrackGroup, normalizeGroups } from './groups';
-import { folderOf, monitorAudible } from './monitor';
-export { type MonitorSource, folderOf, monitorAudible, soloActive, soloed } from './monitor';
+import { ancestors, folderOf, insideFolder, monitorAudible } from './monitor';
+export { type MonitorSource, ancestors, folderOf, insideFolder, monitorAudible, soloActive, soloed } from './monitor';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
 
 export interface Clip {
@@ -70,7 +70,7 @@ export interface Track {
   /** Automation von Lautstärke, Pan, Mute und den Sends A/B samt Modus (READ, TOUCH, …) */
   auto: TrackAuto;
   clips: Clip[];
-  /** Ordner, in dem die Spur liegt (nur eine Ebene, Ordner liegen in keinem Ordner) */
+  /** Ordner, in dem die Spur liegt. Auch Ordner können in Ordnern liegen (bis MAX_NEST Ebenen). */
   folderId: string | null;
   /** Mix/Edit-Gruppe (project.groups), höchstens eine je Spur */
   groupId: string | null;
@@ -134,6 +134,22 @@ export const TRACK_COLORS = [
   '#d9534f', '#e8a33d', '#d8cf3a', '#5cb85c',
   '#3fb6c7', '#4a7fd6', '#9b6bd1', '#d965a8',
 ];
+
+/**
+ * Farbpalette zum Auswählen, wie die Farbwahl alter DAWs: acht Farbtöne in kräftig, dunkel und
+ * hell, dazu gedeckte Töne. Die erste Reihe sind die Standardfarben neuer Spuren.
+ */
+export const TRACK_PALETTE = [
+  ...TRACK_COLORS,
+  '#8e2f2c', '#a8661c', '#8f8a1f', '#2f7a37', '#1f7684', '#2a4f94', '#5f3f91', '#8f3768',
+  '#ef9a97', '#f3c98a', '#ece58e', '#9fd89f', '#8ed8e2', '#94b4ec', '#c6abeb', '#eda6cc',
+  '#7d6bb0', '#5a6270', '#8a8f99', '#bfc3ca', '#6b5a43', '#a07d52', '#4f6b4a', '#c9c4b5',
+];
+
+/** Gültige Farbe (#rgb oder #rrggbb), sonst null */
+export function validColor(c: unknown): string | null {
+  return typeof c === 'string' && /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(c) ? c.toLowerCase() : null;
+}
 
 export function uid(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
@@ -236,11 +252,12 @@ export function inferStereo(p: Project, ids: readonly string[], channels: (buffe
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => {
+  p.tracks = p.tracks.map((t, i) => {
     const folder = t.kind === 'folder';
     return {
       ...t,
       kind: folder ? 'folder' : 'audio',
+      color: validColor(t.color) ?? (folder ? FOLDER_COLOR : TRACK_COLORS[i % TRACK_COLORS.length]),
       // Ein Routing-Ordner rechnet immer stereo (Summe seiner Spuren)
       stereo: folder ? !!t.bus : t.stereo === true,
       hidden: t.hidden === true,
@@ -250,7 +267,7 @@ export function normalizeProject(saved: Project): Project {
       sends: normalizeSends(t.sends),
       auto: normalizeAuto(t.auto),
       clips: folder ? [] : (t.clips ?? []).map(normalizeClipFades),
-      folderId: typeof t.folderId === 'string' && !folder ? t.folderId : null,
+      folderId: typeof t.folderId === 'string' && t.folderId !== t.id ? t.folderId : null,
       groupId: typeof t.groupId === 'string' ? t.groupId : null,
       collapsed: folder && t.collapsed === true,
       bus: folder && t.bus === true,
@@ -270,34 +287,89 @@ export function normalizeProject(saved: Project): Project {
   return p;
 }
 
+/** Höchstens so viele Ordner-Ebenen ineinander (Ordner im Ordner im Ordner) */
+export const MAX_NEST = 3;
+
+/** Wie viele Ordner die Spur umschließen (0 = liegt in keinem Ordner) */
+export function nestDepth(tracks: readonly Pick<Track, 'id' | 'kind' | 'folderId'>[], t: Pick<Track, 'id' | 'kind' | 'folderId'>): number {
+  return ancestors(tracks as Track[], t as Track).length;
+}
+
+/** Wie viele Ordner-Ebenen ein Ordner samt seinen Unterordnern selbst belegt (eine Spur: 0) */
+export function nestHeight(tracks: readonly Pick<Track, 'id' | 'kind' | 'folderId'>[], t: Pick<Track, 'id' | 'kind' | 'folderId'>): number {
+  if (t.kind !== 'folder') return 0;
+  let h = 1;
+  for (const x of tracks) if (x.kind === 'folder' && x !== t && insideFolder(tracks as Track[], x as Track, t.id)) h = Math.max(h, 1 + nestDepth(tracks, x) - nestDepth(tracks, t));
+  return h;
+}
+
+/**
+ * Darf t in den Ordner folderId (null = heraus)? Nicht in sich selbst oder einen eigenen
+ * Unterordner, und nicht tiefer als MAX_NEST Ordner-Ebenen.
+ */
+export function canNest(tracks: readonly Pick<Track, 'id' | 'kind' | 'folderId'>[], t: Pick<Track, 'id' | 'kind' | 'folderId'>, folderId: string | null): boolean {
+  if (folderId === null) return true;
+  const f = tracks.find((x) => x.id === folderId);
+  if (!f || f.kind !== 'folder' || f.id === t.id) return false;
+  if (insideFolder(tracks as Track[], f as Track, t.id)) return false;
+  return nestDepth(tracks, f) + 1 + nestHeight(tracks, t) <= MAX_NEST;
+}
+
 /**
  * Ordner- und Gruppenzugehörigkeit aufräumen: Verweise auf fehlende Ordner/Gruppen fallen weg,
- * die Spuren eines Ordners stehen direkt darunter (Reihenfolge untereinander bleibt).
+ * ebenso Kreise und zu tiefe Verschachtelung. Die Spuren eines Ordners stehen direkt darunter
+ * (Reihenfolge untereinander bleibt).
  */
 export function normalizeMembership(p: Pick<Project, 'tracks' | 'groups'>): void {
   const folders = new Set(p.tracks.filter((t) => t.kind === 'folder').map((t) => t.id));
   const groups = new Set(p.groups.map((g) => g.id));
   for (const t of p.tracks) {
-    if (t.folderId && (t.kind === 'folder' || !folders.has(t.folderId))) t.folderId = null;
+    if (t.folderId && (t.folderId === t.id || !folders.has(t.folderId))) t.folderId = null;
     if (t.groupId && !groups.has(t.groupId)) t.groupId = null;
+  }
+  // Kreise (A in B, B in A) auflösen
+  for (const t of p.tracks) {
+    if (t.kind !== 'folder' || !t.folderId) continue;
+    const seen = new Set([t.id]);
+    let cur: Track | undefined = t;
+    while (cur?.folderId) {
+      if (seen.has(cur.folderId)) {
+        t.folderId = null;
+        break;
+      }
+      seen.add(cur.folderId);
+      cur = p.tracks.find((x) => x.id === cur!.folderId);
+    }
+  }
+  // Zu tief verschachtelte Ordner kommen eine Ebene höher heraus
+  for (const t of p.tracks) {
+    while (t.kind === 'folder' && t.folderId && nestDepth(p.tracks, t) + 1 > MAX_NEST) t.folderId = folderOf(p.tracks, folderOf(p.tracks, t)!)?.id ?? null;
   }
   p.tracks = orderFolders(p.tracks);
 }
 
-/** Spuren so sortieren, dass jeder Ordner seine Spuren direkt unter sich hat. */
+/** Spuren so sortieren, dass jeder Ordner seinen Inhalt (samt Unterordnern) direkt unter sich hat. */
 export function orderFolders<T extends Pick<Track, 'id' | 'kind' | 'folderId'>>(tracks: readonly T[]): T[] {
   const out: T[] = [];
-  for (const t of tracks) {
-    if (t.folderId) continue;
+  const ids = new Set(tracks.map((t) => t.id));
+  const add = (t: T, depth: number) => {
     out.push(t);
-    if (t.kind === 'folder') out.push(...tracks.filter((m) => m.folderId === t.id));
-  }
+    if (t.kind === 'folder' && depth < 16) for (const m of tracks) if (m.folderId === t.id && m !== t) add(m, depth + 1);
+  };
+  for (const t of tracks) if (!t.folderId || !ids.has(t.folderId)) add(t, 0);
+  // Was in einem Kreis hängt, nicht verlieren
+  for (const t of tracks) if (!out.includes(t)) out.push(t);
   return out;
 }
 
-/** Spuren eines Ordners in Spurreihenfolge */
+/** Direkte Spuren und Unterordner eines Ordners in Spurreihenfolge */
 export function folderMembers(p: Pick<Project, 'tracks'>, folderId: string): Track[] {
   return p.tracks.filter((t) => t.folderId === folderId);
+}
+
+/** Alles im Ordner, auch in seinen Unterordnern */
+export function folderContents(p: Pick<Project, 'tracks'>, folderId: string): Track[] {
+  return p.tracks.filter((t) => insideFolder(p.tracks, t, folderId));
 }
 
 /**
@@ -305,17 +377,22 @@ export function folderMembers(p: Pick<Project, 'tracks'>, folderId: string): Tra
  * Ordner (die laufen weiter, wie in Pro Tools).
  */
 export function shownTracks(p: Pick<Project, 'tracks'>): Track[] {
-  const closed = new Set(p.tracks.filter((t) => t.kind === 'folder' && t.collapsed).map((t) => t.id));
-  return p.tracks.filter((t) => !t.hidden && !(t.folderId && closed.has(t.folderId)));
+  return p.tracks.filter((t) => !t.hidden && !(t.folderId && ancestors(p.tracks, t).some((f) => f.collapsed)));
 }
 
 /**
- * Wohin eine Spur ausgibt: in den Routing-Ordner, in dem sie liegt, sonst auf die Summe (null).
- * Ein einfacher Ordner (ohne Bus) ist nur Ordnung und ändert am Signalweg nichts.
+ * Wohin eine Spur ausgibt: in den nächsten Routing-Ordner, in dem sie liegt (auch über einfache
+ * Ordner hinweg), sonst auf die Summe (null). Ein einfacher Ordner (ohne Bus) ist nur Ordnung und
+ * ändert am Signalweg nichts. Ein Routing-Ordner im Routing-Ordner läuft in den äußeren.
  */
 export function outputOf(p: Pick<Project, 'tracks'>, t: Track): string | null {
-  const f = folderOf(p.tracks, t);
-  return f && f.bus && !f.hidden ? f.id : null;
+  const f = ancestors(p.tracks, t).find((x) => x.bus);
+  return f && !f.hidden ? f.id : null;
+}
+
+/** Routing-Ordner, durch die eine Spur nacheinander läuft (innerster zuerst) */
+export function busChain(p: Pick<Project, 'tracks'>, t: Track): Track[] {
+  return ancestors(p.tracks, t).filter((x) => x.bus && !x.hidden);
 }
 
 /** Ordner, die einen Kanalzug haben (Routing-Ordner) */

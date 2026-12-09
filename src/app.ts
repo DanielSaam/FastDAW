@@ -1,7 +1,8 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
 import { AudioEngine } from './audio/engine';
 import { download, encodeWav, renderMix, renderTrack } from './audio/export';
-import { type Clip, type Project, type Track, MAX_TRACKS, TRACK_WARN, createFolder, createProject, createTrack, folderMembers, inferStereo, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, uid, visibleTracks } from './model';
+import { type TrackDrop, dropProblem, moveTrack } from './order';
+import { type Clip, type Project, type Track, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, uid, visibleTracks } from './model';
 import { MAX_GROUPS, type TrackGroup, clipsInRange, groupLetter, linkedTracks, relativeDb } from './groups';
 import { bounceTarget, suffixName } from './bounce';
 import * as db from './storage/db';
@@ -811,8 +812,9 @@ export class App {
     }
     const i = this.project.tracks.findIndex((t) => t.id === id);
     if (i < 0) return false;
-    // Ordner löschen: seine Spuren bleiben und stehen danach wieder für sich
-    for (const m of folderMembers(this.project, id)) m.folderId = null;
+    // Ordner löschen: seine Spuren (und Unterordner) bleiben und rücken eine Ebene nach außen
+    const gone = this.project.tracks[i];
+    for (const m of folderMembers(this.project, id)) m.folderId = gone.folderId;
     this.project.tracks.splice(i, 1);
     if (this.ui.selectedTrackId === id) {
       const rest = this.project.tracks.slice(i).concat(this.project.tracks.slice(0, i).reverse());
@@ -1013,9 +1015,10 @@ export class App {
   private setMembers(key: 'groupId' | 'folderId', id: string, ids: readonly string[]): void {
     const want = new Set(ids);
     for (const t of this.project.tracks) {
-      if (key === 'folderId' && t.kind === 'folder') continue;
+      // Ordner im Ordner: nicht in sich selbst und nicht zu tief
+      if (key === 'folderId' && want.has(t.id) && t.folderId !== id && !canNest(this.project.tracks, t, id)) continue;
       if (want.has(t.id)) t[key] = id;
-      else if (t[key] === id) t[key] = null;
+      else if (t[key] === id) t[key] = key === 'folderId' ? (this.track(id)?.folderId ?? null) : null;
     }
     if (key === 'folderId') normalizeMembership(this.project);
   }
@@ -1101,8 +1104,12 @@ export class App {
     }
     const f = createFolder(name.slice(0, 12), bus);
     const idx = this.project.tracks.findIndex((t) => ids.includes(t.id));
-    if (idx >= 0) this.project.tracks.splice(idx, 0, f);
-    else this.project.tracks.push(f);
+    if (idx >= 0) {
+      // Liegt die erste Spur schon in einem Ordner, kommt der neue Ordner mit hinein (Ordner im Ordner)
+      const parent = this.project.tracks[idx].folderId;
+      this.project.tracks.splice(idx, 0, f);
+      if (parent && canNest(this.project.tracks, f, parent)) f.folderId = parent;
+    } else this.project.tracks.push(f);
     this.setMembers('folderId', f.id, ids);
     this.ui.selectedTrackId = f.id;
     this.setStatus(`${bus ? 'Routing-Ordner' : 'Ordner'} "${f.name}" mit ${folderMembers(this.project, f.id).length} Spuren angelegt`);
@@ -1130,19 +1137,55 @@ export class App {
     if (!f || f.kind !== 'folder') return;
     f.collapsed = !f.collapsed;
     const sel = this.track(this.ui.selectedTrackId);
-    if (f.collapsed && sel?.folderId === id) this.ui.selectedTrackId = id;
+    const tracks = this.project.tracks;
+    if (f.collapsed && sel && insideFolder(tracks, sel, id)) this.ui.selectedTrackId = id;
     const clip = this.findClip(this.ui.selectedClipId);
-    if (f.collapsed && clip?.track.folderId === id) this.ui.selectedClipId = null;
+    if (f.collapsed && clip && insideFolder(tracks, clip.track, id)) this.ui.selectedClipId = null;
     this.changed(true);
   }
 
-  /** Spur in einen Ordner legen bzw. herausnehmen (folderId null). */
+  /** Spur (oder Ordner) in einen Ordner legen bzw. herausnehmen (folderId null). */
   moveToFolder(trackId: string, folderId: string | null): void {
     const t = this.track(trackId);
-    if (!t || t.kind === 'folder' || t.folderId === folderId) return;
+    if (!t || t.folderId === folderId) return;
+    if (!canNest(this.project.tracks, t, folderId)) return this.setStatus(`Ordner gehen höchstens ${MAX_NEST} Ebenen tief`);
     t.folderId = folderId;
     // Herausgenommen steht die Spur danach direkt unter dem Ordner (orderFolders)
     normalizeMembership(this.project);
+    this.changed(true);
+  }
+
+  /**
+   * Spur per Ziehen umsortieren, auch in einen Ordner hinein oder heraus. Ein Ordner nimmt seinen
+   * Inhalt mit. Liefert false, wenn das Ziel nicht geht (Ordner in sich selbst, zu tief).
+   */
+  moveTrack(id: string, drop: TrackDrop): boolean {
+    if (this.engine.recording) {
+      this.setStatus('Während der Aufnahme nicht möglich');
+      return false;
+    }
+    const t = this.track(id);
+    if (!t) return false;
+    const problem = dropProblem(this.project.tracks, id, drop);
+    if (problem) {
+      this.setStatus(problem === 'self' ? 'Ein Ordner kann nicht in sich selbst liegen' : `Ordner gehen höchstens ${MAX_NEST} Ebenen tief`);
+      return false;
+    }
+    const next = moveTrack(this.project.tracks, id, drop);
+    if (!next) return false;
+    this.project.tracks = next;
+    const parent = this.track(t.folderId);
+    this.setStatus(parent ? `${t.name} → Ordner ${parent.name}` : `${t.name} verschoben`);
+    this.changed(true);
+    return true;
+  }
+
+  /** Spurfarbe setzen. Bei einem Ordner auf Wunsch auch für alles darin. */
+  setTrackColor(id: string, color: string, withContents = false): void {
+    const t = this.track(id);
+    if (!t) return;
+    t.color = color;
+    if (withContents && t.kind === 'folder') for (const m of folderContents(this.project, id)) m.color = color;
     this.changed(true);
   }
 

@@ -2,7 +2,8 @@
 import type { App } from '../app';
 import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, SEND_MIN, formatSend, returnActive, sendFromNorm, sendToNorm } from '../aux';
 import { activeUnits, fxDef } from '../fx/registry';
-import { type Track, shownTracks, soloActive, soloed } from '../model';
+import { type Track, outputOf, shownTracks, soloActive, soloed } from '../model';
+import { startReorder } from './reorder';
 import { groupMenu } from './groups';
 import { chooseNewTrack, trackMenu } from './trackmenu';
 import { Fader, Knob, RotaryKnob, VuMeter, formatDb, formatPan } from './controls';
@@ -20,6 +21,9 @@ import { popupMenu } from './menu';
 const NARROW_NAME = 6;
 /** Automationsmodus in schmalen Kanalzügen, wie die Kürzel in Pro Tools' Narrow Mix */
 const AUTO_SHORT: Record<string, string> = { off: 'OFF', read: 'RD', touch: 'TCH', latch: 'LCH', write: 'WR' };
+
+/** So lange auf den Scribble-Strip drücken, bis der Kanalzug sich verschieben lässt */
+const LONG_PRESS_MS = 450;
 
 interface Strip {
   track: Track;
@@ -313,10 +317,12 @@ export class MixWindow {
       s.sends.forEach((k, i) => k.pre.classList.toggle('on', t.sends[i].pre));
       const bus = t.kind === 'folder';
       s.el.classList.toggle('strip-bus', bus);
-      const parent = t.folderId ? p.tracks.find((x) => x.id === t.folderId) : undefined;
-      s.el.classList.toggle('in-bus', !!parent?.bus);
-      if (parent?.bus) s.el.style.setProperty('--fc', parent.color);
-      s.output.innerHTML = `<span>OUT</span> ${parent?.bus ? escapeHtml(parent.name) : 'MAIN'}`;
+      // Ausgang: nächster Routing-Ordner (auch über einfache Ordner und Ebenen hinweg), sonst MAIN
+      const outId = outputOf(p, t);
+      const parent = outId ? p.tracks.find((x) => x.id === outId) : undefined;
+      s.el.classList.toggle('in-bus', !!parent);
+      if (parent) s.el.style.setProperty('--fc', parent.color);
+      s.output.innerHTML = `<span>OUT</span> ${parent ? escapeHtml(parent.name) : 'MAIN'}`;
       const g = this.app.group(t.groupId);
       s.grp.hidden = !g;
       if (g) {
@@ -536,7 +542,44 @@ export class MixWindow {
     solo.onclick = () => app.toggleSolo(id());
     mute.onclick = () => app.toggleMute(id());
     // Scribble-Strip antippen: Spurmenü (Umbenennen, Mono/Stereo, Bounce in Place, Ausblenden, Löschen)
-    name.onclick = () => void trackMenu(app, scribble, strip.track.id);
+    // Lange auf den Scribble-Strip drücken und ziehen: Kanalzug umsortieren (auch in einen Routing-Ordner)
+    let press: number | null = null;
+    let dragged = false;
+    name.onclick = () => {
+      if (dragged) return;
+      void trackMenu(app, scribble, strip.track.id);
+    };
+    scribble.addEventListener('contextmenu', (e) => e.preventDefault());
+    scribble.addEventListener('pointerdown', (e) => {
+      if (app.engine.recording) return;
+      dragged = false;
+      const x0 = e.clientX, y0 = e.clientY;
+      const cancel = () => {
+        if (press !== null) clearTimeout(press);
+        press = null;
+        window.removeEventListener('pointermove', moved);
+        window.removeEventListener('pointerup', cancel);
+        window.removeEventListener('pointercancel', cancel);
+      };
+      const moved = (ev: PointerEvent) => {
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) cancel();
+      };
+      press = window.setTimeout(() => {
+        cancel();
+        dragged = true;
+        startReorder(e, {
+          app,
+          trackId: strip.track.id,
+          axis: 'x',
+          slop: 0,
+          scroller: this.stripsEl.parentElement!,
+          items: () => this.strips.filter((x) => x.el.isConnected).map((x) => ({ track: x.track, el: x.el })),
+        });
+      }, LONG_PRESS_MS);
+      window.addEventListener('pointermove', moved);
+      window.addEventListener('pointerup', cancel);
+      window.addEventListener('pointercancel', cancel);
+    });
     return strip;
   }
 

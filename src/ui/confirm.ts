@@ -49,7 +49,7 @@ export async function confirmRemoveTrack(app: App, id: string): Promise<boolean>
   const t = app.track(id);
   if (!t) return false;
   if (t.kind === 'folder') {
-    const detail = 'Die Spuren darin bleiben erhalten und stehen danach wieder für sich.' + (t.bus ? ' Der Kanalzug des Ordners (EQ, DYN, FX) geht verloren, die Spuren laufen wieder direkt auf den Master.' : '');
+    const detail = (t.folderId ? 'Die Spuren darin bleiben erhalten und rücken in den umgebenden Ordner.' : 'Die Spuren darin bleiben erhalten und stehen danach wieder für sich.') + (t.bus ? ' Der Kanalzug des Ordners (EQ, DYN, FX) geht verloren, die Spuren laufen wieder direkt auf den Master.' : '');
     if (!(await confirmDialog(`Ordner "${t.name}" löschen?`, detail, { ok: 'Löschen', danger: true }))) return false;
     return app.removeTrack(id);
   }

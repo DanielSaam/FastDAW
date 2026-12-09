@@ -11,8 +11,10 @@ import { activeUnits } from '../fx/registry';
 import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
 import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
-import { dbToGain, folderMembers, shownTracks } from '../model';
+import { ancestors, dbToGain, folderContents, shownTracks } from '../model';
+import { startReorder } from './reorder';
 import { folderDialog, groupMenu } from './groups';
+import { edgePartner } from '../groups';
 import type { ClipLink } from '../app';
 import { chooseNewTrack, hiddenMenu, trackMenu } from './trackmenu';
 import { GRID_VALUES, type GridLine, formatBBT, gridLines } from '../grid';
@@ -228,9 +230,10 @@ export class EditWindow {
     row.className = 'track-row' + (ui.selectedTrackId === t.id ? ' selected' : '') + (folder ? ' folder-row' : '') + (t.folderId ? ' in-folder' : '');
     row.style.height = `${this.trackH}px`;
     row.style.setProperty('--c', t.color);
-    const parent = t.folderId ? this.app.track(t.folderId) : undefined;
-    if (parent) row.style.setProperty('--fc', parent.color);
     row.dataset.track = t.id;
+    // Ordner (auch verschachtelt): je Ebene ein Streifen in der Ordnerfarbe, außen links
+    const nest = ancestors(this.app.project.tracks, t).reverse();
+    const grip = `${nest.length ? `<div class="th-nest">${nest.map((f) => `<i style="--fc:${f.color}"></i>`).join('')}</div>` : ''}<div class="th-color th-grip" title="Ziehen: Spur verschieben (auch in einen Ordner)" aria-label="Spur verschieben"></div>`;
 
     const head = document.createElement('div');
     head.className = 'track-head';
@@ -242,8 +245,8 @@ export class EditWindow {
     const g = this.app.group(t.groupId);
     const grp = g ? `<button class="th-grp ${g.on ? '' : 'off'}" data-act="grp" title="Gruppe ${escapeHtml(g.name)}${g.on ? '' : ' (aus)'}">${this.app.groupLetter(t)}</button>` : '';
     if (folder) {
-      const n = folderMembers(this.app.project, t.id).length;
-      head.innerHTML = `<div class="th-color"></div>
+      const n = folderContents(this.app.project, t.id).filter((x) => x.kind !== 'folder').length;
+      head.innerHTML = `${grip}
         <div class="th-main">
           <div class="th-top">
             <button class="th-fold" data-act="fold" title="${t.collapsed ? 'Aufklappen' : 'Zuklappen'}" aria-label="${t.collapsed ? 'Ordner aufklappen' : 'Ordner zuklappen'}">${t.collapsed ? '▸' : '▾'}</button>
@@ -264,7 +267,7 @@ export class EditWindow {
           </div>
         </div>`;
     } else {
-      head.innerHTML = `<div class="th-color"></div>
+      head.innerHTML = `${grip}
       <div class="th-main">
         <div class="th-top">
           ${grp}
@@ -283,7 +286,20 @@ export class EditWindow {
     }
     head.append(meter.el);
     meter.el.classList.toggle('off', folder && !t.bus);
-    head.addEventListener('pointerdown', (e) => e.stopPropagation());
+    head.addEventListener('pointerdown', (e) => {
+      e.stopPropagation();
+      // Griff (Farbstreifen) ziehen: Spur umsortieren
+      if ((e.target as HTMLElement).closest('.th-grip') && !this.app.engine.recording) {
+        e.preventDefault();
+        startReorder(e, {
+          app: this.app,
+          trackId: t.id,
+          axis: 'y',
+          scroller: this.scroller,
+          items: () => this.rowItems(),
+        });
+      }
+    });
     head.addEventListener('click', (e) => {
       const btn = (e.target as HTMLElement).closest('button');
       const act = btn?.dataset.act;
@@ -321,6 +337,14 @@ export class EditWindow {
     return row;
   }
 
+  /** Angezeigte Spurzeilen in Reihenfolge (zum Umsortieren) */
+  private rowItems(): { track: Track; el: HTMLElement }[] {
+    return shownTracks(this.app.project).flatMap((track) => {
+      const el = this.lanes.querySelector<HTMLElement>(`[data-track="${track.id}"]`);
+      return el ? [{ track, el }] : [];
+    });
+  }
+
   /**
    * Spur eines Ordners: Überblick, wo seine Spuren Clips haben (zusammengefasste Bereiche), damit
    * man auch zugeklappt sieht, wo etwas passiert.
@@ -328,8 +352,8 @@ export class EditWindow {
   private fillFolderLane(lane: HTMLElement, f: Track): void {
     lane.innerHTML = '';
     lane.classList.add('folder-lane');
-    const spans = folderMembers(this.app.project, f.id)
-      .filter((t) => !t.hidden)
+    const spans = folderContents(this.app.project, f.id)
+      .filter((t) => !t.hidden && t.kind !== 'folder')
       .flatMap((t) => t.clips.map((c) => [c.start, c.start + c.duration] as [number, number]))
       .sort((a, b) => a[0] - b[0]);
     const merged: [number, number][] = [];
@@ -457,6 +481,12 @@ export class EditWindow {
     };
     document.addEventListener('pointerdown', outside, true);
     document.body.append(menu);
+  }
+
+  /** Gezogene Spur und die Spuren ihrer Edit-Gruppe neu aufbauen */
+  private refreshLinked(ce: ClipEdit): void {
+    this.refreshTrack(ce.track);
+    for (const t of new Set(ce.links.map((l) => l.track))) this.refreshTrack(t);
   }
 
   /** Nur eine Spur neu aufbauen (beim Ziehen von Fades und Clip-Gain). */
@@ -1258,20 +1288,26 @@ export class EditWindow {
 
   /** Griff angefasst: Ausgangszustand merken, damit jede Bewegung vom Anfang aus rechnet. */
   private clipEditStart(el: HTMLElement, x0: number): ClipEdit | null {
+    const ce = this.clipEditGrab(el, x0);
+    return ce && this.withLinks(ce);
+  }
+
+  private clipEditGrab(el: HTMLElement, x0: number): ClipEdit | null {
+    const links: ClipEditLink[] = [];
     const box = el.closest<HTMLElement>('.xfade');
     if (box) {
       const a = this.app.findClip(box.dataset.a!), b = this.app.findClip(box.dataset.b!);
       if (!a || !b) return null;
       const edge = el.dataset.edge;
-      if (!edge) return { kind: 'xfade', track: a.track, clip: a.clip, other: b.clip, moved: false, x0, init: 0, snap: [] };
+      if (!edge) return { kind: 'xfade', track: a.track, clip: a.clip, other: b.clip, moved: false, x0, init: 0, snap: [], links };
       // Linke Kante verhält sich wie der Fade-Out-Griff des früheren Clips, rechte wie der Fade-In-Griff des späteren
-      return { kind: 'cross', side: edge === 'l' ? 'out' : 'in', track: a.track, clip: a.clip, other: b.clip, moved: false, x0, init: overlap(a.clip, b.clip), snap: [{ ...a.clip }, { ...b.clip }] };
+      return { kind: 'cross', side: edge === 'l' ? 'out' : 'in', track: a.track, clip: a.clip, other: b.clip, moved: false, x0, init: overlap(a.clip, b.clip), snap: [{ ...a.clip }, { ...b.clip }], links };
     }
     const found = this.app.findClip(el.dataset.clip!);
     if (!found) return null;
     const { track, clip } = found;
     if (el.classList.contains('clip-gain')) {
-      return { kind: 'gain', track, clip, moved: false, x0, init: clipGainDb(clip), snap: [] };
+      return { kind: 'gain', track, clip, moved: false, x0, init: clipGainDb(clip), snap: [], links };
     }
     const side = el.dataset.side as 'in' | 'out';
     // Stößt auf dieser Seite ein anderer Clip an (oder überlappt), wird aus dem Fade ein Crossfade
@@ -1279,21 +1315,55 @@ export class EditWindow {
     const f = trackFades(track.clips).get(clip.id)!;
     if (other) {
       const [a, b] = side === 'out' ? [clip, other] : [other, clip];
-      return { kind: 'cross', side, track, clip: a, other: b, moved: false, x0, init: overlap(a, b), snap: [{ ...a }, { ...b }] };
+      return { kind: 'cross', side, track, clip: a, other: b, moved: false, x0, init: overlap(a, b), snap: [{ ...a }, { ...b }], links };
     }
-    return { kind: 'fade', side, track, clip, moved: false, x0, init: side === 'in' ? f.fadeIn : f.fadeOut, snap: [] };
+    return { kind: 'fade', side, track, clip, moved: false, x0, init: side === 'in' ? f.fadeIn : f.fadeOut, snap: [], links };
+  }
+
+  /**
+   * Edit-Gruppe: Fades, Crossfades und Clip-Gain gehen auf den verlinkten Spuren mit. Mit geht der
+   * Clip, dessen Kante an derselben Stelle liegt (edgePartner); Clip-Gain ändert sich relativ.
+   */
+  private withLinks(ce: ClipEdit): ClipEdit {
+    const tracks = this.app.linked(ce.track, 'edit');
+    if (!tracks.length) return ce;
+    if (ce.kind === 'gain') {
+      for (const { track, clip } of this.app.linkedClips(ce.clip.id)) ce.links.push({ track, clip, init: clipGainDb(clip), snap: [] });
+      return ce;
+    }
+    for (const track of tracks) {
+      if (ce.kind === 'fade') {
+        const side = ce.side!;
+        const edge = side === 'in' ? ce.clip.start : ce.clip.start + ce.clip.duration;
+        const c = edgePartner(track.clips, edge, side);
+        // Stößt dort ein Clip an, wäre es ein Crossfade: dann nicht mitnehmen
+        if (!c || neighbor(track.clips, c, side)) continue;
+        const f = trackFades(track.clips).get(c.id)!;
+        ce.links.push({ track, clip: c, init: side === 'in' ? f.fadeIn : f.fadeOut, snap: [] });
+      } else {
+        // Crossfade: das Clip-Paar mit der Stoßkante an derselben Stelle
+        const a = edgePartner(track.clips, ce.clip.start + ce.clip.duration, 'out');
+        const b = a && neighbor(track.clips, a, 'out');
+        if (a && b) ce.links.push({ track, clip: a, other: b, init: overlap(a, b), snap: [{ ...a }, { ...b }] });
+      }
+    }
+    return ce;
   }
 
   private clipEditMove(ce: ClipEdit, clientX: number, dy: number): void {
     const { clip } = ce;
     if (ce.kind === 'xfade') return;
+    const setGain = (c: Clip, db: number) => {
+      if (db === 0) delete c.gainDb;
+      else c.gainDb = db;
+    };
     if (ce.kind === 'gain') {
-      // Nach oben ziehen = lauter, 0,2 dB pro Pixel
+      // Nach oben ziehen = lauter, 0,2 dB pro Pixel; verlinkte Clips um denselben Betrag
       const db = clampGainDb(ce.init - dy * 0.2);
-      if (db === 0) delete clip.gainDb;
-      else clip.gainDb = db;
+      setGain(clip, db);
+      for (const l of ce.links) setGain(l.clip, clampGainDb(l.init + db - ce.init));
       this.app.changed(false);
-      this.refreshTrack(ce.track);
+      this.refreshLinked(ce);
       return;
     }
     const dt = (clientX - ce.x0) / this.px;
@@ -1305,17 +1375,29 @@ export class EditWindow {
       const room = clip.duration - (ce.side === 'in' ? f.fadeOut : f.fadeIn);
       len = Math.max(0, Math.min(room, len));
       const key = ce.side === 'in' ? 'fadeIn' : 'fadeOut';
-      if (len < MIN_FADE) delete clip[key];
-      else clip[key] = len;
+      const setFade = (c: Clip, v: number) => {
+        if (v < MIN_FADE) delete c[key];
+        else c[key] = v;
+      };
+      setFade(clip, len);
+      // Verlinkte Clips: dieselbe Länge, soweit der Clip lang genug ist
+      for (const l of ce.links) {
+        const lf = trackFades(l.track.clips).get(l.clip.id);
+        if (lf) setFade(l.clip, Math.min(l.clip.duration - (ce.side === 'in' ? lf.fadeOut : lf.fadeIn), len));
+      }
     } else if (ce.kind === 'cross' && ce.other) {
       // Crossfade wächst zu beiden Seiten der Schnittstelle, darum doppelte Fingerstrecke
       const len = Math.max(0, ce.init + (ce.side === 'out' ? -dt : dt) * 2);
-      Object.assign(clip, ce.snap[0]);
-      Object.assign(ce.other, ce.snap[1]);
-      const buf = this.app.engine.buffers.get(clip.bufferId);
-      setCrossfade(clip, ce.other, len, buf ? buf.duration : clip.offset + clip.duration);
+      const cross = (a: Clip, b: Clip, snap: Clip[]) => {
+        Object.assign(a, snap[0]);
+        Object.assign(b, snap[1]);
+        const buf = this.app.engine.buffers.get(a.bufferId);
+        setCrossfade(a, b, len, buf ? buf.duration : a.offset + a.duration);
+      };
+      cross(clip, ce.other, ce.snap);
+      for (const l of ce.links) if (l.other) cross(l.clip, l.other, l.snap);
     }
-    this.refreshTrack(ce.track);
+    this.refreshLinked(ce);
   }
 
   /** Antippen: Fade-Kurve wechseln (beim Crossfade beide Seiten), doppelt auf Gain = 0 dB. */
@@ -1324,6 +1406,7 @@ export class EditWindow {
       const now = performance.now();
       if (now - this.lastGainTap < 350) {
         delete ce.clip.gainDb;
+        for (const l of ce.links) delete l.clip.gainDb;
         this.app.changed(true);
       } else if (this.app.ui.selectedClipId !== ce.clip.id) {
         this.app.ui.selectedClipId = ce.clip.id;
@@ -1336,14 +1419,20 @@ export class EditWindow {
     const f = trackFades(ce.track.clips);
     if (ce.kind === 'fade') {
       const cur = ce.side === 'in' ? f.get(ce.clip.id)!.inShape : f.get(ce.clip.id)!.outShape;
-      if (ce.side === 'in') ce.clip.fadeInShape = nextShape(cur);
-      else ce.clip.fadeOutShape = nextShape(cur);
+      for (const c of [ce.clip, ...ce.links.map((l) => l.clip)]) {
+        if (ce.side === 'in') c.fadeInShape = nextShape(cur);
+        else c.fadeOutShape = nextShape(cur);
+      }
       this.app.setStatus(`${ce.side === 'in' ? 'Fade-In' : 'Fade-Out'}: ${FADE_LABELS[nextShape(cur)]}`);
     } else if (ce.other) {
       // Crossfade (Kästchen oder Griff an der Stoßkante): beide Kurven gemeinsam
       const s = nextShape(f.get(ce.other.id)!.inShape);
       ce.clip.fadeOutShape = s;
       ce.other.fadeInShape = s;
+      for (const l of ce.links) {
+        l.clip.fadeOutShape = s;
+        if (l.other) l.other.fadeInShape = s;
+      }
       this.app.setStatus(`Crossfade: ${FADE_LABELS[s]}`);
     }
     this.app.changed(true);
@@ -1523,6 +1612,17 @@ interface ClipEdit {
   /** Ausgangswert: Fade-/Crossfade-Länge (s) oder Clip-Gain (dB) */
   init: number;
   /** Clips vor dem Ziehen (Crossfade rechnet jedes Mal vom Ausgangszustand) */
+  snap: Clip[];
+  /** Edit-Gruppe: dieselbe Bearbeitung auf den verlinkten Spuren (siehe withLinks) */
+  links: ClipEditLink[];
+}
+
+/** Clip (bzw. Crossfade-Paar) einer verlinkten Spur, der beim Ziehen mitgeht */
+interface ClipEditLink {
+  track: Track;
+  clip: Clip;
+  other?: Clip;
+  init: number;
   snap: Clip[];
 }
 
