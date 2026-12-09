@@ -1019,8 +1019,60 @@ button {
   letter-spacing: 3px;
 }
 
-.scribble input:focus {
-  background: #f4ffd0;
+.scribble input {
+  cursor: pointer;
+}
+
+/* Eingabefelder müssen markier-/editierbar bleiben, auch wenn der Rest der App user-select: none hat */
+input,
+select,
+textarea {
+  user-select: text;
+  -webkit-user-select: text;
+}
+
+/* ---------- Umbenennen-Dialog (oben, damit die Bildschirmtastatur ihn nicht verdeckt) ---------- */
+
+.rename-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 30;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 8px;
+}
+
+.rename-box {
+  width: min(520px, calc(100% - 16px));
+  padding: 8px 10px 10px;
+  background: linear-gradient(#c4c4c1, #a9a9a6);
+  border: 2px solid #444;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.6);
+}
+
+.rename-title {
+  font-weight: bold;
+  margin-bottom: 6px;
+}
+
+.rename-row {
+  display: flex;
+  gap: 6px;
+}
+
+.rename-input {
+  flex: 1;
+  min-width: 0;
+  height: 40px;
+  padding: 0 8px;
+  border: 1px solid #333;
+  font: bold 16px var(--font-mono);
+  text-transform: uppercase;
+  color: #1d2a0b;
+  background: radial-gradient(ellipse at 50% 30%, #e6f7a0, #b9d65a);
+  box-shadow: inset 0 0 4px rgba(0, 0, 0, 0.45);
 }
 
 .channel-num {
