@@ -1,18 +1,27 @@
 // Kanal-Kompressor als Web-Audio-Kette. Läuft live in der Engine und offline beim WAV-Export.
 //
-//   input ─┬─ DynamicsCompressor ─ Make-up ─ wet ─┬─ output
-//          └──────────────── dry ────────────────┘
+//   input ─┬─ Kompressor (DSP-Worklet, ch-comp) ─ wet ─┬─ output
+//          └──────────────────── dry ────────────────────┘
+//
+// Der Kompressor rechnet im DSP-Worklet (ChannelCompDsp in fxdsp.ts) ohne Vorausschau. Der frühere
+// DynamicsCompressorNode verzögerte die Spur in Chrome fest um 6 ms (288 Samples bei 48 kHz), so
+// lag jede Spur mit DYN IN gegen alle anderen versetzt. Mono-Spuren rechnen einkanalig.
 //
 // DYN IN blendet zwischen wet und dry über (klickfrei). Danach wird der Kompressor vom Eingang
 // getrennt, damit ein ausgeschalteter Kompressor keine Rechenzeit kostet (wichtig bei vielen Spuren).
-import { type ChannelComp, compNodeSettings } from '../comp';
+import type { ChannelComp } from '../comp';
+import { WorkletFx } from '../fx/workletfx';
 import type { EqChain } from './eqchain';
+
+/** Reglerwerte für den Worklet (ms und dB wie im Modell) */
+function compParams(c: ChannelComp): Record<string, number> {
+  return { threshold: c.threshold, ratio: c.ratio, attack: c.attack, release: c.release, makeup: c.makeup };
+}
 
 export class CompChain {
   readonly input: GainNode;
   readonly output: GainNode;
-  readonly node: DynamicsCompressorNode;
-  private makeup: GainNode;
+  private proc: WorkletFx;
   private wet: GainNode;
   private dry: GainNode;
   private key = '';
@@ -20,14 +29,14 @@ export class CompChain {
   private wetConnected = false;
   private bypassTimer: ReturnType<typeof setTimeout> | null = null;
 
-  constructor(private ctx: BaseAudioContext, c: ChannelComp) {
+  /** channels = 1 für Mono-Spuren: Kette bleibt einkanalig */
+  constructor(private ctx: BaseAudioContext, c: ChannelComp, channels: 1 | 2 = 2) {
     this.input = ctx.createGain();
     this.output = ctx.createGain();
-    this.node = ctx.createDynamicsCompressor();
-    this.makeup = ctx.createGain();
+    this.proc = new WorkletFx(ctx, 'ch-comp', channels);
     this.wet = ctx.createGain();
     this.dry = ctx.createGain();
-    this.node.connect(this.makeup).connect(this.wet).connect(this.output);
+    this.proc.output.connect(this.wet).connect(this.output);
     this.input.connect(this.dry).connect(this.output);
     this.apply(c, false);
   }
@@ -37,19 +46,12 @@ export class CompChain {
     if (key === this.key) return;
     this.key = key;
     this.on = c.on;
-    const s = compNodeSettings(c);
+    this.proc.apply(compParams(c));
     const now = this.ctx.currentTime;
     const set = (p: AudioParam, v: number) => {
       if (smooth) p.setTargetAtTime(v, now, 0.015);
       else p.value = v;
     };
-    set(this.node.threshold, s.threshold);
-    set(this.node.knee, s.knee);
-    set(this.node.ratio, s.ratio);
-    // Zeiten springen direkt, eine Rampe auf der Zeitkonstante bringt nichts
-    this.node.attack.value = s.attack;
-    this.node.release.value = s.release;
-    set(this.makeup.gain, s.makeupGain);
     if (c.on) {
       if (this.bypassTimer !== null) clearTimeout(this.bypassTimer);
       this.bypassTimer = null;
@@ -73,21 +75,22 @@ export class CompChain {
 
   private connectWet(on: boolean): void {
     if (on === this.wetConnected) return;
-    if (on) this.input.connect(this.node);
-    else this.input.disconnect(this.node);
+    if (on) this.input.connect(this.proc.input);
+    else this.input.disconnect(this.proc.input);
     this.wetConnected = on;
   }
 
-  /** Vor dem Wegwerfen: anstehendes Abtrennen abbrechen. */
+  /** Vor dem Wegwerfen: anstehendes Abtrennen abbrechen, Worklet beenden. */
   dispose(): void {
     if (this.bypassTimer !== null) clearTimeout(this.bypassTimer);
     this.bypassTimer = null;
     this.output.disconnect();
+    this.proc.dispose();
   }
 
   /** Aktuelle Pegelreduktion in dB (positiv), 0 wenn überbrückt. */
   get reduction(): number {
-    return this.on ? Math.max(0, -this.node.reduction) : 0;
+    return this.on ? this.proc.reduction : 0;
   }
 }
 

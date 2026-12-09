@@ -91,6 +91,11 @@ export interface FxDef {
    * per grid-area frei bestimmen.
    */
   skin?: string;
+  /**
+   * Laufzeit in Samples, um die das Modul das Signal verzögert (z. B. Oversampling). Die Engine
+   * gleicht sie über alle Spuren aus (audio/pdc.ts), damit alles phasengleich bleibt.
+   */
+  latency?(params: Record<string, number>): number;
   /** Ausklang in s hinter dem letzten Ton (Hall, Echo), damit der Export ihn nicht abschneidet */
   tail?(params: Record<string, number>, bpm: number): number;
   create(ctx: BaseAudioContext): FxProcessor;

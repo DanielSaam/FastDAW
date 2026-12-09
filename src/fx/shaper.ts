@@ -35,3 +35,45 @@ export function makeCurve(shape: (u: number) => number, points = CURVE_POINTS): 
 export function dbToLin(db: number): number {
   return Math.pow(10, db / 20);
 }
+
+/**
+ * Laufzeit (Samples) eines WaveShaperNode mit 4x Oversampling: Die Filter zum Hoch- und
+ * Heruntertakten verzögern das Signal. In Chrome 192 Samples, gemessen bei 44,1, 48 und 96 kHz.
+ * Andere Browser können abweichen, darum misst calibrateShaperLatency() einmal nach.
+ */
+let shaperLatency = 192;
+
+export function shaperLatencyFrames(): number {
+  return shaperLatency;
+}
+
+let calibrated: Promise<void> | null = null;
+
+/** Misst die Laufzeit des Oversampling-Shapers im laufenden Browser (Impuls, offline). Einmalig. */
+export function calibrateShaperLatency(): Promise<void> {
+  calibrated ??= (async () => {
+    if (typeof OfflineAudioContext === 'undefined') return;
+    try {
+      const sr = 48000;
+      const len = 2048;
+      const at = 256;
+      const ctx = new OfflineAudioContext(1, len, sr);
+      const buf = ctx.createBuffer(1, len, sr);
+      buf.getChannelData(0)[at] = 0.5;
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      const shaper = ctx.createWaveShaper();
+      shaper.curve = new Float32Array([-1, 0, 1]);
+      shaper.oversample = '4x';
+      src.connect(shaper).connect(ctx.destination);
+      src.start();
+      const d = (await ctx.startRendering()).getChannelData(0);
+      let peak = 0;
+      for (let i = 1; i < d.length; i++) if (Math.abs(d[i]) > Math.abs(d[peak])) peak = i;
+      if (peak >= at && Math.abs(d[peak]) > 0.1) shaperLatency = peak - at;
+    } catch {
+      /* Messung nicht möglich: Chrome-Wert bleibt */
+    }
+  })();
+  return calibrated;
+}

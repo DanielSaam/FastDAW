@@ -4,7 +4,6 @@ import {
   type CompParamId,
   autoMakeupDb,
   compCurveDb,
-  compNodeSettings,
   createComp,
   formatParam,
   grLeds,
@@ -37,16 +36,6 @@ describe('Kanal-Kompressor', () => {
   it('Auto-Make-up wie in der Web-Audio-Spezifikation (Exponent 0,6)', () => {
     expect(autoMakeupDb({ threshold: -20, ratio: 4 })).toBeCloseTo(9, 5);
     expect(autoMakeupDb({ threshold: 0, ratio: 4 })).toBeLessThan(0.5);
-  });
-
-  it('übersetzt ms in Sekunden und dB in linearen Make-up-Gain', () => {
-    const s = compNodeSettings({ ...createComp(), attack: 10, release: 250, makeup: 6 });
-    expect(s.attack).toBeCloseTo(0.01);
-    expect(s.release).toBeCloseTo(0.25);
-    expect(s.makeupGain).toBeCloseTo(1.995, 2);
-    // DynamicsCompressorNode erlaubt Zeiten nur bis 1 s
-    expect(COMP_PARAMS.release.max).toBeLessThanOrEqual(1000);
-    expect(COMP_PARAMS.attack.max).toBeLessThanOrEqual(1000);
   });
 
   it('Knöpfe: Norm-Wert hin und zurück landet beim Wert', () => {

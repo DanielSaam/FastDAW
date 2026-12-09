@@ -12,6 +12,7 @@ import { type Project, type Track, isBus, nestDepth, outputOf, projectLength } f
 import { rackTail } from '../fx/registry';
 import { scheduleLane } from './automation';
 import { TrackPanner, channelInput } from './panner';
+import { masterLatency, planPdc, trackLatency } from './pdc';
 
 /**
  * Fader-Sektion einer Spur wie live: Mute-Automation, Fader, Pan bzw. Balance und (mit returns)
@@ -51,8 +52,8 @@ function postFader(ctx: BaseAudioContext, t: Track, dest: AudioNode, from: numbe
  * Clips und Kanalkette einer Spur (Eingang mono/stereo, EQ, Kompressor, FX-Rack) bis vor den
  * Fader, in `out`. Clips ab Timeline-Position `from` liegen bei Kontextzeit 0.
  */
-function trackSource(ctx: BaseAudioContext, p: Project, t: Track, buffers: Map<string, AudioBuffer>, out: AudioNode, from: number): void {
-  const input = channelChain(ctx, p, t, out);
+function trackSource(ctx: BaseAudioContext, p: Project, t: Track, buffers: Map<string, AudioBuffer>, out: AudioNode, from: number, pdc = 0): void {
+  const input = channelChain(ctx, p, t, out, pdc);
   const fades = trackFades(t.clips);
   for (const c of t.clips) {
     const buf = buffers.get(c.bufferId);
@@ -72,16 +73,21 @@ function trackSource(ctx: BaseAudioContext, p: Project, t: Track, buffers: Map<s
 
 /**
  * Kanalkette (Eingang mono/stereo, EQ, Kompressor, FX-Rack) bis vor den Fader, in `out`. Gleiche
- * Kette wie live, damit Bounce und Export genauso klingen. Liefert den Eingang.
+ * Kette wie live, damit Bounce und Export genauso klingen. pdc = Laufzeitausgleich in Samples
+ * (wie live zwischen Rack und Fader). Liefert den Eingang.
  */
-function channelChain(ctx: BaseAudioContext, p: Project, t: Track, out: AudioNode): AudioNode {
+function channelChain(ctx: BaseAudioContext, p: Project, t: Track, out: AudioNode, pdc = 0): AudioNode {
   const input = channelInput(ctx, t.stereo);
   const eq = new EqChain(ctx, t.eq);
-  const comp = new CompChain(ctx, t.comp);
+  const comp = new CompChain(ctx, t.comp, t.stereo ? 2 : 1);
   const fx = new FxRack(ctx, t.fx);
   wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
   fx.setTempo(p.bpm);
-  fx.output.connect(out);
+  if (pdc > 0) {
+    const d = ctx.createDelay(Math.max(1, pdc / ctx.sampleRate + 0.01));
+    d.delayTime.value = pdc / ctx.sampleRate;
+    fx.output.connect(d).connect(out);
+  } else fx.output.connect(out);
   return input;
 }
 
@@ -117,14 +123,17 @@ export async function renderTrack(p: Project, t: Track, buffers: Map<string, Aud
   const span = trackSpan(t);
   if (!span) return null;
   const tail = rackTail(t.fx, p.bpm);
-  const length = Math.max(1, Math.ceil((span.end - span.start + tail) * sampleRate));
+  // Laufzeit des eigenen Racks: mitrendern und vorn abschneiden, damit der Bounce genau auf dem
+  // Original liegt (das neue Audio läuft ja ohne die Module)
+  const lat = trackLatency(t);
+  const length = Math.max(1, Math.ceil((span.end - span.start + tail) * sampleRate) + lat);
   const ctx = new OfflineAudioContext(2, length, sampleRate);
   // Dynamik-Module im Rack (OPTO, FET, DE-ESSER, GATE) rechnen im DSP-Worklet: ohne ihn liefen sie
   // im Bounce einfach durch, und das Ergebnis klänge anders als die Wiedergabe
   await loadMasterDsp(ctx);
   const out = opts.postFader ? postFader(ctx, t, ctx.destination, span.start, null) : ctx.destination;
   trackSource(ctx, p, t, buffers, out, span.start);
-  const rendered = await ctx.startRendering();
+  const rendered = dropHead(await ctx.startRendering(), lat);
   return { buffer: compact(rendered, Math.ceil((span.end - span.start) * sampleRate)), start: span.start };
 }
 
@@ -162,8 +171,22 @@ function compact(buf: AudioBuffer, keep: number): AudioBuffer {
   return out;
 }
 
+/** Die ersten `frames` Samples weglassen (Laufzeit, die mitgerendert wurde). */
+function dropHead(buf: AudioBuffer, frames: number): AudioBuffer {
+  if (frames <= 0) return buf;
+  const length = Math.max(1, buf.length - frames);
+  const out = new AudioBuffer({ length, numberOfChannels: buf.numberOfChannels, sampleRate: buf.sampleRate });
+  for (let c = 0; c < buf.numberOfChannels; c++) out.copyToChannel(buf.getChannelData(c).subarray(frames, frames + length), c);
+  return out;
+}
+
 export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, sampleRate: number): Promise<AudioBuffer> {
-  const length = Math.max(1, Math.ceil((projectLength(p) + 0.5 + mixTail(p)) * sampleRate));
+  // Laufzeitausgleich wie live; die gesamte Laufzeit wird mitgerendert und vorn abgeschnitten,
+  // damit der Mix genau bei 0 beginnt
+  const active = p.tracks.filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)));
+  const pdc = planPdc(p, active);
+  const lat = pdc.max + masterLatency(p, sampleRate);
+  const length = Math.max(1, Math.ceil((projectLength(p) + 0.5 + mixTail(p)) * sampleRate)) + lat;
   const ctx = new OfflineAudioContext(2, length, sampleRate);
   // Gleiche Master-Sektion wie live (Bus-Kompressor, Rack, Breite, Fader, Limiter); MONO ist nur Abhöre
   const bus = new MasterChain(ctx, p.master, p.masterDb, false);
@@ -195,9 +218,9 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
     const dest = bus !== null ? busIn.get(bus) : master;
     if (!dest) continue;
     const out = postFader(ctx, t, dest, 0, sends);
-    trackSource(ctx, p, t, buffers, out, 0);
+    trackSource(ctx, p, t, buffers, out, 0, pdc.delays.get(t.id) ?? 0);
   }
-  return ctx.startRendering();
+  return dropHead(await ctx.startRendering(), lat);
 }
 
 export function encodeWav(buf: Pick<AudioBuffer, 'numberOfChannels' | 'length' | 'sampleRate' | 'getChannelData'>): Blob {
