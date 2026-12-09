@@ -6,7 +6,6 @@ import { LedMeter } from './controls';
 import { getPeaks, peakColumns } from '../audio/peaks';
 import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange, sectionAt } from '../timeline';
 import { DELETE, renameDialog } from './rename';
-import { confirmRemoveTrack } from './confirm';
 import { activeUnits } from '../fx/registry';
 import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
@@ -273,7 +272,6 @@ export class EditWindow {
           ${grp}
           <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden">${grp ? '' : `<b>${index + 1}</b>`} ${escapeHtml(t.name)}</button>
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
-          <button class="mini del" data-act="del" title="Spur löschen">✕</button>
         </div>
         <div class="th-btns">
           <button class="mini rec ${t.armed ? 'on' : ''}" data-act="rec">R</button>
@@ -319,8 +317,6 @@ export class EditWindow {
         void chooseMode(this.app, e.target as HTMLElement, t.id);
       } else if (act === 'fx') {
         this.onFx(t.id);
-      } else if (act === 'del') {
-        void confirmRemoveTrack(this.app, t.id);
       } else if (act === 'fold') {
         this.app.toggleFolder(t.id);
       } else if (act === 'members') {

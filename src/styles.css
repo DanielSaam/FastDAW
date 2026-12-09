@@ -668,12 +668,6 @@ button {
   background: #ef8f1a;
 }
 
-.mini.del {
-  margin-left: auto;
-  color: #555;
-  font-size: 11px;
-}
-
 .lane {
   position: relative;
   flex: 1;
@@ -3668,13 +3662,6 @@ textarea {
 .th-top .th-name {
   flex: 1;
   min-width: 0;
-}
-
-.th-top .mini.del {
-  width: 22px;
-  height: 20px;
-  flex-shrink: 0;
-  margin-left: 0;
 }
 
 .th-view,
