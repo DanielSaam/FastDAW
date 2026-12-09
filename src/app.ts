@@ -5,6 +5,7 @@ import { type Clip, type Project, type Track, MAX_TRACKS, createProject, createT
 import * as db from './storage/db';
 import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
 import { requestPersistence } from './storage/persist';
+import { dropPeaks } from './audio/peaks';
 import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from './clips';
 
 export type Tool = 'grab' | 'select';
@@ -41,18 +42,14 @@ export class App {
   private saveTimer: number | null = null;
   private wakeLock: WakeLockSentinel | null = null;
 
+  /** true, solange beim Start noch Aufnahmen aus IndexedDB geladen werden */
+  loading = false;
+
+  /** Lädt nur die Session-Daten (schnell); die Aufnahmen folgen mit loadAudio(). */
   async init(): Promise<void> {
     try {
       const saved = await db.loadLastProject();
-      if (saved) {
-        for (const t of saved.tracks) for (const c of t.clips) {
-          if (!this.engine.buffers.has(c.bufferId)) {
-            const buf = await db.loadAudio(c.bufferId);
-            if (buf) this.engine.buffers.set(c.bufferId, buf);
-          }
-        }
-        this.project = { ...createProject(), ...saved };
-      }
+      if (saved) this.project = { ...createProject(), ...saved };
     } catch (e) {
       console.warn('Session konnte nicht geladen werden', e);
     }
@@ -60,6 +57,31 @@ export class App {
     this.engine.sync(this.project);
     // Ohne Dialog in Chrome; bleibt es abgelehnt, fragen wir nach Aufnahme/Import erneut
     void this.ensurePersistent();
+  }
+
+  /**
+   * Lädt die Aufnahmen nach, während die Oberfläche schon steht. Wellenformen erscheinen
+   * Spur für Spur; Wiedergabe und Aufnahme warten, bis alles da ist.
+   */
+  async loadAudio(): Promise<void> {
+    const ids = [...referencedIds(this.project)].filter((id) => !this.engine.buffers.has(id));
+    if (!ids.length) return;
+    this.loading = true;
+    let missing = 0;
+    for (const [i, id] of ids.entries()) {
+      this.setStatus(`Lade Aufnahmen ${i + 1}/${ids.length}…`);
+      try {
+        const buf = await db.loadAudio(id);
+        if (buf) this.engine.buffers.set(id, buf);
+        else missing++;
+      } catch (e) {
+        console.warn('Aufnahme konnte nicht geladen werden', id, e);
+        missing++;
+      }
+      this.emit(true);
+    }
+    this.loading = false;
+    this.setStatus(missing ? `${missing} Aufnahme(n) fehlen im Speicher` : '');
   }
 
   persisted = false;
@@ -111,6 +133,7 @@ export class App {
   }
 
   async togglePlay(): Promise<void> {
+    if (this.loading) return this.setStatus('Aufnahmen werden noch geladen…');
     await this.engine.resume();
     if (this.engine.recording) return this.stop();
     if (this.engine.playing) this.stop();
@@ -151,6 +174,7 @@ export class App {
   }
 
   async toggleRecord(): Promise<void> {
+    if (this.loading) return this.setStatus('Aufnahmen werden noch geladen…');
     await this.engine.resume();
     if (this.engine.recording) return this.stop();
     if (this.engine.playing) this.engine.stop();
@@ -314,6 +338,7 @@ export class App {
     const keep = new Set<string>();
     for (const t of this.project.tracks) for (const c of t.clips) keep.add(c.bufferId);
     for (const id of [...this.engine.buffers.keys()]) if (!keep.has(id)) this.engine.buffers.delete(id);
+    dropPeaks(keep);
     db.pruneAudio(keep).catch(() => {});
   }
 
@@ -384,6 +409,7 @@ export class App {
     await db.deleteOtherProjects(restored.id);
     await db.pruneAudio(referencedIds(restored));
     this.engine.buffers.clear();
+    dropPeaks(new Set(buffers.keys()));
     for (const [id, b] of buffers) this.engine.buffers.set(id, b);
     this.project = restored;
     this.ui.cursor = 0;
@@ -410,6 +436,7 @@ export class App {
     if (this.engine.playing) await this.stop();
     await db.clearAll();
     this.engine.buffers.clear();
+    dropPeaks(new Set());
     this.project = createProject();
     this.ui.cursor = 0;
     this.ui.selectedClipId = null;

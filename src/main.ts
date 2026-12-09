@@ -52,6 +52,9 @@ async function boot(): Promise<void> {
   };
   requestAnimationFrame(loop);
 
+  // Aufnahmen erst nach dem ersten Bild laden, damit die App sofort bedienbar aussieht
+  void app.loadAudio();
+
   // Browser erlauben Audio erst nach einer Nutzeraktion
   const unlock = () => app.engine.resume();
   window.addEventListener('pointerdown', unlock, { once: true });

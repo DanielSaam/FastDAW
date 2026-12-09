@@ -1,9 +1,11 @@
 // Minimaler IndexedDB-Wrapper: ein Store für die Session (JSON), einer für Audiodaten.
 import type { Project } from '../model';
 import type { AudioData } from './backup';
+import { type Peaks, cachedPeaks, computePeaks, setPeaks } from '../audio/peaks';
 
 const DB_NAME = 'fastdaw';
-const DB_VERSION = 1;
+// v2: Store 'peaks' für die vorberechneten Wellenformen
+const DB_VERSION = 2;
 
 type StoredAudio = AudioData;
 
@@ -18,6 +20,7 @@ function open(): Promise<IDBDatabase> {
         if (!db.objectStoreNames.contains('projects')) db.createObjectStore('projects', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('audio')) db.createObjectStore('audio', { keyPath: 'id' });
         if (!db.objectStoreNames.contains('meta')) db.createObjectStore('meta');
+        if (!db.objectStoreNames.contains('peaks')) db.createObjectStore('peaks');
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -58,8 +61,23 @@ export async function saveAudio(id: string, buffer: AudioBuffer): Promise<void> 
   await saveAudioData({ id, sampleRate: buffer.sampleRate, channels });
 }
 
+/** Speichert Audio und gleich die Wellenform dazu, damit sie beim nächsten Start nicht neu berechnet werden muss. */
 export async function saveAudioData(data: AudioData): Promise<void> {
   await wrap((await store('audio', 'readwrite')).put(data));
+  const peaks = cachedPeaks(data.id) ?? computePeaks(data.channels, data.sampleRate);
+  setPeaks(data.id, peaks);
+  await wrap((await store('peaks', 'readwrite')).put(peaks, data.id));
+}
+
+/** Lädt die gespeicherte Wellenform in den Cache; fehlt sie (ältere Sessions), wird sie berechnet und nachgetragen. */
+async function loadPeaks(data: AudioData): Promise<void> {
+  if (cachedPeaks(data.id)) return;
+  let peaks = (await wrap((await store('peaks')).get(data.id))) as Peaks | undefined;
+  if (!peaks) {
+    peaks = computePeaks(data.channels, data.sampleRate);
+    await wrap((await store('peaks', 'readwrite')).put(peaks, data.id));
+  }
+  setPeaks(data.id, peaks);
 }
 
 /** Löscht alle gespeicherten Projekte außer dem angegebenen. */
@@ -72,7 +90,9 @@ export async function deleteOtherProjects(keepId: string): Promise<void> {
 
 export async function loadAudio(id: string): Promise<AudioBuffer | null> {
   const data = (await wrap((await store('audio')).get(id))) as StoredAudio | undefined;
-  return data ? toAudioBuffer(data) : null;
+  if (!data) return null;
+  await loadPeaks(data);
+  return toAudioBuffer(data);
 }
 
 export function toAudioBuffer(data: AudioData): AudioBuffer {
@@ -81,18 +101,21 @@ export function toAudioBuffer(data: AudioData): AudioBuffer {
     numberOfChannels: data.channels.length,
     sampleRate: data.sampleRate,
   });
-  data.channels.forEach((ch, i) => buf.copyToChannel(new Float32Array(ch), i));
+  // copyToChannel kopiert ohnehin, ein zusätzliches new Float32Array wäre eine zweite Kopie
+  data.channels.forEach((ch, i) => buf.copyToChannel(ch as Float32Array<ArrayBuffer>, i));
   return buf;
 }
 
 /** Löscht Audiodaten, die von keinem Clip mehr referenziert werden. */
 export async function pruneAudio(keep: Set<string>): Promise<void> {
-  const s = await store('audio', 'readwrite');
-  const keys = (await wrap(s.getAllKeys())) as string[];
-  const s2 = await store('audio', 'readwrite');
-  await Promise.all(keys.filter((k) => !keep.has(k)).map((k) => wrap(s2.delete(k))));
+  for (const name of ['audio', 'peaks']) {
+    const s = await store(name, 'readwrite');
+    const keys = (await wrap(s.getAllKeys())) as string[];
+    const s2 = await store(name, 'readwrite');
+    await Promise.all(keys.filter((k) => !keep.has(k)).map((k) => wrap(s2.delete(k))));
+  }
 }
 
 export async function clearAll(): Promise<void> {
-  for (const name of ['projects', 'audio', 'meta']) await wrap((await store(name, 'readwrite')).clear());
+  for (const name of ['projects', 'audio', 'peaks', 'meta']) await wrap((await store(name, 'readwrite')).clear());
 }
