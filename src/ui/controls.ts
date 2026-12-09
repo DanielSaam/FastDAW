@@ -50,6 +50,30 @@ export function formatDb(db: number): string {
   return (v > 0 ? '+' : '') + v.toFixed(1);
 }
 
+/** Wichtigste Skalenwerte zuerst: 0 dB, Endpunkte, dann die Zwischenwerte. */
+const MARK_PRIORITY = [0, -Infinity, 12, -10, -30, 6, -20, -5, -40, -50];
+/** Mindestabstand zweier Beschriftungen in px (Zeilenhöhe der Skala) */
+const MARK_MIN_GAP = 11;
+
+/** Welche Skalenwerte bei gegebener Skalenhöhe (px) ohne Überlappung Platz haben. */
+export function visibleFaderMarks(dbs: number[], height: number): Set<number> {
+  const order = [...dbs].sort((a, b) => {
+    const pa = MARK_PRIORITY.indexOf(a);
+    const pb = MARK_PRIORITY.indexOf(b);
+    return (pa < 0 ? 99 : pa) - (pb < 0 ? 99 : pb);
+  });
+  const shown: number[] = [];
+  const out = new Set<number>();
+  for (const db of order) {
+    const y = faderDbToPos(db) * height;
+    if (shown.every((s) => Math.abs(s - y) >= MARK_MIN_GAP)) {
+      shown.push(y);
+      out.add(db);
+    }
+  }
+  return out;
+}
+
 /** Doppeltipp-Erkennung, die auch auf Touch zuverlässig funktioniert. */
 function onDoubleTap(el: HTMLElement, fn: () => void): void {
   let last = 0;
@@ -76,12 +100,21 @@ export class Fader {
     ];
     const scale = document.createElement('div');
     scale.className = 'fader-scale';
+    const markEls: { el: HTMLElement; db: number }[] = [];
     for (const [label, db] of marks) {
       const m = document.createElement('div');
       m.className = 'fader-mark' + (db === 0 ? ' zero' : '') + ([-5, -40, -50].includes(db) ? ' minor' : '');
       m.style.bottom = `${faderDbToPos(db) * 100}%`;
       m.innerHTML = `<span>${label}</span>`;
       scale.appendChild(m);
+      markEls.push({ el: m, db });
+    }
+    // Kurzer Fader (Handy quer): Beschriftungen ausdünnen, damit sich nichts überlappt
+    if (typeof ResizeObserver !== 'undefined') {
+      new ResizeObserver(() => {
+        const visible = visibleFaderMarks(markEls.map((m) => m.db), scale.clientHeight);
+        for (const m of markEls) m.el.classList.toggle('crowded', !visible.has(m.db));
+      }).observe(scale);
     }
     const slot = document.createElement('div');
     slot.className = 'fader-slot';
