@@ -20,6 +20,19 @@ Für Mikrofonzugriff verlangt Chrome HTTPS oder `localhost`. Im LAN geht das am 
 `chrome://inspect` → Port Forwarding (Port 5173 auf `localhost:5173`) oder über ein HTTPS-Hosting des `dist/`-Ordners.
 Über HTTPS lässt sich FastDAW in Chrome als App installieren (PWA, startet im Vollbild und querformatig).
 
+## Online
+
+Jeder Push auf `main` wird automatisch über GitHub Actions gebaut und auf GitHub Pages veröffentlicht:
+**https://danielsaam.github.io/FastDAW/**
+
+Pages läuft über HTTPS, damit funktioniert das Mikrofon. Auf Android die Seite in Chrome öffnen und über
+das Menü „App installieren“ bzw. „Zum Startbildschirm hinzufügen“ wählen. Dann startet FastDAW im Vollbild.
+
+Einmalig nötig: In den Repo-Einstellungen unter *Settings → Pages → Build and deployment → Source* „GitHub Actions“ auswählen.
+
+Der Vite-Build nutzt relative Pfade (`base: './'`), Manifest und Service Worker ebenfalls. Deshalb läuft der Build
+unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
+
 ## Funktionen (MVP)
 
 - **Edit-Fenster**: bis zu 8 Spuren, Clips mit Wellenform, Lineal in Takten, Edit-Cursor und Playhead
