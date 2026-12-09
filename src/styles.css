@@ -2013,6 +2013,112 @@ textarea {
   line-height: 24px;
 }
 
+/* Modell-Umschalter im Kopf der EQ-Ansicht */
+.eq-models {
+  display: flex;
+  margin-left: auto;
+  border: 1px solid #000;
+  border-radius: 3px;
+  overflow: hidden;
+  flex-shrink: 0;
+}
+
+.eq-model-btn {
+  height: 32px;
+  min-width: 64px;
+  padding: 0 8px;
+  border: 0;
+  border-left: 1px solid #000;
+  background: linear-gradient(#3a3d42, #232528);
+  color: #9aa0a8;
+  font: bold 10px var(--font-ui);
+  letter-spacing: 1px;
+  white-space: nowrap;
+}
+
+.eq-model-btn:first-child {
+  border-left: 0;
+}
+
+.eq-model-btn.on {
+  background: linear-gradient(#d9cfb4, #b8ab88);
+  color: #1d1a12;
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.4);
+}
+
+.eq-models + .eq-close {
+  margin-left: 0;
+}
+
+/* Filter-Sektion mit Hoch- und Tiefpass: beide Regler groß untereinander */
+.eq-band-ctrls.eq-filters > .eq-knob {
+  flex-basis: 100%;
+}
+
+/* --- Amerikanische 32er-Frontplatte: warmes Champagner, dunkle Schrift, bernsteinfarbenes Display --- */
+.eq-panel[data-model='nash'] {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.05) 0 1px, transparent 1px 3px),
+    linear-gradient(#bfb293, #a29473);
+}
+
+.eq-panel[data-model='nash'] .eq-model {
+  color: #f0d79a;
+  font-family: var(--font-ui);
+  font-style: italic;
+  letter-spacing: 2px;
+}
+
+.eq-panel[data-model='nash'] .eq-band {
+  background: rgba(60, 45, 20, 0.12);
+  border-color: rgba(40, 30, 10, 0.55);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.eq-panel[data-model='nash'] .eq-band-label {
+  background: #1f1c17;
+  color: color-mix(in srgb, var(--band) 45%, #f1e6c8);
+  border-bottom: 3px solid var(--band);
+  height: 22px;
+  font-style: italic;
+}
+
+.eq-panel[data-model='nash'] .rotary-ticks {
+  stroke: #2a2418;
+}
+
+.eq-panel[data-model='nash'] .rotary-legend {
+  color: #241f14;
+}
+
+.eq-panel[data-model='nash'] .rotary-legend span {
+  color: #4b4332;
+}
+
+/* Knöpfe mit Metallring und farbiger Kappe */
+.eq-panel[data-model='nash'] .rotary-skirt {
+  background: radial-gradient(circle, #d8d6d0 55%, #8d8a83 72%, #5b5852);
+}
+
+.eq-panel[data-model='nash'] .rotary-cap {
+  inset: 18%;
+}
+
+.eq-panel[data-model='nash'] .eq-screen canvas,
+.eq-module[data-model='nash'] canvas {
+  background: radial-gradient(ellipse at 50% 40%, #2a1a08, #0c0703);
+}
+
+.eq-module[data-model='nash'] .eq-module-label {
+  color: #ffc878;
+  background: rgba(12, 7, 3, 0.85);
+}
+
+.eq-panel[data-model='nash'] .btn-bell {
+  --off: #3a3020;
+  --on: #ffe3a8;
+}
+
 /* --- Große Dynamics-Ansicht (Rahmen wie die EQ-Ansicht) --- */
 
 .comp-panel .eq-side-btns {

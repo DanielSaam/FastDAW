@@ -2,12 +2,13 @@
 //
 // Ein EQ-"Modell" beschreibt eine Konsolen-Charakteristik: welche Bänder es gibt, welche
 // Regelbereiche, welche Knopffarben. Die Audiokette (audio/eqchain.ts) und die Oberfläche
-// (ui/eq.ts) werden komplett aus dieser Beschreibung gebaut. Ein weiteres Modell (z. B. eine
-// warme amerikanische Konsole) ist damit nur ein weiterer Eintrag in EQ_MODELS.
+// (ui/eq.ts) werden komplett aus dieser Beschreibung gebaut. Zwei Modelle gibt es:
+//   brit = knackiger britischer Kanal (vollparametrische Mitten, nur Hochpass)
+//   nash = warmer amerikanischer 32er-Kanal (Mitten mit proportionalem Q, Hoch- und Tiefpass)
 //
 // Alles hier ist reine Logik ohne Web Audio, damit es in Tests läuft.
 
-export type EqModelId = 'brit';
+export type EqModelId = 'brit' | 'nash';
 
 /** Filtertypen wie bei BiquadFilterNode */
 export type BandKind = 'lowshelf' | 'peaking' | 'highshelf';
@@ -26,6 +27,8 @@ export interface ChannelEq {
   on: boolean;
   /** Hochpass-Eckfrequenz in Hz, 0 = aus */
   hpf: number;
+  /** Tiefpass-Eckfrequenz in Hz, 0 = aus (nur Modelle mit Tiefpass) */
+  lpf: number;
   bands: EqBandState[];
 }
 
@@ -47,20 +50,33 @@ export interface BandSpec {
   q?: Range;
   /** Shelf mit BELL-Taste; Güte in Glockenstellung */
   bellQ?: number;
+  /**
+   * Proportionales Q (ohne Q-Knopf): kleine Anhebungen breit und weich, große schmaler.
+   * Güte = min + (max - min) · |gain| / maxGain.
+   */
+  propQ?: { min: number; max: number };
 }
 
 export interface EqModelSpec {
   id: EqModelId;
   /** Beschriftung auf der Frontplatte */
   name: string;
+  /** Kurzname für den Modell-Umschalter */
+  short: string;
   hpf: Range & { color: string };
+  /** Tiefpass; fehlt bei Modellen ohne */
+  lpf?: Range & { color: string };
   bands: BandSpec[];
+  /** Farbe der Kurve auf dem Display */
+  screen: string;
 }
 
 // Britische 4000er-Kanal-EQ-Charakteristik: bunte Kappen, knackige Bänder, Shelves mit BELL-Taste.
 export const BRIT: EqModelSpec = {
   id: 'brit',
   name: 'BRIT CHANNEL EQ',
+  short: 'BRIT',
+  screen: '#63f0ff',
   hpf: { min: 20, max: 350, def: 0, color: '#d9d9d4' },
   bands: [
     { id: 'lf', label: 'LF', kind: 'lowshelf', color: '#4a3a30', freq: { min: 30, max: 450, def: 100 }, gain: { min: -15, max: 15, def: 0 }, bellQ: 0.7 },
@@ -70,7 +86,35 @@ export const BRIT: EqModelSpec = {
   ],
 };
 
-export const EQ_MODELS: Record<EqModelId, EqModelSpec> = { brit: BRIT };
+// Amerikanische 32er-Konsole: halbparametrische Mitten mit proportionalem Q (klingen bei kleinen
+// Anhebungen breit und "musikalisch"), sanfte Shelves mit BELL-Taste, Hoch- und Tiefpass mit
+// 12 dB/Oktave. Regelbereiche angelehnt an den klassischen Kanalzug.
+export const NASH: EqModelSpec = {
+  id: 'nash',
+  name: 'NASHVILLE 32 EQ',
+  short: 'NASH 32',
+  screen: '#ffb347',
+  hpf: { min: 20, max: 1000, def: 0, color: '#8a8378' },
+  lpf: { min: 1000, max: 20000, def: 0, color: '#8a8378' },
+  bands: [
+    { id: 'lo', label: 'LO', kind: 'lowshelf', color: '#7a2f2a', freq: { min: 40, max: 600, def: 100 }, gain: { min: -15, max: 15, def: 0 }, bellQ: 0.6 },
+    { id: 'lmid', label: 'LO MID', kind: 'peaking', color: '#c98a2b', freq: { min: 200, max: 3100, def: 500 }, gain: { min: -15, max: 15, def: 0 }, propQ: { min: 0.45, max: 1.6 } },
+    { id: 'hmid', label: 'HI MID', kind: 'peaking', color: '#3d7a63', freq: { min: 400, max: 6000, def: 2000 }, gain: { min: -15, max: 15, def: 0 }, propQ: { min: 0.45, max: 1.6 } },
+    { id: 'hi', label: 'HI', kind: 'highshelf', color: '#2c4f86', freq: { min: 900, max: 13000, def: 6000 }, gain: { min: -15, max: 15, def: 0 }, bellQ: 0.6 },
+  ],
+};
+
+export const EQ_MODELS: Record<EqModelId, EqModelSpec> = { brit: BRIT, nash: NASH };
+
+/** Reihenfolge im Modell-Umschalter */
+export const EQ_MODEL_IDS = Object.keys(EQ_MODELS) as EqModelId[];
+
+/** Güte eines Bandes mit proportionalem Q bei diesem Gain. */
+export function proportionalQ(b: BandSpec, gain: number): number {
+  const p = b.propQ!;
+  const r = Math.min(1, Math.abs(gain) / Math.max(Math.abs(b.gain.min), b.gain.max));
+  return p.min + (p.max - p.min) * r;
+}
 
 export function eqSpec(eq: Pick<ChannelEq, 'model'>): EqModelSpec {
   return EQ_MODELS[eq.model] ?? BRIT;
@@ -82,8 +126,34 @@ export function createEq(model: EqModelId = 'brit'): ChannelEq {
     model,
     on: true,
     hpf: spec.hpf.def,
+    lpf: spec.lpf?.def ?? 0,
     bands: spec.bands.map((b) => ({ freq: b.freq.def, gain: b.gain.def, q: b.q?.def ?? b.bellQ ?? 0.7, bell: false })),
   };
+}
+
+/**
+ * Wechselt das EQ-Modell und übernimmt dabei, was sinnvoll ist: Die Bänder beider Modelle
+ * entsprechen sich der Reihe nach (Tiefen, untere Mitten, obere Mitten, Höhen), also werden
+ * Frequenz und Gain übernommen und in den neuen Regelbereich geholt. Filter bleiben, soweit
+ * das Modell sie hat. Was nicht passt (Q-Knopf, Tiefpass), fällt auf den Grundwert zurück.
+ */
+export function convertEq(eq: ChannelEq, model: EqModelId): ChannelEq {
+  if (eq.model === model) return structuredClone(eq);
+  const spec = EQ_MODELS[model];
+  const out = createEq(model);
+  out.on = eq.on;
+  out.hpf = eq.hpf > 0 ? clamp(eq.hpf, spec.hpf) : 0;
+  out.lpf = spec.lpf && eq.lpf > 0 ? clamp(eq.lpf, spec.lpf) : 0;
+  spec.bands.forEach((b, i) => {
+    const s = eq.bands[i];
+    if (!s) return;
+    const d = out.bands[i];
+    d.freq = Math.round(clamp(s.freq, b.freq));
+    d.gain = clamp(s.gain, b.gain);
+    if (b.q && EQ_MODELS[eq.model]?.bands[i]?.q) d.q = clamp(s.q, b.q);
+    d.bell = !!b.bellQ && s.bell;
+  });
+  return out;
 }
 
 const clamp = (v: number, r: Pick<Range, 'min' | 'max'>) => Math.min(r.max, Math.max(r.min, v));
@@ -98,6 +168,8 @@ export function normalizeEq(raw: unknown): ChannelEq {
   eq.on = typeof x.on === 'boolean' ? x.on : true;
   const hpf = num(x.hpf, 0);
   eq.hpf = hpf <= 0 ? 0 : clamp(hpf, spec.hpf);
+  const lpf = num(x.lpf, 0);
+  eq.lpf = !spec.lpf || lpf <= 0 ? 0 : clamp(lpf, spec.lpf);
   const bands = Array.isArray(x.bands) ? x.bands : [];
   spec.bands.forEach((b, i) => {
     const s = (bands[i] ?? {}) as Partial<EqBandState>;
@@ -112,7 +184,7 @@ export function normalizeEq(raw: unknown): ChannelEq {
 
 /** true, wenn der EQ das Signal nicht verändert (aus oder alles neutral). */
 export function isEqFlat(eq: ChannelEq): boolean {
-  return !eq.on || (eq.hpf === 0 && eq.bands.every((b) => b.gain === 0));
+  return !eq.on || (eq.hpf === 0 && eq.lpf === 0 && eq.bands.every((b) => b.gain === 0));
 }
 
 // ---------- Filter ----------
@@ -131,7 +203,10 @@ export const BUTTERWORTH_Q_DB = 20 * Math.log10(Math.SQRT1_2);
 /** Hochpass "aus": Eckfrequenz weit unter dem Hörbereich, damit sich nichts hörbar ändert. */
 export const HPF_OFF_HZ = 2;
 
-/** Übersetzt den EQ in Filtereinstellungen, in Signalreihenfolge (Hochpass zuerst). */
+/** Tiefpass "aus": wird nicht verkabelt; der Wert ist nur ein Platzhalter. */
+export const LPF_OFF_HZ = 22000;
+
+/** Übersetzt den EQ in Filtereinstellungen, in Signalreihenfolge (Hochpass zuerst, Tiefpass zuletzt). */
 export function eqFilters(eq: ChannelEq): FilterSetting[] {
   const spec = eqSpec(eq);
   const out: FilterSetting[] = [
@@ -139,11 +214,20 @@ export function eqFilters(eq: ChannelEq): FilterSetting[] {
   ];
   spec.bands.forEach((b, i) => {
     const s = eq.bands[i];
-    if (b.kind === 'peaking') out.push({ type: 'peaking', frequency: s.freq, Q: s.q, gain: s.gain });
+    if (b.kind === 'peaking') out.push({ type: 'peaking', frequency: s.freq, Q: b.propQ ? proportionalQ(b, s.gain) : s.q, gain: s.gain });
     else if (s.bell && b.bellQ) out.push({ type: 'peaking', frequency: s.freq, Q: b.bellQ, gain: s.gain });
     else out.push({ type: b.kind, frequency: s.freq, Q: 1, gain: s.gain });
   });
+  if (spec.lpf) out.push({ type: 'lowpass', frequency: eq.lpf > 0 ? eq.lpf : LPF_OFF_HZ, Q: BUTTERWORTH_Q_DB, gain: 0 });
   return out;
+}
+
+/** Verändert dieser Filter das Signal? Nur aktive Filter werden verkabelt und berechnet. */
+export function filterActive(eq: ChannelEq, s: FilterSetting): boolean {
+  if (s.type === 'highpass') return eq.hpf > 0;
+  if (s.type === 'lowpass') return eq.lpf > 0;
+  if (s.type === 'peaking' || s.type === 'lowshelf' || s.type === 'highshelf') return s.gain !== 0;
+  return true;
 }
 
 /**
@@ -164,6 +248,16 @@ export function biquadMagnitude(s: FilterSetting, f: number, sampleRate: number)
       b0 = (1 + cos) / 2;
       b1 = -(1 + cos);
       b2 = (1 + cos) / 2;
+      a0 = 1 + alpha;
+      a1 = -2 * cos;
+      a2 = 1 - alpha;
+      break;
+    }
+    case 'lowpass': {
+      const alpha = sin / (2 * Math.pow(10, s.Q / 20));
+      b0 = (1 - cos) / 2;
+      b1 = 1 - cos;
+      b2 = (1 - cos) / 2;
       a0 = 1 + alpha;
       a1 = -2 * cos;
       a2 = 1 - alpha;
@@ -213,7 +307,7 @@ export function biquadMagnitude(s: FilterSetting, f: number, sampleRate: number)
 export function eqResponseDb(eq: ChannelEq, freqs: ArrayLike<number>, sampleRate = 48000): Float32Array {
   const out = new Float32Array(freqs.length);
   if (!eq.on) return out;
-  const filters = eqFilters(eq);
+  const filters = eqFilters(eq).filter((s) => filterActive(eq, s));
   for (let i = 0; i < freqs.length; i++) {
     let m = 1;
     for (const f of filters) m *= biquadMagnitude(f, freqs[i], sampleRate);

@@ -43,7 +43,7 @@ describe('Spuren ohne festes 8er-Limit', () => {
 describe('EQ rechnet nur aktive Filter', () => {
   it('flacher EQ: kein Filter aktiv', () => {
     const eq = createEq();
-    expect(eqFilters(eq).filter((s, i) => filterActive(eq, s, i))).toHaveLength(0);
+    expect(eqFilters(eq).filter((s) => filterActive(eq, s))).toHaveLength(0);
   });
 
   it('Hochpass und Bänder ungleich 0 dB sind aktiv', () => {
@@ -51,7 +51,7 @@ describe('EQ rechnet nur aktive Filter', () => {
     eq.hpf = 80;
     eq.bands[2].gain = -2;
     const active = eqFilters(eq)
-      .map((s, i) => (filterActive(eq, s, i) ? i : -1))
+      .map((s, i) => (filterActive(eq, s) ? i : -1))
       .filter((i) => i >= 0);
     expect(active).toEqual([0, 3]);
   });
