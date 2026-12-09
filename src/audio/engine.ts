@@ -1,8 +1,10 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
 import { AUX_COUNT, createReturns, returnActive } from '../aux';
 import { createMaster } from '../master';
+import { AUTO_PARAMS, type AutoParam, audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../automation';
 import { clipGainDb, trackFades } from '../fades';
-import { type Clip, type Project, type Track, dbToGain, isAudible } from '../model';
+import { type Clip, type Project, type Track, dbToGain } from '../model';
+import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
 import { CompChain, wireDynamics } from './compchain';
@@ -25,6 +27,8 @@ interface Channel {
   preEq: boolean;
   /** Insert-Effekte hinter EQ/Kompressor, vor dem Fader */
   fx: FxRack;
+  /** Mute-Automation: eigenes Glied vor Fader und PRE-Abgriff, damit auch PRE-Sends stumm werden */
+  amute: GainNode;
   fader: GainNode;
   mute: GainNode;
   pan: StereoPannerNode;
@@ -32,6 +36,12 @@ interface Channel {
   /** Abgriff vor dem Fader für PRE-Sends; folgt Mute/Solo, damit ein stummer Kanal nichts schickt */
   preTap: GainNode;
   sends: ChannelSends;
+  /** Automatisierbare Parameter: Fader, Pan, Mute-Glied */
+  auto: AutoTargets;
+  /** Parameter, die gerade ein Regler schreibt (TOUCH/LATCH/WRITE): Automation pausiert */
+  held: Set<AutoParam>;
+  /** Stand der geplanten Linie je Parameter, undefined = nicht geplant */
+  sig: Partial<Record<AutoParam, string>>;
 }
 
 export interface RecordResult {
@@ -176,6 +186,8 @@ export class AudioEngine {
 
   /** Gleicht die Kanalzüge mit dem Projekt ab (Lautstärke, Pan, Mute/Solo). */
   sync(p: Project): void {
+    // Nach Undo oder Laden ist es ein neues Objekt: Loop-Durchläufe und Automation planen danach
+    if (this._playing) this.project = p;
     const ids = new Set(p.tracks.map((t) => t.id));
     for (const [id, ch] of this.channels) {
       if (!ids.has(id)) {
@@ -198,9 +210,9 @@ export class AudioEngine {
       }
       ch.fx.apply(t.fx);
       const now = this.ctx.currentTime;
-      ch.fader.gain.setTargetAtTime(dbToGain(t.volumeDb), now, 0.01);
-      ch.pan.pan.setTargetAtTime(t.pan, now, 0.01);
-      const audible = isAudible(p, t) ? 1 : 0;
+      for (const param of AUTO_PARAMS) this.syncParam(ch, t, param, now);
+      // Mute der Spur und Solo; die Mute-Automation sitzt im eigenen Glied (amute)
+      const audible = audibleStatic(p, t) ? 1 : 0;
       ch.mute.gain.setTargetAtTime(audible, now, 0.005);
       ch.preTap.gain.setTargetAtTime(audible, now, 0.005);
       ch.fx.setTempo(p.bpm);
@@ -214,6 +226,65 @@ export class AudioEngine {
     this.bus.apply(p.master, p.masterDb);
   }
 
+  /**
+   * Bringt einen automatisierbaren Parameter auf Stand: Läuft die Wiedergabe und wirkt die
+   * Automation, wird die Linie (bei Änderung) neu geplant, sonst gilt der statische Wert bzw.
+   * der Wert der Linie an der Stop-Position.
+   */
+  private syncParam(ch: Channel, t: Track, param: AutoParam, now: number): void {
+    if (ch.held.has(param)) return;
+    const target = ch.auto[param];
+    const on = autoOn(t, param);
+    if (this._playing && on) {
+      const sig = JSON.stringify(t.auto[param]);
+      if (ch.sig[param] !== sig) {
+        ch.sig[param] = sig;
+        this.reschedule(ch, t, param, now);
+      }
+      return;
+    }
+    if (ch.sig[param] !== undefined) {
+      holdParam(target, now);
+      ch.sig[param] = undefined;
+    }
+    // Ohne Mute-Automation bleibt das Mute-Glied offen (Mute der Spur wirkt über ch.mute)
+    const v = on ? valueAt(t.auto[param], this.startPos, param, 0) : param === 'mute' ? 0 : staticValue(t, param);
+    target.setTargetAtTime(audioValue(param, v), now, param === 'mute' ? 0.005 : 0.01);
+  }
+
+  /** Linie ab jetzt für alle laufenden und geplanten Segmente neu planen. */
+  private reschedule(ch: Channel, t: Track, param: AutoParam, now: number): void {
+    const target = ch.auto[param];
+    holdParam(target, now);
+    for (const seg of this.segments) {
+      if (seg.at + (seg.to - seg.from) <= now) continue;
+      scheduleLane(target, t.auto[param], param, seg.at, seg.from, seg.to, now);
+    }
+  }
+
+  /**
+   * Ein Regler wird angefasst und schreibt Automation: die Linie pausiert, der Parameter folgt
+   * dem Regler (Wert in Reglereinheiten: dB, Pan, 0/1).
+   */
+  holdAuto(trackId: string, param: AutoParam, value: number): void {
+    const ch = this.channels.get(trackId);
+    if (!ch) return;
+    ch.held.add(param);
+    ch.sig[param] = undefined;
+    const target = ch.auto[param];
+    const now = this.ctx.currentTime;
+    holdParam(target, now);
+    target.setTargetAtTime(audioValue(param, value), now, param === 'mute' ? 0.002 : 0.01);
+  }
+
+  /** Regler losgelassen: wieder der Linie folgen. */
+  releaseAuto(trackId: string, param: AutoParam): void {
+    const ch = this.channels.get(trackId);
+    const t = this.project?.tracks.find((x) => x.id === trackId);
+    if (!ch || !ch.held.delete(param) || !t) return;
+    this.syncParam(ch, t, param, this.ctx.currentTime);
+  }
+
   private createChannel(t: Track): Channel {
     const input = this.ctx.createGain();
     const eq = new EqChain(this.ctx, t.eq);
@@ -225,13 +296,15 @@ export class AudioEngine {
     const fx = new FxRack(this.ctx, t.fx);
     const preEq = t.comp.preEq;
     wireDynamics(input, eq, comp, preEq, fx.input);
-    fx.output.connect(fader);
+    const amute = this.ctx.createGain();
+    fx.output.connect(amute).connect(fader);
     fader.connect(mute).connect(pan).connect(this.bus.input);
     mute.connect(meter);
     const preTap = this.ctx.createGain();
-    fx.output.connect(preTap);
+    amute.connect(preTap);
     const sends = new ChannelSends(this.ctx, preTap, pan, this.returns.map((r) => r.input));
-    const ch: Channel = { input, eq, comp, preEq, fx, fader, mute, pan, meter, preTap, sends };
+    const auto: AutoTargets = { volume: fader.gain, pan: pan.pan, mute: amute.gain };
+    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, meter, preTap, sends, auto, held: new Set(), sig: {} };
     this.channels.set(t.id, ch);
     return ch;
   }
@@ -271,7 +344,15 @@ export class AudioEngine {
     this.startPos = from;
     this._playing = true;
     this.metronomeOn = p.metronome;
-    this.scheduleSegment(first);
+    this.scheduleSegment(first, false);
+    // Automation ab dem ersten Segment planen (spätere Loop-Durchläufe plant scheduleSegment)
+    const now = this.ctx.currentTime;
+    for (const t of p.tracks) {
+      const ch = this.channels.get(t.id);
+      if (!ch) continue;
+      ch.sig = {};
+      for (const param of AUTO_PARAMS) this.syncParam(ch, t, param, now);
+    }
     this.pump();
     this.scheduler = window.setInterval(() => this.pump(), 25);
   }
@@ -295,14 +376,20 @@ export class AudioEngine {
     if (this.metronomeOn && this.project) this.scheduleClicks(this.project, now + CLICK_LOOKAHEAD);
   }
 
-  private scheduleSegment(seg: Segment): void {
+  private scheduleSegment(seg: Segment, auto = true): void {
     if (!this.project) return;
-    for (const track of this.project.tracks) this.scheduleTrack(track, seg);
+    for (const track of this.project.tracks) this.scheduleTrack(track, seg, auto);
   }
 
-  private scheduleTrack(track: Track, seg: Segment): void {
+  private scheduleTrack(track: Track, seg: Segment, auto: boolean): void {
     const ch = this.channels.get(track.id);
     if (!ch) return;
+    if (auto) {
+      for (const param of AUTO_PARAMS) {
+        if (ch.held.has(param) || ch.sig[param] === undefined) continue;
+        scheduleLane(ch.auto[param], track.auto[param], param, seg.at, seg.from, seg.to);
+      }
+    }
     const fades = trackFades(track.clips);
     for (const c of track.clips) {
       const buf = this.buffers.get(c.bufferId);
@@ -328,6 +415,14 @@ export class AudioEngine {
     this.loop = null;
     this.segments = [];
     this.clicked.clear();
+    // Geplante Automation verwerfen, Regler wieder auf ihre Werte an der Stop-Position
+    const now = this.ctx.currentTime;
+    for (const ch of this.channels.values()) {
+      for (const param of AUTO_PARAMS) if (ch.sig[param] !== undefined || ch.held.has(param)) holdParam(ch.auto[param], now);
+      ch.sig = {};
+      ch.held.clear();
+    }
+    if (this.project) this.sync(this.project);
   }
 
   seek(pos: number): void {

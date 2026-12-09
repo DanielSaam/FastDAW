@@ -3512,3 +3512,193 @@ textarea {
   padding: 0 6px;
   white-space: nowrap;
 }
+
+/* ---------- Automation ---------- */
+
+/* Farben der Automationsmodi wie in Pro Tools: READ grün, TOUCH/LATCH gelb, WRITE rot */
+.auto-off { --am: #8a8d92; --am-fg: #1b1b1b; }
+.auto-read { --am: #3fae49; --am-fg: #06210a; }
+.auto-touch { --am: #e8b425; --am-fg: #2a1e00; }
+.auto-latch { --am: #e88c25; --am-fg: #2a1400; }
+.auto-write { --am: #d8352a; --am-fg: #fff; }
+
+.th-top {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+}
+
+.th-top .th-name {
+  flex: 1;
+  min-width: 0;
+}
+
+.th-top .mini.del {
+  width: 22px;
+  height: 20px;
+  flex-shrink: 0;
+  margin-left: 0;
+}
+
+.th-view,
+.th-auto {
+  flex-shrink: 0;
+  height: 20px;
+  padding: 0 4px;
+  border: 1px solid #444;
+  border-radius: 2px;
+  font: bold 9px var(--font-ui);
+  letter-spacing: 0.3px;
+}
+
+.th-view {
+  min-width: 34px;
+  background: linear-gradient(#efefec, #b8b8b5);
+  color: #222;
+}
+
+.th-view.on {
+  background: linear-gradient(#e3ebfa, #9fb2d6);
+}
+
+.th-btns .th-auto {
+  flex: 1 0 40px;
+  height: auto;
+  min-height: 24px;
+  margin-left: 2px;
+}
+
+.th-auto {
+  min-width: 40px;
+  background: linear-gradient(color-mix(in srgb, var(--am) 70%, #fff), var(--am));
+  color: var(--am-fg);
+}
+
+/* Automationsspur: Clips abgedunkelt im Hintergrund, Linie darüber */
+.lane.auto-view .clip {
+  opacity: 0.4;
+  pointer-events: none;
+}
+
+.auto-canvas {
+  position: absolute;
+  top: 0;
+  z-index: 1;
+  touch-action: none;
+}
+
+/* Kanalzug: Modus links neben der dB-Anzeige */
+.lcd-row {
+  display: flex;
+  gap: 2px;
+  width: 100%;
+  flex-shrink: 0;
+}
+
+.lcd-row .lcd-small {
+  flex: 1;
+  min-width: 0;
+  width: auto;
+}
+
+.auto-btn {
+  flex: 0 0 44%;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid #0b0c0d;
+  border-radius: 2px;
+  background: #24272b;
+  color: var(--am);
+  font: bold 9px var(--font-ui);
+  letter-spacing: 0.3px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.auto-btn.has {
+  background: linear-gradient(color-mix(in srgb, var(--am) 75%, #fff), var(--am));
+  color: var(--am-fg);
+}
+
+.auto-btn.auto-off.has {
+  background: #3a3d42;
+  color: #aaa;
+}
+
+/* Aufklappmenü */
+.menu-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+}
+
+.popup-menu {
+  position: fixed;
+  min-width: 180px;
+  max-height: calc(100vh - 8px);
+  overflow-y: auto;
+  background: linear-gradient(#e4e4e0, #cfcfca);
+  border: 1px solid #333;
+  border-radius: 3px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.5);
+  padding: 3px 0;
+}
+
+.menu-title {
+  font: bold 9px var(--font-ui);
+  color: #555;
+  padding: 3px 10px 4px;
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 34px;
+  padding: 0 12px 0 8px;
+  border: 0;
+  background: none;
+  font: 12px var(--font-ui);
+  color: #111;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.menu-item.sep {
+  border-top: 1px solid #999;
+}
+
+.menu-item:disabled {
+  color: #888;
+}
+
+.menu-item:not(:disabled):active {
+  background: #3d63b0;
+  color: #fff;
+}
+
+.menu-item i {
+  width: 10px;
+  height: 10px;
+  border-radius: 2px;
+  flex-shrink: 0;
+  background: var(--am, transparent);
+  border: 1px solid transparent;
+}
+
+.menu-item[class*='auto-'] i {
+  border-color: rgba(0, 0, 0, 0.5);
+}
+
+.menu-item.checked {
+  font-weight: bold;
+}
+
+.menu-item.checked::after {
+  content: '✓';
+  margin-left: auto;
+  padding-left: 10px;
+}

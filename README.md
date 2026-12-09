@@ -138,6 +138,25 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
   ![AUX-Sends und Returns](docs/aux-phone.png)
   ![Return-Rack](docs/aux-rack-phone.png)
+- **Automation** für Lautstärke, Pan und Mute wie in Pro Tools
+  - **Track View** im Spurkopf (WAVE, VOL, PAN, MUTE): die Spur zeigt statt der Clips die Automationslinie mit
+    Breakpoints, die Clips bleiben abgedunkelt dahinter
+  - Bearbeiten mit dem Grabber: **antippen** setzt einen Punkt (auf der Linie genau auf der Linie), **ziehen** verschiebt
+    ihn (mit Wert-Anzeige, im Grid-Modus auf Taktschläge), auf der Linie ziehen legt einen neuen an, **lang drücken**
+    löscht ihn. Im Track-View-Menü: Linie im Loop-Bereich oder ganz löschen
+  - **Automationsmodus** je Spur im Spurkopf und im Kanalzug (neben der dB-Anzeige): **OFF**, **READ** (grün),
+    **TOUCH**, **LATCH** (gelb/orange), **WRITE** (rot)
+  - TOUCH schreibt, solange Fader oder Pan angefasst sind, und gleitet danach in 250 ms zur alten Linie zurück;
+    LATCH hält den letzten Wert bis Stop; WRITE schreibt ab Play alles und schaltet danach auf TOUCH. Die Mute-Taste
+    schaltet beim Schreiben und hält bis Stop. Im Loop entsteht pro Durchlauf eine Fahrt
+  - Fader, Pan-Knopf und Mute-Taste folgen bei der Wiedergabe der Linie, auch die M-Taste im Spurkopf
+  - Lautstärke wird in Fader-Position interpoliert (gerade Linie = gleichmäßige Fader-Fahrt), Pan linear, Mute schaltet
+    mit 4 ms Blende; geplant wird sample-genau über AudioParam, live genauso wie im Bounce to Disk
+  - Mute-Automation wirkt vor Fader und PRE-Sends; Solo ist wie in Pro Tools nicht automatisierbar
+  - gespeichert mit Session und Backup, jede Fahrt und jede Punkt-Änderung ist ein Undo-Schritt
+
+  ![Automation im Edit-Fenster](docs/automation-edit-phone.png)
+  ![Automationsmodi im Mixer](docs/automation-mix-phone.png)
 - **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
@@ -168,6 +187,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 src/
   model.ts            Datenmodell (Session, Spuren, Clips)
   timeline.ts         Loop-Bereich, Wiedergabe-Segmente, Marker und Abschnitte
+  automation.ts       Automation: Linien, Modi, Schreibfahrten, Planung als AudioParam-Ereignisse
+  fader.ts            Fader-Kennlinie (Position ↔ dB)
   fades.ts            Fade-Kurven, Crossfades, Clip-Gain (Hüllkurven für Wiedergabe, Export und Anzeige)
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
@@ -176,6 +197,7 @@ src/
   audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
   audio/compchain.ts  Kanal-Kompressor und Verdrahtung PRE/POST EQ (live und offline)
   audio/fxrack.ts     FX-Rack: Module verketten, Bypass ohne Rechenzeit (live und offline)
+  audio/automation.ts Automation auf AudioParams planen (live und offline)
   audio/auxbus.ts     AUX-Wege: Send-Abgriffe PRE/POST und Return-Kanäle (live und offline)
   audio/masterchain.ts Master-Sektion als Web-Audio-Kette, Inserts mit Bypass, Stereo-Matrix
   audio/masterdsp.ts  Bus-Kompressor und Limiter (Sample für Sample, testbar)
@@ -205,6 +227,8 @@ src/
   ui/session.ts       Session-Menü
   ui/locations.ts     Memory Locations (Marker- und Abschnittsliste)
   ui/confirm.ts       Bestätigungsdialog (Spur löschen)
+  ui/automation.ts    Automationslinie zeichnen, Menüs für Track View und Automationsmodus
+  ui/menu.ts          Aufklappmenü
 scripts/
   bench-tracks.mjs    Performance-Messung mit 8–32 Spuren
 public/
