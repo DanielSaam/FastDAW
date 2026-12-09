@@ -585,7 +585,7 @@ export class App {
       const clip = clipAt(track.clips, t);
       if (!clip) continue;
       const [left, right] = splitClip(clip, t);
-      clip.duration = left.duration;
+      track.clips[track.clips.indexOf(clip)] = left;
       track.clips.push(right);
       this.ui.selectedClipId = right.id;
       did = true;
