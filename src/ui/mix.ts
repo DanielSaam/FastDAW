@@ -352,6 +352,7 @@ export class MixWindow {
       // Stereo-Kanalzug: Eingang 1-2 wie an der Konsole, Pan-Regler ist dann die Balance
       s.input.innerHTML = `<span>IN</span> ${bus ? 'BUS' : t.stereo ? 'MIC 1-2' : 'MIC 1'}`;
       s.el.classList.toggle('strip-stereo', t.stereo);
+      s.vu.setStereo(t.stereo && !bus);
       s.knob.setLabel(t.stereo ? 'BAL' : 'PAN');
       s.el.style.setProperty('--c', t.color);
       s.eq.update(t.eq);

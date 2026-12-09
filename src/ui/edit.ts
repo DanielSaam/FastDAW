@@ -271,7 +271,7 @@ export class EditWindow {
       <div class="th-main">
         <div class="th-top">
           ${grp}
-          <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden">${grp ? '' : `<b>${index + 1}</b>`}${t.stereo ? '<i class="th-st">ST</i>' : ''} ${escapeHtml(t.name)}</button>
+          <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden">${grp ? '' : `<b>${index + 1}</b>`} ${escapeHtml(t.name)}</button>
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
           <button class="mini del" data-act="del" title="Spur löschen">✕</button>
         </div>
@@ -284,7 +284,14 @@ export class EditWindow {
         </div>
       </div>`;
     }
-    head.append(meter.el);
+    // Stereo steht wie an der Konsole am Meter: zwei LED-Ketten und darunter ein aufgedrucktes ST.
+    // So bleibt die Namenszeile ganz dem Spurnamen.
+    meter.setStereo(!folder && t.stereo);
+    const meterBox = document.createElement('div');
+    meterBox.className = 'th-meter' + (!folder && t.stereo ? ' stereo' : '');
+    meterBox.append(meter.el);
+    if (!folder && t.stereo) meterBox.insertAdjacentHTML('beforeend', '<i class="th-st" title="Stereo-Spur">ST</i>');
+    head.append(meterBox);
     meter.el.classList.toggle('off', folder && !t.bus);
     head.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
