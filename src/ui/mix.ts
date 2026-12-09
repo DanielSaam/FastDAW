@@ -3,6 +3,7 @@ import type { App } from '../app';
 import type { Track } from '../model';
 import { Fader, Knob, VuMeter, formatDb, formatPan } from './controls';
 import { EqModule, EqPanel } from './eq';
+import { renameDialog } from './rename';
 
 interface Strip {
   track: Track;
@@ -105,7 +106,7 @@ export class MixWindow {
       s.mute.classList.toggle('on', t.mute);
       // Implizites Mute durch Solo anderer Spuren: Mute-Taste blinkt dezent
       s.mute.classList.toggle('implicit', !t.mute && !t.solo && p.tracks.some((x) => x.solo));
-      if (document.activeElement !== s.name) s.name.value = t.name;
+      s.name.value = t.name;
       s.el.style.setProperty('--c', t.color);
       s.eq.update(t.eq);
     }
@@ -145,8 +146,10 @@ export class MixWindow {
     const scribble = document.createElement('div');
     scribble.className = 'scribble';
     const name = document.createElement('input');
-    name.maxLength = 12;
-    name.spellcheck = false;
+    // Nur Anzeige: Tippen öffnet den Umbenennen-Dialog oben (Tastatur verdeckt sonst den Strip)
+    name.readOnly = true;
+    name.tabIndex = -1;
+    name.setAttribute('aria-label', 'Spur umbenennen');
     name.value = track.name;
     scribble.append(name);
     const num = document.createElement('div');
@@ -175,11 +178,12 @@ export class MixWindow {
       strip.track.mute = !strip.track.mute;
       app.changed();
     };
-    name.onchange = () => {
-      strip.track.name = name.value.trim() || strip.track.name;
+    name.onclick = async () => {
+      const v = await renameDialog(`Kanal ${index + 1} umbenennen`, strip.track.name);
+      if (!v) return;
+      strip.track.name = v;
       app.changed(true);
     };
-    name.onkeydown = (e) => e.key === 'Enter' && name.blur();
     return strip;
   }
 
