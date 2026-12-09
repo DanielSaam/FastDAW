@@ -114,6 +114,8 @@ export function formatSend(db: number): string {
 interface SendSource {
   mute: boolean;
   solo: boolean;
+  /** Ausgeblendete (inaktive) Spuren schicken nichts */
+  hidden?: boolean;
   sends: Send[];
   /** Send-Automation (siehe automation.ts), hier nur so weit wie nötig beschrieben */
   auto?: { mode: string; sendA: readonly { v: number }[]; sendB: readonly { v: number }[] };
@@ -137,8 +139,8 @@ export function sendLive(t: SendSource, index: number): boolean {
 export function returnActive(tracks: readonly SendSource[], returns: readonly AuxReturn[], index: number): boolean {
   const r = returns[index];
   if (!r || r.mute || r.volumeDb <= -100) return false;
-  const anySolo = tracks.some((t) => t.solo);
-  return tracks.some((t) => !t.mute && (!anySolo || t.solo) && sendLive(t, index));
+  const anySolo = tracks.some((t) => t.solo && !t.hidden);
+  return tracks.some((t) => !t.hidden && !t.mute && (!anySolo || t.solo) && sendLive(t, index));
 }
 
 /** Höchstens so viel Ausklang hängt der Export an (s) */
@@ -149,9 +151,9 @@ export const MAX_TAIL = 12;
  * Returns und auf der Summe). Der WAV-Export rendert so viel länger.
  */
 export function mixTail(p: { bpm: number; tracks: readonly (SendSource & { fx: FxUnit[] })[]; returns: readonly AuxReturn[]; master: { fx: FxUnit[] } }): number {
-  const anySolo = p.tracks.some((t) => t.solo);
+  const anySolo = p.tracks.some((t) => t.solo && !t.hidden);
   let tracks = 0;
-  for (const t of p.tracks) if (!t.mute && (!anySolo || t.solo)) tracks = Math.max(tracks, rackTail(t.fx, p.bpm));
+  for (const t of p.tracks) if (!t.hidden && !t.mute && (!anySolo || t.solo)) tracks = Math.max(tracks, rackTail(t.fx, p.bpm));
   let returns = 0;
   p.returns.forEach((r, i) => {
     if (returnActive(p.tracks, p.returns, i)) returns = Math.max(returns, rackTail(r.fx, p.bpm));

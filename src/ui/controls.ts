@@ -142,6 +142,12 @@ export class Knob {
   onChange: (v: number) => void = () => {};
   onTouch: (active: boolean) => void = () => {};
   touched = false;
+  private legend: HTMLElement;
+
+  /** Beschriftung ändern (PAN bzw. BAL bei Stereo-Kanalzügen) */
+  setLabel(label: string): void {
+    if (this.legend.textContent !== label) this.legend.textContent = label;
+  }
 
   /** Wert -1…+1, Mittelstellung 0 (für Pan) */
   constructor(label: string) {
@@ -157,6 +163,7 @@ export class Knob {
       <div class="knob-skirt"><div class="knob-cap"><i></i></div></div>
       <div class="knob-legend"><span>L</span><b>${label}</b><span>R</span></div>`;
     this.cap = this.el.querySelector('.knob-skirt')!;
+    this.legend = this.el.querySelector('.knob-legend b')!;
 
     let startY = 0;
     let startX = 0;
@@ -223,6 +230,8 @@ export class VuMeter {
   private canvas: HTMLCanvasElement;
   private face: HTMLCanvasElement | null = null;
   private needle = VU_MIN - 5; // aktuelle Zeigerstellung in VU
+  /** Zweiter (roter) Zeiger für den rechten Kanal einer Stereo-Spur, null = ein Zeiger */
+  private needleR: number | null = null;
   private peakLed: HTMLElement;
   private peakHold = 0;
   private data = new Float32Array(1024);
@@ -311,33 +320,57 @@ export class VuMeter {
     return true;
   }
 
-  /** Neue Messung einspeisen und zeichnen. dt in s. */
-  update(analyser: AnalyserNode | null, dt: number): void {
-    let vu = VU_MIN - 5;
-    let peak = 0;
-    if (analyser) {
-      analyser.getFloatTimeDomainData(this.data);
-      let sum = 0;
-      for (let i = 0; i < this.data.length; i++) {
-        const v = this.data[i];
-        sum += v * v;
-        const a = Math.abs(v);
-        if (a > peak) peak = a;
-      }
-      const rms = Math.sqrt(sum / this.data.length);
-      vu = rms > 0 ? 20 * Math.log10(rms) - VU_REF_DBFS : VU_MIN - 5;
+  /**
+   * Neue Messung einspeisen und zeichnen. dt in s. Mit zwei Analysern (Stereo-Spur) zeigt das
+   * Instrument wie ein Doppelzeiger-VU zwei Zeiger: schwarz links, rot rechts.
+   */
+  update(src: AnalyserNode | readonly AnalyserNode[] | null, dt: number): void {
+    const list = src === null ? [] : Array.isArray(src) ? src : [src as AnalyserNode];
+    const stereo = list.length >= 2;
+    if (stereo !== (this.needleR !== null)) {
+      this.needleR = stereo ? this.needle : null;
+      this.el.classList.toggle('vu-dual', stereo);
     }
-    // VU-Ballistik: ~300 ms Integrationszeit, auf den Zeigerwinkel angewendet
-    const target = vuToAngle(Math.min(VU_MAX + 1, vu));
-    const cur = vuToAngle(this.needle);
+    const [l, pl] = this.measure(list[0] ?? null);
+    let peak = pl;
     const k = 1 - Math.exp(-dt / 0.065);
-    const ang = cur + (target - cur) * k;
+    const ang = this.ballistics(this.needle, l, k);
     this.needle = this.angleToVu(ang);
+    let angR: number | null = null;
+    if (this.needleR !== null) {
+      const [r, pr] = this.measure(list[1]);
+      peak = Math.max(peak, pr);
+      angR = this.ballistics(this.needleR, r, k);
+      this.needleR = this.angleToVu(angR);
+    }
     // Peak-LED: leuchtet bei > -1 dBFS und hält kurz nach
     if (peak > 0.89) this.peakHold = 0.6;
     else this.peakHold = Math.max(0, this.peakHold - dt);
     this.peakLed.classList.toggle('on', this.peakHold > 0);
-    this.draw(ang);
+    this.draw(ang, angR);
+  }
+
+  /** RMS in VU und Spitzenwert eines Analysers */
+  private measure(analyser: AnalyserNode | null): [number, number] {
+    if (!analyser) return [VU_MIN - 5, 0];
+    analyser.getFloatTimeDomainData(this.data);
+    let sum = 0;
+    let peak = 0;
+    for (let i = 0; i < this.data.length; i++) {
+      const v = this.data[i];
+      sum += v * v;
+      const a = Math.abs(v);
+      if (a > peak) peak = a;
+    }
+    const rms = Math.sqrt(sum / this.data.length);
+    return [rms > 0 ? 20 * Math.log10(rms) - VU_REF_DBFS : VU_MIN - 5, peak];
+  }
+
+  /** VU-Ballistik: ~300 ms Integrationszeit, auf den Zeigerwinkel angewendet */
+  private ballistics(needle: number, vu: number, k: number): number {
+    const target = vuToAngle(Math.min(VU_MAX + 1, vu));
+    const cur = vuToAngle(needle);
+    return cur + (target - cur) * k;
   }
 
   private angleToVu(ang: number): number {
@@ -347,7 +380,7 @@ export class VuMeter {
     return frac <= 0 ? VU_MIN - 5 : 20 * Math.log10(frac * Math.pow(10, VU_MAX / 20));
   }
 
-  private draw(ang: number): void {
+  private draw(ang: number, angR: number | null = null): void {
     if (!this.ensureFace()) return;
     const g = this.canvas.getContext('2d')!;
     const dpr = window.devicePixelRatio || 1;
@@ -359,21 +392,24 @@ export class VuMeter {
     const cx = w / 2;
     const cy = h * 1.12;
     const len = this.radius * 1.16;
-    // Zeiger mit leichtem Schatten
-    const x = cx + Math.sin(ang) * len;
-    const y = cy - Math.cos(ang) * len;
-    g.strokeStyle = 'rgba(0,0,0,0.18)';
-    g.lineWidth = 2;
-    g.beginPath();
-    g.moveTo(cx + 2, cy);
-    g.lineTo(x + 2, y + 1);
-    g.stroke();
-    g.strokeStyle = '#111';
-    g.lineWidth = 1.1;
-    g.beginPath();
-    g.moveTo(cx, cy);
-    g.lineTo(x, y);
-    g.stroke();
+    // Zeiger mit leichtem Schatten; beim Doppelzeiger-VU zuerst der rote (rechts) darunter
+    const needles: [number, string][] = angR === null ? [[ang, '#111']] : [[angR, '#c8201b'], [ang, '#111']];
+    for (const [a, color] of needles) {
+      const x = cx + Math.sin(a) * len;
+      const y = cy - Math.cos(a) * len;
+      g.strokeStyle = 'rgba(0,0,0,0.18)';
+      g.lineWidth = 2;
+      g.beginPath();
+      g.moveTo(cx + 2, cy);
+      g.lineTo(x + 2, y + 1);
+      g.stroke();
+      g.strokeStyle = color;
+      g.lineWidth = 1.1;
+      g.beginPath();
+      g.moveTo(cx, cy);
+      g.lineTo(x, y);
+      g.stroke();
+    }
     // Abdeckung des Zeigerlagers
     g.fillStyle = '#2a2a2a';
     g.fillRect(0, h * 0.86, w, h * 0.14);
@@ -391,32 +427,50 @@ export class VuMeter {
 
 export class LedMeter {
   readonly el: HTMLElement;
-  private leds: HTMLElement[] = [];
+  /** Eine LED-Kette je Kanal: eine bei Mono-Spuren, zwei schmale bei Stereo-Spuren */
+  private cols: { leds: HTMLElement[]; level: number }[] = [];
   private data = new Float32Array(512);
-  private level = 0;
   private static readonly STEPS = [-42, -36, -30, -24, -18, -12, -9, -6, -3, -1];
 
   constructor() {
     this.el = document.createElement('div');
     this.el.className = 'led-meter';
-    for (const db of LedMeter.STEPS) {
-      const l = document.createElement('i');
-      l.className = db >= -3 ? 'red' : db >= -12 ? 'yellow' : 'green';
-      this.leds.push(l);
-      this.el.prepend(l);
-    }
+    this.setChannels(1);
   }
 
-  update(analyser: AnalyserNode | null, dt: number): void {
-    let peak = 0;
-    if (analyser) {
-      analyser.getFloatTimeDomainData(this.data);
-      for (const v of this.data) peak = Math.max(peak, Math.abs(v));
-    }
-    // schneller Anstieg, langsamer Abfall wie ein PPM
-    this.level = peak > this.level ? peak : this.level * Math.exp(-dt / 0.35);
-    const db = this.level > 0 ? 20 * Math.log10(this.level) : -100;
-    LedMeter.STEPS.forEach((s, i) => this.leds[i].classList.toggle('on', db >= s));
+  private setChannels(n: number): void {
+    if (n === this.cols.length) return;
+    this.el.innerHTML = '';
+    this.el.classList.toggle('stereo', n === 2);
+    this.cols = Array.from({ length: n }, () => {
+      const col = document.createElement('div');
+      col.className = 'led-col';
+      const leds = LedMeter.STEPS.map((db) => {
+        const l = document.createElement('i');
+        l.className = db >= -3 ? 'red' : db >= -12 ? 'yellow' : 'green';
+        col.prepend(l);
+        return l;
+      });
+      this.el.append(col);
+      return { leds, level: 0 };
+    });
+  }
+
+  update(src: AnalyserNode | readonly AnalyserNode[] | null, dt: number): void {
+    const list = src === null ? [] : Array.isArray(src) ? src : [src as AnalyserNode];
+    this.setChannels(list.length >= 2 ? 2 : 1);
+    this.cols.forEach((col, c) => {
+      const analyser = list[c] ?? null;
+      let peak = 0;
+      if (analyser) {
+        analyser.getFloatTimeDomainData(this.data);
+        for (const v of this.data) peak = Math.max(peak, Math.abs(v));
+      }
+      // schneller Anstieg, langsamer Abfall wie ein PPM
+      col.level = peak > col.level ? peak : col.level * Math.exp(-dt / 0.35);
+      const db = col.level > 0 ? 20 * Math.log10(col.level) : -100;
+      LedMeter.STEPS.forEach((s, i) => col.leds[i].classList.toggle('on', db >= s));
+    });
   }
 }
 

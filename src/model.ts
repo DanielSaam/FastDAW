@@ -36,8 +36,18 @@ export interface Track {
   color: string;
   /** Fader in dB (-Infinity = ganz unten) */
   volumeDb: number;
-  /** -1 (links) … +1 (rechts) */
+  /** -1 (links) … +1 (rechts). Mono-Spur: Panorama, Stereo-Spur: Balance */
   pan: number;
+  /**
+   * Stereo-Spur: Clips und Aufnahmen behalten beide Kanäle, Pan wirkt als Balance.
+   * Mono-Spur: Stereo-Clips werden zu Mono zusammengemischt, Pan setzt das Signal ins Panorama.
+   */
+  stereo: boolean;
+  /**
+   * Ausgeblendet und inaktiv (wie "Hide and Make Inactive" in Pro Tools): kein Kanalzug, rechnet
+   * nicht, spielt nicht. So bleibt das Original nach Bounce in Place erhalten, ohne CPU zu kosten.
+   */
+  hidden: boolean;
   mute: boolean;
   solo: boolean;
   armed: boolean;
@@ -111,13 +121,15 @@ export function uid(): string {
   return Math.random().toString(36).slice(2, 10) + Date.now().toString(36).slice(-4);
 }
 
-export function createTrack(index: number): Track {
+export function createTrack(index: number, stereo = false): Track {
   return {
     id: uid(),
     name: `Audio ${index + 1}`,
     color: TRACK_COLORS[index % TRACK_COLORS.length],
     volumeDb: 0,
     pan: 0,
+    stereo,
+    hidden: false,
     mute: false,
     solo: false,
     armed: false,
@@ -140,7 +152,7 @@ export function createProject(): Project {
     masterDb: 0,
     master: createMaster(),
     returns: createReturns(),
-    tracks: [0, 1, 2, 3].map(createTrack),
+    tracks: [0, 1, 2, 3].map((i) => createTrack(i)),
     latencyMs: null,
     metronome: false,
     countIn: false,
@@ -158,14 +170,41 @@ export function dbToGain(db: number): number {
 
 export function projectLength(p: Project): number {
   let end = 0;
-  for (const t of p.tracks) for (const c of t.clips) end = Math.max(end, c.start + c.duration);
+  for (const t of p.tracks) if (!t.hidden) for (const c of t.clips) end = Math.max(end, c.start + c.duration);
   return end;
 }
 
 /** Ein Track ist hörbar, wenn er nicht gemutet ist und (kein Solo aktiv ist oder er selbst Solo hat). */
 export function isAudible(p: Project, t: Track): boolean {
-  const anySolo = p.tracks.some((x) => x.solo);
-  return !t.mute && (!anySolo || t.solo);
+  const anySolo = p.tracks.some((x) => x.solo && !x.hidden);
+  return !t.hidden && !t.mute && (!anySolo || t.solo);
+}
+
+/** Die Spuren, die Edit-Fenster und Mixer zeigen (ohne ausgeblendete). */
+export function visibleTracks(p: Pick<Project, 'tracks'>): Track[] {
+  return p.tracks.filter((t) => !t.hidden);
+}
+
+/**
+ * Spuren aus Sessions, die vor den Stereo-Spuren gespeichert wurden: Dort liefen Stereo-Dateien
+ * schon in Stereo. Ob eine solche Spur Stereo wird, entscheiden erst die geladenen Aufnahmen
+ * (siehe inferStereo).
+ */
+export function legacyStereoIds(saved: Pick<Project, 'tracks'>): string[] {
+  return (saved.tracks ?? []).filter((t) => typeof (t as Partial<Track>).stereo !== 'boolean').map((t) => t.id);
+}
+
+/** Setzt alte Spuren auf Stereo, wenn einer ihrer Clips zwei Kanäle hat. Liefert true bei Änderung. */
+export function inferStereo(p: Project, ids: readonly string[], channels: (bufferId: string) => number | undefined): boolean {
+  let changed = false;
+  for (const t of p.tracks) {
+    if (!ids.includes(t.id) || t.stereo) continue;
+    if (t.clips.some((c) => (channels(c.bufferId) ?? 1) >= 2)) {
+      t.stereo = true;
+      changed = true;
+    }
+  }
+  return changed;
 }
 
 /**
@@ -174,7 +213,7 @@ export function isAudible(p: Project, t: Track): boolean {
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends), auto: normalizeAuto(t.auto), clips: (t.clips ?? []).map(normalizeClipFades) }));
+  p.tracks = p.tracks.map((t) => ({ ...t, stereo: t.stereo === true, hidden: t.hidden === true, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp), fx: normalizeRack(t.fx), sends: normalizeSends(t.sends), auto: normalizeAuto(t.auto), clips: (t.clips ?? []).map(normalizeClipFades) }));
   p.master = normalizeMaster(saved.master);
   p.returns = normalizeReturns(saved.returns);
   p.loop = normalizeLoop(p.loop);

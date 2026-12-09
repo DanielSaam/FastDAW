@@ -11,6 +11,7 @@ import { CompChain, wireDynamics } from './compchain';
 import { EqChain } from './eqchain';
 import { FxRack } from './fxrack';
 import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain';
+import { TrackPanner, channelInput } from './panner';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
 
@@ -31,8 +32,12 @@ interface Channel {
   amute: GainNode;
   fader: GainNode;
   mute: GainNode;
-  pan: StereoPannerNode;
-  meter: AnalyserNode;
+  /** Panorama (Mono-Spur) bzw. Balance (Stereo-Spur) */
+  pan: TrackPanner;
+  /** Stereo-Spur: Eingang und Kette rechnen zweikanalig */
+  stereo: boolean;
+  /** Pegelanzeige hinter dem Fader: ein Meter (mono) oder links/rechts (stereo) */
+  meters: AnalyserNode[];
   /** Abgriff vor dem Fader für PRE-Sends; folgt Mute/Solo, damit ein stummer Kanal nichts schickt */
   preTap: GainNode;
   sends: ChannelSends;
@@ -116,7 +121,15 @@ export class AudioEngine {
   private micSource: MediaStreamAudioSourceNode | null = null;
   private recorder: AudioWorkletNode | null = null;
   private workletLoaded = false;
-  private recChunks: Float32Array[] = [];
+  /** Je Kanal die Blöcke der laufenden Aufnahme */
+  private recChunks: Float32Array[][] = [];
+  /** Gewünschte Kanalzahl, mit der das Mikrofon geöffnet wurde (Stereo-Spur scharf = 2) */
+  private micWant: 1 | 2 = 1;
+  /** Kanäle, die tatsächlich aufgenommen werden (Eingang liefert vielleicht nur mono) */
+  private recChannels: 1 | 2 = 1;
+  /** Eingangsmeter links/rechts für Stereo-Aufnahmen */
+  private inputLR: AnalyserNode[] = [];
+  private inputSplit: ChannelSplitterNode | null = null;
   private recFirstTime = 0;
   private recDone: (() => void) | null = null;
   private _recording = false;
@@ -143,6 +156,7 @@ export class AudioEngine {
       return m;
     });
     this.inputMeter = this.makeAnalyser();
+    this.inputLR = [this.makeAnalyser(), this.makeAnalyser()];
     this.clickGain = this.ctx.createGain();
     this.clickGain.gain.value = 0.5;
     this.clickGain.connect(this.ctx.destination);
@@ -194,8 +208,14 @@ export class AudioEngine {
     return Math.round((this.outputLatency + input) * 1000);
   }
 
-  meterFor(trackId: string): AnalyserNode | undefined {
-    return this.channels.get(trackId)?.meter;
+  /** Meter einer Spur: eins bei Mono-Spuren, links und rechts bei Stereo-Spuren. */
+  metersFor(trackId: string): AnalyserNode[] | undefined {
+    return this.channels.get(trackId)?.meters;
+  }
+
+  /** Eingangsmeter für eine scharfe Spur: links/rechts, wenn stereo aufgenommen wird. */
+  inputMeters(): AnalyserNode[] {
+    return this.recChannels === 2 ? this.inputLR : [this.inputMeter];
   }
 
   /** Pegelreduktion des Kanal-Kompressors in dB (positiv). */
@@ -228,18 +248,18 @@ export class AudioEngine {
   sync(p: Project): void {
     // Nach Undo oder Laden ist es ein neues Objekt: Loop-Durchläufe und Automation planen danach
     if (this._playing) this.project = p;
-    const ids = new Set(p.tracks.map((t) => t.id));
+    // Ausgeblendete Spuren sind inaktiv: kein Kanalzug, keine Wiedergabe
+    const live = new Map(p.tracks.filter((t) => !t.hidden).map((t) => [t.id, t]));
     for (const [id, ch] of this.channels) {
-      if (!ids.has(id)) {
-        ch.pan.disconnect();
-        ch.eq.disconnect();
-        ch.comp.dispose();
-        ch.fx.dispose();
-        ch.sends.dispose();
+      const t = live.get(id);
+      // Mono/Stereo umgeschaltet: Kanalzug neu aufbauen (Eingang und Pan-Stufe ändern sich)
+      if (!t || t.stereo !== ch.stereo) {
+        this.disposeChannel(ch);
         this.channels.delete(id);
+        this.stopTrackSources(id);
       }
     }
-    for (const t of p.tracks) {
+    for (const t of live.values()) {
       const ch = this.channels.get(t.id) ?? this.createChannel(t);
       if (ch.eq.model !== t.eq.model) this.rebuildEq(ch, t);
       else ch.eq.apply(t.eq);
@@ -360,27 +380,65 @@ export class AudioEngine {
   }
 
   private createChannel(t: Track): Channel {
-    const input = this.ctx.createGain();
+    const stereo = t.stereo;
+    const input = channelInput(this.ctx, stereo);
     const eq = new EqChain(this.ctx, t.eq);
     const comp = new CompChain(this.ctx, t.comp);
     const fader = this.ctx.createGain();
     const mute = this.ctx.createGain();
-    const pan = this.ctx.createStereoPanner();
-    const meter = this.makeAnalyser();
+    const pan = new TrackPanner(this.ctx, stereo);
     const fx = new FxRack(this.ctx, t.fx);
     const preEq = t.comp.preEq;
     wireDynamics(input, eq, comp, preEq, fx.input);
     const amute = this.ctx.createGain();
     fx.output.connect(amute).connect(fader);
-    fader.connect(mute).connect(pan).connect(this.bus.input);
-    mute.connect(meter);
+    fader.connect(mute).connect(pan.input);
+    pan.output.connect(this.bus.input);
+    let meters: AnalyserNode[];
+    if (stereo) {
+      // Stereo-Spur: Meter hinter der Balance, links und rechts getrennt
+      const split = this.ctx.createChannelSplitter(2);
+      meters = [this.makeAnalyser(), this.makeAnalyser()];
+      pan.output.connect(split);
+      split.connect(meters[0], 0);
+      split.connect(meters[1], 1);
+    } else {
+      meters = [this.makeAnalyser()];
+      mute.connect(meters[0]);
+    }
     const preTap = this.ctx.createGain();
     amute.connect(preTap);
-    const sends = new ChannelSends(this.ctx, preTap, pan, this.returns.map((r) => r.input));
-    const auto: AutoTargets = { volume: fader.gain, pan: pan.pan, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
-    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, meter, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '' };
+    const sends = new ChannelSends(this.ctx, preTap, pan.output, this.returns.map((r) => r.input));
+    const auto: AutoTargets = { volume: fader.gain, pan: pan.param, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
+    const ch: Channel = { input, eq, comp, preEq, fx, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '' };
     this.channels.set(t.id, ch);
     return ch;
+  }
+
+  private disposeChannel(ch: Channel): void {
+    ch.input.disconnect();
+    ch.pan.dispose();
+    ch.mute.disconnect();
+    ch.eq.disconnect();
+    ch.comp.dispose();
+    ch.fx.dispose();
+    ch.sends.dispose();
+  }
+
+  /** Laufende Quellen einer Spur sofort beenden (Kanalzug wird ersetzt oder die Spur inaktiv). */
+  private stopTrackSources(trackId: string): void {
+    this.sources = this.sources.filter((v) => {
+      if (v.trackId !== trackId) return true;
+      try {
+        v.src.stop();
+      } catch {
+        /* schon gestoppt */
+      }
+      v.src.disconnect();
+      v.gain.disconnect();
+      v.blend?.disconnect();
+      return false;
+    });
   }
 
   /** Anderes EQ-Modell gewählt: Kette mit den neuen Bändern einsetzen. */
@@ -634,11 +692,17 @@ export class AudioEngine {
 
   // ---------- Aufnahme ----------
 
-  async openMic(): Promise<void> {
-    if (this.micStream) return;
+  /**
+   * Öffnet den Eingang. channels = 2 für eine Stereo-Spur: Liefert das Gerät (z. B. ein
+   * USB-Interface oder Stereo-Mikrofon) zwei Kanäle, wird stereo aufgenommen, sonst mono.
+   */
+  async openMic(channels: 1 | 2 = 1): Promise<void> {
+    if (this.micStream && this.micWant === channels) return;
+    if (this.micStream) this.closeMic();
+    this.micWant = channels;
     this.micStream = await navigator.mediaDevices.getUserMedia({
       audio: {
-        channelCount: 1,
+        channelCount: channels === 2 ? { ideal: 2 } : 1,
         // Für Musik wollen wir das Rohsignal, keine Sprach-Optimierungen
         echoCancellation: false,
         noiseSuppression: false,
@@ -650,20 +714,37 @@ export class AudioEngine {
       this.workletLoaded = true;
     }
     this.micSource = this.ctx.createMediaStreamSource(this.micStream);
+    const got = this.micStream.getAudioTracks()[0]?.getSettings().channelCount ?? 1;
+    this.recChannels = channels === 2 && got >= 2 ? 2 : 1;
     this.recorder = new AudioWorkletNode(this.ctx, 'recorder-processor', {
       numberOfInputs: 1,
       numberOfOutputs: 0,
-      channelCount: 1,
+      channelCount: this.recChannels,
       channelCountMode: 'explicit',
+      channelInterpretation: 'speakers',
     });
     this.recorder.port.onmessage = (e: MessageEvent) => {
       const m = e.data;
       if (m.type === 'start') this.recFirstTime = m.time;
-      else if (m.type === 'chunk') this.recChunks.push(m.data);
-      else if (m.type === 'done') this.recDone?.();
+      else if (m.type === 'chunk') {
+        // Ältere Worklets schicken einen einzelnen Kanal
+        const data: Float32Array[] = Array.isArray(m.data) ? m.data : [m.data];
+        data.forEach((d, c) => (this.recChunks[c] ??= []).push(d));
+      } else if (m.type === 'done') this.recDone?.();
     };
     this.micSource.connect(this.recorder);
     this.micSource.connect(this.inputMeter);
+    if (this.recChannels === 2) {
+      this.inputSplit = this.ctx.createChannelSplitter(2);
+      this.micSource.connect(this.inputSplit);
+      this.inputSplit.connect(this.inputLR[0], 0);
+      this.inputSplit.connect(this.inputLR[1], 1);
+    }
+  }
+
+  /** Nimmt der geöffnete Eingang gerade stereo auf? */
+  get micStereo(): boolean {
+    return this.micStream !== null && this.recChannels === 2;
   }
 
   get micOpen(): boolean {
@@ -674,6 +755,8 @@ export class AudioEngine {
     this.micStream?.getTracks().forEach((t) => t.stop());
     this.micSource?.disconnect();
     this.recorder?.disconnect();
+    this.inputSplit?.disconnect();
+    this.inputSplit = null;
     this.micStream = null;
     this.micSource = null;
     this.recorder = null;
@@ -683,12 +766,12 @@ export class AudioEngine {
    * Startet Aufnahme + Wiedergabe. preRoll Takte Vorlauf (Vorzähler bzw. Punch-Vorlauf),
    * countIn klickt diesen Vorlauf ein, wenn das Metronom aus ist.
    */
-  async startRecording(p: Project, from: number, preRollBars: number, countIn: boolean): Promise<void> {
-    await this.openMic();
+  async startRecording(p: Project, from: number, preRollBars: number, countIn: boolean, channels: 1 | 2 = 1): Promise<void> {
+    await this.openMic(channels);
     this.recChunks = [];
     this.recFirstTime = 0;
     this._recording = true;
-    this.recorder!.port.postMessage('start');
+    this.recorder!.port.postMessage({ cmd: 'start', channels: this.recChannels });
     const beat = 60 / p.bpm;
     const pre = beat * p.beatsPerBar * preRollBars;
     this.play(p, from - pre);
@@ -702,15 +785,16 @@ export class AudioEngine {
     const t0 = this.startCtxTime;
     const pos0 = this.startPos;
     const done = new Promise<void>((r) => (this.recDone = r));
-    this.recorder!.port.postMessage('stop');
+    this.recorder!.port.postMessage({ cmd: 'stop' });
     await done;
     this._recording = false;
     this.stop();
-    const samples = concatChunks(this.recChunks);
+    const chans = this.recChunks.map(concatChunks);
     this.recChunks = [];
-    if (samples.length === 0) return null;
-    const buffer = new AudioBuffer({ length: samples.length, numberOfChannels: 1, sampleRate: this.ctx.sampleRate });
-    buffer.copyToChannel(samples, 0);
+    const length = Math.min(...chans.map((c) => c.length));
+    if (!chans.length || length === 0) return null;
+    const buffer = new AudioBuffer({ length, numberOfChannels: chans.length, sampleRate: this.ctx.sampleRate });
+    chans.forEach((c, i) => buffer.copyToChannel(c.subarray(0, length), i));
     const start = takeStart(pos0, t0, this.recFirstTime, latencyMs);
     return { buffer, start };
   }
@@ -721,12 +805,12 @@ export class AudioEngine {
    * Lautsprecher + Mikrofon. Ergebnis in ms oder null, wenn nichts erkannt wurde.
    */
   async measureLatency(): Promise<number | null> {
-    await this.openMic();
+    await this.openMic(this.micWant);
     const clicks = 6;
     const interval = 0.4;
     this.recChunks = [];
     const done = new Promise<void>((r) => (this.recDone = r));
-    this.recorder!.port.postMessage('start');
+    this.recorder!.port.postMessage({ cmd: 'start', channels: 1 });
     // kurz warten, bis der Worklet den Startzeitpunkt kennt
     await new Promise((r) => setTimeout(r, 150));
     const t0 = this.ctx.currentTime + 0.1;
@@ -740,10 +824,10 @@ export class AudioEngine {
       this.click(when, true, loud);
     }
     await new Promise((r) => setTimeout(r, (0.1 + clicks * interval + 0.4) * 1000));
-    this.recorder!.port.postMessage('stop');
+    this.recorder!.port.postMessage({ cmd: 'stop' });
     await done;
     loud.disconnect();
-    const all = concatChunks(this.recChunks);
+    const all = concatChunks(this.recChunks[0] ?? []);
     this.recChunks = [];
     return detectLatency(all, this.ctx.sampleRate, this.recFirstTime, times, interval);
   }

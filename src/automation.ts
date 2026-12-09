@@ -191,7 +191,8 @@ export function writes(mode: AutoMode): boolean {
  * Solo bleibt unverändert (wie in Pro Tools ist Solo nicht automatisierbar).
  */
 export function audibleStatic(p: Project, t: Track): boolean {
-  const anySolo = p.tracks.some((x) => x.solo);
+  if (t.hidden) return false;
+  const anySolo = p.tracks.some((x) => x.solo && !x.hidden);
   const muted = autoOn(t, 'mute') ? false : t.mute;
   return !muted && (!anySolo || t.solo);
 }

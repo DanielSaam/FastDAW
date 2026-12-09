@@ -14,7 +14,7 @@ import {
   paramFromNorm,
   paramToNorm,
 } from '../comp';
-import type { Track } from '../model';
+import { type Track, visibleTracks } from '../model';
 import { RotaryKnob } from './controls';
 
 /** Farbe einer GR-LED: die ersten gelb, die tiefen rot */
@@ -279,7 +279,7 @@ export class CompPanel {
   }
 
   private step(dir: number): void {
-    const tracks = this.app.project.tracks;
+    const tracks = visibleTracks(this.app.project);
     const i = tracks.findIndex((t) => t.id === this.trackId);
     if (i < 0 || !tracks.length) return;
     this.trackId = tracks[(i + dir + tracks.length) % tracks.length].id;

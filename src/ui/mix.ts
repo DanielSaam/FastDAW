@@ -2,14 +2,14 @@
 import type { App } from '../app';
 import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, SEND_MIN, formatSend, returnActive, sendFromNorm, sendToNorm } from '../aux';
 import { activeUnits, fxDef } from '../fx/registry';
-import type { Track } from '../model';
+import { type Track, visibleTracks } from '../model';
+import { chooseNewTrack, trackMenu } from './trackmenu';
 import { Fader, Knob, RotaryKnob, VuMeter, formatDb, formatPan } from './controls';
 import { CompModule, CompPanel } from './comp';
 import { EqModule, EqPanel } from './eq';
 import { FxModule, MASTER_RACK, auxRackId } from './fx';
 import { MasterModules, MasterPanel, PeakRmsMeter } from './master';
 import { DELETE, renameDialog } from './rename';
-import { confirmRemoveTrack } from './confirm';
 import { AUTO_MODE_LABEL, AUTO_PARAMS, SEND_PARAMS, autoOn } from '../automation';
 import { chooseMode } from './automation';
 
@@ -35,6 +35,8 @@ interface Strip {
   /** Automationsmodus (READ, TOUCH, …) links neben der dB-Anzeige */
   auto: HTMLButtonElement;
   name: HTMLInputElement;
+  /** Eingangsschild (MIC 1 bzw. MIC 1-2) */
+  input: HTMLElement;
   /** Zuletzt angezeigte Werte, damit die Wiedergabe nur bei Änderung ins DOM schreibt */
   shown: { vol: number; pan: number; mute: boolean | null; panText: string; sends: number[] };
 }
@@ -182,10 +184,10 @@ export class MixWindow {
     this.addBtn.title = 'Neue Spur';
     this.addBtn.setAttribute('aria-label', 'Neue Spur');
     this.addBtn.innerHTML = '<b>+</b><span>KANAL</span>';
-    this.addBtn.onclick = () => {
+    this.addBtn.onclick = async () => {
       // Flag vorher setzen: addTrack rendert sofort neu
       this.scrollToEnd = true;
-      if (!app.addTrack()) this.scrollToEnd = false;
+      if (!(await chooseNewTrack(app, this.addBtn))) this.scrollToEnd = false;
     };
     const brand = document.createElement('div');
     brand.className = 'console-brand';
@@ -197,13 +199,14 @@ export class MixWindow {
 
   render(): void {
     const p = this.app.project;
-    const key = p.tracks.map((t) => t.id).join(',');
+    const shown = visibleTracks(p);
+    const key = shown.map((t) => t.id).join(',') + '|' + p.tracks.length;
     if (key !== this.key) {
       this.key = key;
       this.stripsEl.innerHTML = '';
       this.observer.disconnect();
       this.visible.clear();
-      this.strips = p.tracks.map((t, i) => this.buildStrip(t, i));
+      this.strips = shown.map((t, i) => this.buildStrip(t, i));
       for (const s of this.strips) {
         this.stripsEl.append(s.el);
         this.observer.observe(s.el);
@@ -231,6 +234,10 @@ export class MixWindow {
       s.auto.className = `auto-btn auto-${t.auto.mode}`;
       s.auto.classList.toggle('has', AUTO_PARAMS.some((param) => t.auto[param].length > 0));
       s.name.value = t.name;
+      // Stereo-Kanalzug: Eingang 1-2 wie an der Konsole, Pan-Regler ist dann die Balance
+      s.input.innerHTML = `<span>IN</span> ${t.stereo ? 'MIC 1-2' : 'MIC 1'}`;
+      s.el.classList.toggle('strip-stereo', t.stereo);
+      s.knob.setLabel(t.stereo ? 'BAL' : 'PAN');
       s.el.style.setProperty('--c', t.color);
       s.eq.update(t.eq);
       s.dyn.update(t.comp);
@@ -299,8 +306,9 @@ export class MixWindow {
     el.className = 'strip';
     el.style.setProperty('--c', track.color);
     el.innerHTML = `${screw()}${screw()}<div class="strip-color"></div>
-      <div class="io-label"><span>IN</span> MIC 1</div>
+      <div class="io-label io-in"><span>IN</span> MIC 1</div>
       <div class="io-label"><span>OUT</span> MAIN</div>`;
+    const input = el.querySelector<HTMLElement>('.io-in')!;
 
     const vu = new VuMeter();
     const eq = new EqModule(() => this.eqPanel.open(strip.track.id));
@@ -344,7 +352,7 @@ export class MixWindow {
     // Nur Anzeige: Tippen öffnet den Umbenennen-Dialog oben (Tastatur verdeckt sonst den Strip)
     name.readOnly = true;
     name.tabIndex = -1;
-    name.setAttribute('aria-label', 'Spur umbenennen');
+    name.setAttribute('aria-label', 'Spurmenü');
     name.value = track.name;
     scribble.append(name);
     const num = document.createElement('div');
@@ -354,7 +362,7 @@ export class MixWindow {
     el.append(vu.el, eq.el, procRow, knobRow, panLcd, btns, lcdRow, fsec, scribble, num);
 
     const strip: Strip = {
-      track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, auto, name,
+      track, el, fader, knob, sends, touchedSend: null, vu, eq, dyn, fx, procRow, dbLcd, panLcd, rec, solo, mute, auto, name, input,
       shown: { vol: NaN, pan: NaN, mute: null, panText: '', sends: [] },
     };
     const id = () => strip.track.id;
@@ -423,16 +431,8 @@ export class MixWindow {
       strip.track.mute = !strip.track.mute;
       app.changed();
     };
-    name.onclick = async () => {
-      const v = await renameDialog(`Kanal ${index + 1} umbenennen`, strip.track.name, { maxLength: 12, deletable: true });
-      if (v === DELETE) {
-        await confirmRemoveTrack(app, strip.track.id);
-        return;
-      }
-      if (!v) return;
-      strip.track.name = v;
-      app.changed(true);
-    };
+    // Scribble-Strip antippen: Spurmenü (Umbenennen, Mono/Stereo, Bounce in Place, Ausblenden, Löschen)
+    name.onclick = () => void trackMenu(app, scribble, strip.track.id);
     return strip;
   }
 
@@ -517,7 +517,7 @@ export class MixWindow {
       if (!this.visible.has(s.el)) continue;
       // Fader, Pan, Sends und Mute folgen der Automation
       if (e.playing && (AUTO_PARAMS.some((param) => autoOn(s.track, param)) || this.app.automationWriting)) this.showLive(s);
-      const a = s.track.armed && e.micOpen ? e.inputMeter : e.meterFor(s.track.id) ?? null;
+      const a = s.track.armed && e.micOpen ? e.inputMeters() : e.metersFor(s.track.id) ?? null;
       s.vu.update(a, dt);
       s.dyn.meter(e.gainReduction(s.track.id), dt);
     }

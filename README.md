@@ -195,7 +195,28 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
   ![Automation im Edit-Fenster](docs/automation-edit-phone.png)
   ![Automationsmodi im Mixer](docs/automation-mix-phone.png)
-- **Aufnahme** (mono) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
+- **Stereo-Spuren**: „+ Neue Spur“ fragt Mono oder Stereo, das Spurmenü (Spurname im Edit-Fenster, Scribble-Strip
+  im Mixer) schaltet um
+  - Stereo-Spur: Clips und Aufnahmen behalten beide Kanäle, der Pan-Regler heißt BAL und wirkt als Balance
+    (Mitte = beide Seiten unverändert, zur Gegenseite -3 dB bei halb, ganz = aus)
+  - Mono-Spur: Stereo-Clips werden zu Mono gemischt, Pan setzt das Signal ins Panorama
+  - Import: eine Stereo-Datei macht eine leere Mono-Spur zur Stereo-Spur, sonst kommt sie auf eine neue Stereo-Spur darunter
+  - Aufnahme stereo, wenn die Spur stereo ist und der Eingang zwei Kanäle liefert (USB-Interface, Stereo-Mikrofon),
+    sonst mono auf beide Seiten (Hinweis in der Statuszeile)
+  - Kanalzug zeigt ein Doppelzeiger-VU (schwarz links, rot rechts), der Spurkopf zwei LED-Ketten
+  - Sessions von vor den Stereo-Spuren: Spuren mit Stereo-Clips werden beim Laden Stereo-Spuren, damit nichts anders klingt
+- **Bounce in Place** (Spurmenü → „Bounce in Place…“): rendert eine Spur offline zu einem Clip, mit Clip-Gain, Fades,
+  EQ, DYN und FX-Rack, so spart eine fertig bearbeitete Spur auf dem Handy Rechenzeit
+  - PRE FADER: Fader, Pan und Automation bleiben live; POST FADER: sie werden eingerechnet (Ergebnis immer stereo)
+  - NEUE SPUR legt das Ergebnis unter das Original; GLEICHE SPUR setzt es an dessen Stelle (Name, Sends, Platz bleiben)
+    und legt das Original als „… ORIG“ darunter
+  - Original wird STUMM oder AUSBLENDEN (inaktiv: kein Kanalzug, rechnet nicht). „n ausgeblendet“ unter den Spuren
+    blendet wieder ein
+  - Sends und Send-Automation bleiben live, der Ausklang von Hall und Echo im Rack wird angehängt; ein Undo-Schritt
+
+  ![Bounce in Place](docs/stereo-bounce-phone.png)
+  ![Stereo-Kanalzug mit Doppelzeiger-VU und BAL](docs/stereo-mix-phone.png)
+- **Aufnahme** (mono oder stereo) über `getUserMedia` + AudioWorklet, ohne Echo-/Rauschunterdrückung
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
 - **Import** von WAV/MP3/OGG/M4A/FLAC (alles, was der Browser dekodieren kann), auch per Drag & Drop
@@ -240,7 +261,9 @@ src/
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
   audio/clipgain.ts   Fade- und Gain-Stufe pro Clip (geplante Kurven)
-  audio/export.ts     Offline-Mixdown und WAV-Encoder
+  audio/export.ts     Offline-Mixdown, Bounce in Place (renderTrack) und WAV-Encoder
+  audio/panner.ts     Kanaleingang mono/stereo, Pan (mono) bzw. Balance (stereo)
+  bounce.ts           Bounce in Place: wie die Spur nach dem Rendern aussieht
   audio/eqchain.ts    Kanal-EQ als Biquad-Kette (live und offline)
   audio/compchain.ts  Kanal-Kompressor und Verdrahtung PRE/POST EQ (live und offline)
   audio/fxrack.ts     FX-Rack: Module verketten, Bypass ohne Rechenzeit (live und offline)
@@ -286,6 +309,7 @@ src/
   ui/confirm.ts       Bestätigungsdialog (Spur löschen)
   ui/automation.ts    Automationslinie zeichnen, Menüs für Track View und Automationsmodus
   ui/menu.ts          Aufklappmenü
+  ui/trackmenu.ts     Spurmenü (Mono/Stereo, Bounce in Place, Ausblenden), Bounce-Dialog
 scripts/
   bench-tracks.mjs    Performance-Messung mit 8–32 Spuren
   bench-fx.mjs        CPU je FX-Modul
@@ -365,5 +389,6 @@ Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy e
 ## Bekannte Grenzen
 
 - Fade-Änderungen während der Wiedergabe sind erst ab dem nächsten Start hörbar (Clip-Gain sofort)
-- Aufnahme nur mono und immer auf eine scharfgeschaltete Spur
+- Aufnahme immer auf eine scharfgeschaltete Spur; stereo nur, wenn Browser und Gerät zwei Eingangskanäle liefern
+- Stereo-Clips zeigen eine gemeinsame Wellenform (nicht L/R getrennt)
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen
