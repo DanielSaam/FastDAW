@@ -2,6 +2,7 @@
 import type { App } from '../app';
 import { formatBytes, storageStatus } from '../storage/persist';
 import { copyName } from '../sessions';
+import { WAV_FORMATS, type WavBits } from '../audio/export';
 import { SessionBrowser, askName } from './sessions';
 
 export class SessionPanel {
@@ -32,6 +33,7 @@ export class SessionPanel {
         <div class="panel-row">
           <button class="hw-flat" data-act="import">Audio importieren…</button>
           <button class="hw-flat" data-act="bounce">Bounce to Disk (WAV)</button>
+          <label>Format <select name="wavbits">${WAV_FORMATS.map((f) => `<option value="${f.bits}">${f.label}</option>`).join('')}</select></label>
         </div>
         <fieldset>
           <legend>Latenzausgleich für Aufnahmen</legend>
@@ -96,6 +98,8 @@ export class SessionPanel {
     const auto = q<HTMLInputElement>('[name=auto]');
     const lat = q<HTMLInputElement>('[name=latency]');
     const countIn = q<HTMLInputElement>('[name=countin]');
+    const wavBits = q<HTMLSelectElement>('[name=wavbits]');
+    wavBits.onchange = () => (app.wavBits = Number(wavBits.value) as WavBits);
     countIn.onchange = () => ((app.project.countIn = countIn.checked), app.changed());
     name.onchange = () => ((app.project.name = name.value.trim() || 'Session'), app.changed());
     bpm.onchange = () => {
@@ -199,6 +203,7 @@ export class SessionPanel {
     q<HTMLInputElement>('[name=name]').value = p.name;
     q<HTMLInputElement>('[name=bpm]').value = String(p.bpm);
     q<HTMLSelectElement>('[name=beats]').value = String(p.beatsPerBar);
+    q<HTMLSelectElement>('[name=wavbits]').value = String(this.app.wavBits);
     q<HTMLInputElement>('[name=countin]').checked = p.countIn;
     q<HTMLInputElement>('[name=auto]').checked = p.latencyMs === null;
     const lat = q<HTMLInputElement>('[name=latency]');

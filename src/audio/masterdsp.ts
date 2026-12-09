@@ -1,6 +1,6 @@
 // Signalverarbeitung von Bus-Kompressor und Limiter, Sample für Sample. Läuft im AudioWorklet
 // (audio/dsp-worklet.ts), live und beim Export; hier ohne Web Audio, damit testbar.
-import { BUS_KNEE_DB, LIMIT_LOOKAHEAD, LIMIT_RELEASE, busReductionDb } from '../master';
+import { BUS_KNEE_DB, LIMIT_LOOKAHEAD, LIMIT_RELEASE, LIMIT_TP_DELAY, busReductionDb } from '../master';
 
 export interface BusCompParams {
   threshold: number;
@@ -101,7 +101,25 @@ export class BusCompDsp {
 }
 
 /**
- * Brickwall-Limiter mit Vorausschau: Der Ausgang ist um die Vorausschau verzögert, die Regelung
+ * Koeffizienten für die Zwischenwerte bei 1/4, 2/4 und 3/4 zwischen zwei Samples: gefenstertes
+ * Sinc über 2 × LIMIT_TP_DELAY Samples (Hann-Fenster). Je Zeile 8 Werte für x[m-3] … x[m+4].
+ */
+export const TP_TAPS: Float64Array[] = [0.25, 0.5, 0.75].map((f) => {
+  const w = 2 * LIMIT_TP_DELAY;
+  const row = new Float64Array(w);
+  let sum = 0;
+  for (let j = 0; j < w; j++) {
+    const u = j - (LIMIT_TP_DELAY - 1) - f;
+    const sinc = u === 0 ? 1 : Math.sin(Math.PI * u) / (Math.PI * u);
+    const win = 0.5 + 0.5 * Math.cos((Math.PI * u) / (LIMIT_TP_DELAY + 0.5));
+    row[j] = sinc * win;
+    sum += row[j];
+  }
+  return row.map((v) => v / sum);
+});
+
+/**
+ * Brickwall-Limiter mit Vorausschau und True-Peak-Erkennung: Der Ausgang ist um die Vorausschau verzögert, die Regelung
  * sieht jede Spitze also kommen und ist rechtzeitig unten. Gleitendes Minimum + gleitender
  * Mittelwert über dieselbe Länge garantieren, dass keine Spitze über die Decke kommt; die
  * Rücklaufzeit glättet nur nach oben. Ganz am Ende schneidet ein Clipper ab, was die
@@ -126,10 +144,14 @@ export class LimiterDsp {
   private gainTarget = 1;
   private gain = 1;
   private ceil = lin(-0.3);
+  /** Letzte 2 × LIMIT_TP_DELAY Eingangssamples je Kanal (Ringpuffer) für die Zwischenwerte */
+  private hl = new Float64Array(2 * LIMIT_TP_DELAY);
+  private hr = new Float64Array(2 * LIMIT_TP_DELAY);
+  private hPos = 0;
 
   constructor(sr: number) {
     this.len = Math.max(1, Math.round(LIMIT_LOOKAHEAD * sr));
-    this.latency = this.len - 1;
+    this.latency = this.len - 1 + LIMIT_TP_DELAY;
     this.dl = new Float32Array(this.len);
     this.dr = new Float32Array(this.len);
     this.qv = new Float64Array(this.len + 1);
@@ -147,6 +169,9 @@ export class LimiterDsp {
   reset(): void {
     this.dl.fill(0);
     this.dr.fill(0);
+    this.hl.fill(0);
+    this.hr.fill(0);
+    this.hPos = 0;
     this.hb.fill(1);
     this.sum = this.len;
     this.qSize = 0;
@@ -156,17 +181,36 @@ export class LimiterDsp {
 
   /** Verarbeitet n Samples an Ort und Stelle. Liefert die größte Pegelreduktion in dB. */
   process(l: Float32Array, r: Float32Array, n = l.length): number {
-    const { len, dl, dr, qv, qt, hb, rel, ceil } = this;
+    const { len, dl, dr, qv, qt, hb, rel, ceil, hl, hr } = this;
     const cap = len + 1;
-    let { qHead, qSize, sum, g, t } = this;
+    const hw = hl.length;
+    const [t1, t2, t3] = TP_TAPS;
+    let { qHead, qSize, sum, g, t, hPos } = this;
     let gn = this.gain;
     const gStep = (this.gainTarget - gn) / n;
     let minG = 1;
     for (let i = 0; i < n; i++, t++) {
       gn += gStep;
-      const xl = l[i] * gn;
-      const xr = r[i] * gn;
-      const peak = Math.max(Math.abs(xl), Math.abs(xr));
+      // Eingang in den Verlauf; weiter verarbeitet wird das Sample von vor LIMIT_TP_DELAY Schritten,
+      // damit die Zwischenwerte bis dorthin (und ein Stück dahinter) schon berechenbar sind
+      hl[hPos] = l[i] * gn;
+      hr[hPos] = r[i] * gn;
+      hPos = (hPos + 1) % hw;
+      // hPos zeigt jetzt auf das älteste Sample: x[m-3] … x[m+4] mit m = hPos + 3
+      const xl = hl[(hPos + LIMIT_TP_DELAY - 1) % hw];
+      const xr = hr[(hPos + LIMIT_TP_DELAY - 1) % hw];
+      let peak = Math.max(Math.abs(xl), Math.abs(xr));
+      for (let ch = 0; ch < 2; ch++) {
+        const h = ch ? hr : hl;
+        let a = 0, b = 0, c = 0;
+        for (let j = 0; j < hw; j++) {
+          const v = h[(hPos + j) % hw];
+          a += v * t1[j];
+          b += v * t2[j];
+          c += v * t3[j];
+        }
+        peak = Math.max(peak, Math.abs(a), Math.abs(b), Math.abs(c));
+      }
       const req = peak > ceil ? ceil / peak : 1;
       // Gleitendes Minimum der benötigten Verstärkung über die letzten len Samples
       while (qSize > 0 && qv[(qHead + qSize - 1) % cap] >= req) qSize--;
@@ -206,6 +250,7 @@ export class LimiterDsp {
       const shift = this.t + n - t;
       for (let q = 0; q < qSize; q++) qt[(qHead + q) % cap] -= shift;
     }
+    this.hPos = hPos;
     this.qHead = qHead;
     this.qSize = qSize;
     this.sum = sum;

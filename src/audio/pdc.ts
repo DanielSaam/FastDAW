@@ -6,7 +6,7 @@
 // ist: eigene Laufzeit + Laufzeit der Routing-Ordner, durch die sie läuft + Ausgleich = Maximum.
 // Routing-Ordner selbst bekommen keinen Ausgleich, den tragen ihre Spuren. Live (engine.ts) und
 // beim Export (export.ts) gilt derselbe Plan. Reine Logik, alle Werte in Samples.
-import { LIMIT_LOOKAHEAD } from '../master';
+import { limiterLatency } from '../master';
 import { type Project, type Track, busChain, isBus } from '../model';
 import { rackLatency } from './fxrack';
 
@@ -43,9 +43,9 @@ export function planPdc(p: Pick<Project, 'tracks'>, active: readonly Track[]): P
   return { delays, max };
 }
 
-/** Laufzeit der Master-Sektion (Samples): Master-Rack und Vorausschau des Limiters. */
+/** Laufzeit der Master-Sektion (Samples): Master-Rack und Vorausschau des Limiters (inkl. True-Peak). */
 export function masterLatency(p: Pick<Project, 'master'>, sampleRate: number): number {
   let n = rackLatency(p.master.fx);
-  if (p.master.limiter.on) n += Math.max(1, Math.round(LIMIT_LOOKAHEAD * sampleRate)) - 1;
+  if (p.master.limiter.on) n += limiterLatency(sampleRate);
   return n;
 }

@@ -1,6 +1,6 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
 import { AudioEngine } from './audio/engine';
-import { download, encodeWav, renderMix, renderTrack } from './audio/export';
+import { type WavBits, download, encodeWav, renderMix, renderTrack } from './audio/export';
 import { type TrackDrop, dropProblem, moveTrack } from './order';
 import { type Clip, type Project, type Track, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, uid, visibleTracks } from './model';
 import { MAX_GROUPS, type TrackGroup, clipsInRange, groupLetter, linkedTracks, relativeDb } from './groups';
@@ -10,6 +10,7 @@ import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage
 import { type SessionInfo, copyName, mostRecent, uniqueName } from './sessions';
 import { requestPersistence } from './storage/persist';
 import { dropPeaks } from './audio/peaks';
+import { resampleBuffer } from './audio/resample';
 import { History } from './history';
 import { TakeSaver } from './recovery';
 import {
@@ -169,7 +170,10 @@ export class App {
       if (gen !== this.sessionGen) return;
       this.setStatus(`Lade Aufnahmen ${i + 1}/${ids.length}…`);
       try {
-        const buf = await db.loadAudio(id);
+        let buf = await db.loadAudio(id);
+        // Auf einem Gerät mit anderer Abtastrate entstanden: einmal sauber umrechnen, sonst
+        // interpoliert der Browser beim Abspielen nur linear (dumpfe Höhen, Verzerrungen)
+        if (buf && buf.sampleRate !== this.engine.ctx.sampleRate) buf = await resampleBuffer(buf, this.engine.ctx.sampleRate);
         if (gen !== this.sessionGen) return;
         if (buf) this.engine.buffers.set(id, buf);
         else missing++;
@@ -1533,6 +1537,16 @@ export class App {
     this.setStatus(`Backup gespeichert: ${name} (${(blob.size / 1024 / 1024).toFixed(1)} MB)`);
   }
 
+  /** Exportformat für Bounce to Disk; gilt für alle Sessions (localStorage), nicht rückgängig zu machen */
+  get wavBits(): WavBits {
+    const v = Number(localStorage.getItem('fastdaw.wavBits'));
+    return v === 24 || v === 32 ? v : 16;
+  }
+
+  set wavBits(bits: WavBits) {
+    localStorage.setItem('fastdaw.wavBits', String(bits));
+  }
+
   async exportWav(): Promise<void> {
     if (!this.project.tracks.some((t) => t.clips.length)) {
       this.setStatus('Nichts zu exportieren');
@@ -1541,8 +1555,9 @@ export class App {
     this.setStatus('Bounce to Disk…', true);
     const mix = await renderMix(this.project, this.engine.buffers, this.engine.ctx.sampleRate);
     const name = safeName(this.project.name || 'mix');
-    download(encodeWav(mix), `${name}.wav`);
-    this.setStatus(`Exportiert: ${name}.wav`);
+    const bits = this.wavBits;
+    download(encodeWav(mix, { bits }), `${name}.wav`);
+    this.setStatus(`Exportiert: ${name}.wav (${bits === 32 ? '32 Bit Float' : `${bits} Bit`})`);
   }
 
   // ---------- Sessions (Projektverwaltung) ----------
@@ -1684,7 +1699,8 @@ export class App {
     this.setStatus(`Lese ${file.name}…`, true);
     const { project, audio } = await decodeBackup(file);
     const buffers = new Map<string, AudioBuffer>();
-    for (const a of audio) buffers.set(a.id, db.toAudioBuffer(a));
+    const rate = this.engine.ctx.sampleRate;
+    for (const a of audio) buffers.set(a.id, await resampleBuffer(db.toAudioBuffer(a), rate));
     // Erst die Aufnahmen schreiben, dann die Session, die auf sie verweist
     for (const a of audio) await db.saveAudioData(a);
     this.legacyStereo = legacyStereoIds(project);
