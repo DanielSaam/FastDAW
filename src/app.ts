@@ -1,7 +1,8 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
 import { AudioEngine } from './audio/engine';
-import { download, encodeWav, renderMix } from './audio/export';
-import { type Clip, type Project, type Track, MAX_TRACKS, TRACK_WARN, createProject, createTrack, nextTrackIndex, normalizeProject, uid } from './model';
+import { download, encodeWav, renderMix, renderTrack } from './audio/export';
+import { type Clip, type Project, type Track, MAX_TRACKS, TRACK_WARN, createProject, createTrack, inferStereo, legacyStereoIds, nextTrackIndex, normalizeProject, uid, visibleTracks } from './model';
+import { bounceTarget, suffixName } from './bounce';
 import * as db from './storage/db';
 import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
 import { type SessionInfo, copyName, mostRecent, uniqueName } from './sessions';
@@ -96,6 +97,7 @@ export class App {
     try {
       const saved = await db.loadLastProject();
       if (saved) {
+        this.legacyStereo = legacyStereoIds(saved);
         this.project = normalizeProject(saved);
         this.lastSaved = JSON.stringify(this.project);
         await db.setLastProject(this.project.id);
@@ -105,7 +107,7 @@ export class App {
     } catch (e) {
       console.warn('Session konnte nicht geladen werden', e);
     }
-    this.ui.selectedTrackId = this.project.tracks[0]?.id ?? null;
+    this.ui.selectedTrackId = visibleTracks(this.project)[0]?.id ?? null;
     this.history.reset(this.project);
     this.engine.sync(this.project);
     // Bus-Kompressor und Limiter (AudioWorklet) nachladen; bis dahin ist der Master durchgeschaltet
@@ -120,7 +122,7 @@ export class App {
    */
   async loadAudio(): Promise<void> {
     const ids = [...referencedIds(this.project)].filter((id) => !this.engine.buffers.has(id));
-    if (!ids.length) return;
+    if (!ids.length) return this.applyLegacyStereo();
     this.loading = true;
     const gen = this.sessionGen;
     let missing = 0;
@@ -140,6 +142,24 @@ export class App {
     }
     this.loading = false;
     this.setStatus(missing ? `${missing} Aufnahme(n) fehlen im Speicher` : '');
+    this.applyLegacyStereo();
+  }
+
+  /** Spuren aus Sessions vor den Stereo-Spuren, deren Stereo-Status die Aufnahmen entscheiden */
+  private legacyStereo: string[] = [];
+
+  /**
+   * Alte Sessions spielten Stereo-Dateien schon in Stereo ab: Spuren mit Stereo-Clips werden
+   * darum beim ersten Laden zu Stereo-Spuren, damit nichts anders klingt. Kein Undo-Schritt.
+   */
+  private applyLegacyStereo(): void {
+    const ids = this.legacyStereo;
+    this.legacyStereo = [];
+    if (!ids.length) return;
+    if (inferStereo(this.project, ids, (id) => this.engine.buffers.get(id)?.numberOfChannels)) {
+      this.history.reset(this.project);
+      this.changed(true, false);
+    }
   }
 
   persisted = false;
@@ -246,7 +266,8 @@ export class App {
     if (!p) return this.setStatus(dir < 0 ? 'Nichts rückgängig zu machen' : 'Nichts zu wiederholen');
     const loopBefore = JSON.stringify(this.project.loop);
     this.project = p;
-    if (!this.track(this.ui.selectedTrackId)) this.ui.selectedTrackId = p.tracks[0]?.id ?? null;
+    const sel = this.track(this.ui.selectedTrackId);
+    if (!sel || sel.hidden) this.ui.selectedTrackId = visibleTracks(p)[0]?.id ?? null;
     if (!this.findClip(this.ui.selectedClipId)) this.ui.selectedClipId = null;
     if (JSON.stringify(p.loop) !== loopBefore) this.replay();
     this.status = '';
@@ -671,15 +692,17 @@ export class App {
       this.recordTo = punch ? punch.end : Infinity;
       // Punch-In läuft immer mit einem Takt Vorlauf, den man schon hört
       const preRoll = punch || this.project.countIn ? 1 : 0;
-      await this.engine.startRecording(this.project, this.recordFrom, preRoll, this.project.countIn);
+      await this.engine.startRecording(this.project, this.recordFrom, preRoll, this.project.countIn, armed.stereo ? 2 : 1);
       this.lockScreen(true);
+      // Stereo-Spur, aber der Eingang liefert nur einen Kanal: mono auf beide Seiten
+      const monoNote = armed.stereo && !this.engine.micStereo ? ' (Eingang nur mono)' : '';
       if (punch) {
-        this.setStatus(`Punch-In auf ${armed.name}: Takt ${this.barAt(punch.start)}–${this.barAt(punch.end)}`, true);
+        this.setStatus(`Punch-In auf ${armed.name}: Takt ${this.barAt(punch.start)}–${this.barAt(punch.end)}${monoNote}`, true);
         // Am Ende des Bereichs automatisch stoppen
         this.punchTimer = window.setInterval(() => {
           if (this.engine.position() >= this.recordTo + 0.05) void this.stop();
         }, 30);
-      } else this.setStatus(`Aufnahme auf ${armed.name}…`, true);
+      } else this.setStatus(`Aufnahme auf ${armed.name}${monoNote}…`, true);
     } catch (e) {
       console.error(e);
       this.setStatus('Kein Mikrofonzugriff: ' + (e as Error).message);
@@ -724,9 +747,9 @@ export class App {
     if (this.engine.recording) return;
     // Mono-Aufnahme: immer nur eine Spur scharf
     for (const t of this.project.tracks) t.armed = t.id === trackId ? !t.armed : false;
-    const anyArmed = this.project.tracks.some((t) => t.armed);
-    if (anyArmed) {
-      this.engine.resume().then(() => this.engine.openMic()).catch((e) => this.setStatus('Kein Mikrofonzugriff: ' + e.message));
+    const armed = this.project.tracks.find((t) => t.armed);
+    if (armed) {
+      this.engine.resume().then(() => this.engine.openMic(armed.stereo ? 2 : 1)).catch((e) => this.setStatus('Kein Mikrofonzugriff: ' + e.message));
     }
     // structural: Das Edit-Fenster zeichnet die Spurköpfe (R/S/M) nur bei strukturellen Änderungen neu
     this.changed(true);
@@ -743,13 +766,16 @@ export class App {
 
   // ---------- Spuren ----------
 
-  addTrack(): Track | null {
+  /** Neue Spur, mono oder stereo. after: direkt hinter dieser Spur einfügen, sonst am Ende. */
+  addTrack(stereo = false, after?: Track): Track | null {
     if (this.project.tracks.length >= MAX_TRACKS) {
       this.setStatus(`Maximal ${MAX_TRACKS} Spuren`);
       return null;
     }
-    const t = createTrack(nextTrackIndex(this.project.tracks));
-    this.project.tracks.push(t);
+    const t = createTrack(nextTrackIndex(this.project.tracks), stereo);
+    const i = after ? this.project.tracks.indexOf(after) : -1;
+    if (i >= 0) this.project.tracks.splice(i + 1, 0, t);
+    else this.project.tracks.push(t);
     this.ui.selectedTrackId = t.id;
     const n = this.project.tracks.length;
     // Weiche Grenze: nur ein Hinweis, die Spur wird trotzdem angelegt
@@ -770,12 +796,131 @@ export class App {
     if (i < 0) return false;
     this.project.tracks.splice(i, 1);
     if (this.ui.selectedTrackId === id) {
-      this.ui.selectedTrackId = this.project.tracks[Math.min(i, this.project.tracks.length - 1)]?.id ?? null;
+      const rest = this.project.tracks.slice(i).concat(this.project.tracks.slice(0, i).reverse());
+      this.ui.selectedTrackId = rest.find((t) => !t.hidden)?.id ?? null;
     }
     if (this.ui.selectedClipId && !this.findClip(this.ui.selectedClipId)) this.ui.selectedClipId = null;
     this.changed(true);
     this.pruneAudio();
     return true;
+  }
+
+  /** Spur auf mono oder stereo umstellen (wie das Umstecken auf einen Stereo-Kanalzug). */
+  setTrackStereo(id: string, stereo: boolean): void {
+    const t = this.track(id);
+    if (!t || t.stereo === stereo) return;
+    if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
+    t.stereo = stereo;
+    if (t.armed) void this.engine.openMic(stereo ? 2 : 1).catch(() => {});
+    this.setStatus(`${t.name}: ${stereo ? 'Stereo-Spur, Pan wirkt als Balance' : 'Mono-Spur, Stereo-Clips werden zusammengemischt'}`);
+    this.changed(true);
+  }
+
+  /** Ausgeblendete Spuren (inaktiv) */
+  get hiddenTracks(): Track[] {
+    return this.project.tracks.filter((t) => t.hidden);
+  }
+
+  /** Spur ausblenden und inaktiv schalten: rechnet nicht mehr, bleibt aber in der Session. */
+  hideTrack(id: string): void {
+    const t = this.track(id);
+    if (!t || t.hidden) return;
+    if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
+    if (visibleTracks(this.project).length <= 1) return this.setStatus('Die letzte sichtbare Spur bleibt stehen');
+    this.deactivate(t);
+    if (this.ui.selectedTrackId === id) this.ui.selectedTrackId = visibleTracks(this.project)[0]?.id ?? null;
+    if (this.ui.selectedClipId && this.findClip(this.ui.selectedClipId)?.track === t) this.ui.selectedClipId = null;
+    this.setStatus(`${t.name} ausgeblendet (inaktiv)`);
+    this.changed(true);
+  }
+
+  private deactivate(t: Track): void {
+    t.hidden = true;
+    t.solo = false;
+    t.armed = false;
+    delete this.ui.autoView[t.id];
+  }
+
+  showTrack(id: string): void {
+    const t = this.track(id);
+    if (!t || !t.hidden) return;
+    t.hidden = false;
+    this.ui.selectedTrackId = t.id;
+    this.setStatus(`${t.name} wieder eingeblendet${t.mute ? ' (stumm)' : ''}`);
+    this.changed(true);
+  }
+
+  /** Läuft gerade ein Bounce in Place? */
+  bouncing = false;
+
+  /**
+   * Bounce in Place: rendert die Spur mit allen Effekten (offline, schneller als Echtzeit) zu
+   * einem neuen Clip. target 'new' legt dafür eine neue Spur direkt darunter an; 'same' setzt
+   * das Ergebnis an die Stelle der Spur (Name, Sends, Platz im Mixer bleiben) und legt das
+   * Original als Kopie darunter. Das Original bleibt stumm oder wird ausgeblendet (inaktiv),
+   * so spart der Bounce Rechenzeit und lässt sich jederzeit zurückholen. Ein Undo-Schritt.
+   */
+  async bounceTrack(id: string, opts: { postFader: boolean; target: 'new' | 'same'; original: 'mute' | 'hide' }): Promise<Track | null> {
+    const t = this.track(id);
+    if (!t || !t.clips.length) {
+      this.setStatus('Die Spur hat keine Clips');
+      return null;
+    }
+    if (this.engine.recording || this.bouncing) {
+      this.setStatus('Gerade nicht möglich');
+      return null;
+    }
+    if (this.loading) {
+      this.setStatus('Aufnahmen werden noch geladen…');
+      return null;
+    }
+    if (this.project.tracks.length >= MAX_TRACKS) {
+      this.setStatus(`Maximal ${MAX_TRACKS} Spuren`);
+      return null;
+    }
+    this.bouncing = true;
+    this.setStatus(`Bounce in Place: ${t.name}…`, true);
+    try {
+      const res = await renderTrack(this.project, t, this.engine.buffers, this.engine.ctx.sampleRate, { postFader: opts.postFader });
+      if (!res) return null;
+      // Die Spur kann sich während des Renderns geändert haben (Undo, gelöscht)
+      const src = this.track(id);
+      if (!src) return null;
+      const bufferId = uid();
+      this.engine.buffers.set(bufferId, res.buffer);
+      await db.saveAudio(bufferId, res.buffer);
+      void this.ensurePersistent();
+      const bounced = bounceTarget(src, bufferId, res.buffer, res.start, opts.postFader);
+      const original: Track = JSON.parse(JSON.stringify(src));
+      let shown: Track;
+      let orig: Track;
+      if (opts.target === 'same') {
+        // Ergebnis übernimmt die Spur (ID, Platz, Sends), das Original wandert als Kopie darunter
+        orig = { ...original, id: uid(), name: suffixName(src.name, 'ORIG'), armed: false };
+        shown = Object.assign(src, { ...bounced, id: src.id, name: src.name });
+      } else {
+        orig = src;
+        shown = { ...bounced, id: uid(), name: suffixName(src.name, 'BNC') };
+      }
+      const at = this.project.tracks.indexOf(src);
+      if (opts.target === 'same') this.project.tracks.splice(at + 1, 0, orig);
+      else this.project.tracks.splice(at + 1, 0, shown);
+      orig.mute = true;
+      orig.solo = false;
+      orig.armed = false;
+      if (opts.original === 'hide') this.deactivate(orig);
+      this.ui.selectedTrackId = shown.id;
+      this.ui.selectedClipId = shown.clips[0]?.id ?? null;
+      this.setStatus(`Bounce fertig: ${shown.name}${res.buffer.numberOfChannels === 2 ? ' (stereo)' : ''}, Original ${opts.original === 'hide' ? 'ausgeblendet' : 'stumm'}`);
+      this.changed(true);
+      return shown;
+    } catch (e) {
+      console.error(e);
+      this.setStatus('Bounce fehlgeschlagen: ' + (e as Error).message);
+      return null;
+    } finally {
+      this.bouncing = false;
+    }
   }
 
   // ---------- Clips ----------
@@ -898,7 +1043,8 @@ export class App {
     await this.engine.resume();
     // Ein Import ist ein Undo-Schritt, auch wenn er mehrere Dateien und neue Spuren umfasst
     this.holdHistory();
-    let track: Track | undefined | null = this.track(this.ui.selectedTrackId) ?? this.project.tracks[0];
+    const sel = this.track(this.ui.selectedTrackId);
+    let track: Track | undefined | null = sel && !sel.hidden ? sel : visibleTracks(this.project)[0];
     for (const file of Array.from(files)) {
       if (!track) {
         track = this.addTrack();
@@ -907,6 +1053,16 @@ export class App {
       try {
         this.setStatus(`Importiere ${file.name}…`, true);
         const buf = await this.engine.ctx.decodeAudioData(await file.arrayBuffer());
+        // Stereo-Datei: beide Kanäle behalten. Eine leere Mono-Spur wird zur Stereo-Spur, sonst
+        // kommt die Datei auf eine neue Stereo-Spur direkt dahinter (wie Pro Tools beim Import).
+        if (buf.numberOfChannels >= 2 && !track.stereo) {
+          if (!track.clips.length) track.stereo = true;
+          else {
+            const st = this.addTrack(true, track);
+            if (!st) break;
+            track = st;
+          }
+        }
         const id = uid();
         this.engine.buffers.set(id, buf);
         await db.saveAudio(id, buf);
@@ -922,7 +1078,7 @@ export class App {
       }
       // Bei mehreren Dateien auf die jeweils nächste Spur legen
       const idx = this.project.tracks.indexOf(track!);
-      track = this.project.tracks[idx + 1];
+      track = this.project.tracks.slice(idx + 1).find((t) => !t.hidden);
     }
     void this.ensurePersistent();
     this.changed(true);
@@ -1001,7 +1157,7 @@ export class App {
     dropPeaks(new Set(this.engine.buffers.keys()));
     this.ui.cursor = 0;
     this.ui.selectedClipId = null;
-    this.ui.selectedTrackId = p.tracks[0]?.id ?? null;
+    this.ui.selectedTrackId = visibleTracks(p)[0]?.id ?? null;
     this.ui.autoView = {};
     this.history.reset(p);
     this.historyDirty = false;
@@ -1023,6 +1179,7 @@ export class App {
     if (!(await this.leaveSession())) return;
     const stored = await db.loadProject(id);
     if (!stored) return this.setStatus('Session nicht gefunden');
+    this.legacyStereo = legacyStereoIds(stored);
     await this.enterSession(normalizeProject(stored), false);
     this.setStatus(`Session geöffnet: ${this.project.name}`);
   }
@@ -1078,7 +1235,10 @@ export class App {
       const next = mostRecent(await db.listSessions(), id);
       const stored = next && (await db.loadProject(next.id));
       await db.deleteProject(id);
-      if (stored) await this.enterSession(normalizeProject(stored), false);
+      if (stored) {
+        this.legacyStereo = legacyStereoIds(stored);
+        await this.enterSession(normalizeProject(stored), false);
+      }
       else await this.enterSession(createProject(), true);
     } else {
       await db.deleteProject(id);
@@ -1095,6 +1255,7 @@ export class App {
     for (const a of audio) buffers.set(a.id, db.toAudioBuffer(a));
     // Erst die Aufnahmen schreiben, dann die Session, die auf sie verweist
     for (const a of audio) await db.saveAudioData(a);
+    this.legacyStereo = legacyStereoIds(project);
     const restored: Project = normalizeProject(project);
     // Dieselbe Session existiert noch (Backup vom eigenen Gerät): als eigene Kopie anlegen
     if (await db.hasProject(restored.id)) restored.id = uid();

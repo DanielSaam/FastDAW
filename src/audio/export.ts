@@ -8,8 +8,148 @@ import { MasterChain, loadMasterDsp } from './masterchain';
 import { AUTO_PARAMS, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
 import { clipVoice } from './clipgain';
 import { clipGainDb, trackFades } from '../fades';
-import { type Project, projectLength } from '../model';
+import { type Project, type Track, projectLength } from '../model';
+import { rackTail } from '../fx/registry';
 import { scheduleLane } from './automation';
+import { TrackPanner, channelInput } from './panner';
+
+/**
+ * Fader-Sektion einer Spur wie live: Mute-Automation, Fader, Pan bzw. Balance und (mit returns)
+ * die AUX-Sends. Automation läuft sample-genau; `from` ist die Timeline-Position bei Kontextzeit 0.
+ * Liefert den Eingang (hinter dem FX-Rack).
+ */
+function postFader(ctx: BaseAudioContext, t: Track, dest: AudioNode, from: number, returns: AudioNode[] | null): AudioNode {
+  const fader = ctx.createGain();
+  const pan = new TrackPanner(ctx, t.stereo);
+  // Mute-Automation sitzt wie live vor Fader und PRE-Abgriff
+  const amute = ctx.createGain();
+  amute.connect(fader).connect(pan.input);
+  pan.output.connect(dest);
+  // Sends wie live; automatisierte Sends bleiben eingesteckt, solange ihre Linie irgendwo offen ist.
+  // Stumme Kanäle sind vorher aussortiert, der PRE-Abgriff braucht hier kein eigenes Mute.
+  const sends = returns ? new ChannelSends(ctx, amute, pan.output, returns) : null;
+  sends?.apply(t.sends, false, {
+    level: SEND_PARAMS.map((sp) => autoOn(t, sp)),
+    open: SEND_PARAMS.map((_, i) => sendLive(t, i)),
+  });
+  const targets: Partial<Record<(typeof AUTO_PARAMS)[number], AudioParam>> = { volume: fader.gain, pan: pan.param, mute: amute.gain };
+  if (sends) {
+    targets.sendA = sends.param(0);
+    targets.sendB = sends.param(1);
+  }
+  // Automation (READ, TOUCH, …) ab `from`, sonst die statischen Werte
+  for (const param of AUTO_PARAMS) {
+    const target = targets[param];
+    if (!target) continue;
+    if (autoOn(t, param)) scheduleLane(target, t.auto[param], param, 0, from, Infinity);
+    else target.value = audioValue(param, param === 'mute' ? 0 : staticValue(t, param));
+  }
+  return amute;
+}
+
+/**
+ * Clips und Kanalkette einer Spur (Eingang mono/stereo, EQ, Kompressor, FX-Rack) bis vor den
+ * Fader, in `out`. Clips ab Timeline-Position `from` liegen bei Kontextzeit 0.
+ */
+function trackSource(ctx: BaseAudioContext, p: Project, t: Track, buffers: Map<string, AudioBuffer>, out: AudioNode, from: number): void {
+  // Gleiche EQ-, Kompressor- und FX-Kette wie live, damit der Bounce genauso klingt
+  const input = channelInput(ctx, t.stereo);
+  const eq = new EqChain(ctx, t.eq);
+  const comp = new CompChain(ctx, t.comp);
+  const fx = new FxRack(ctx, t.fx);
+  wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
+  fx.setTempo(p.bpm);
+  fx.output.connect(out);
+  const fades = trackFades(t.clips);
+  for (const c of t.clips) {
+    const buf = buffers.get(c.bufferId);
+    if (!buf) continue;
+    // Nur der Teil ab `from`
+    const end = c.start + c.duration;
+    const skip = Math.max(0, from - c.start);
+    if (end <= c.start + skip) continue;
+    const src = ctx.createBufferSource();
+    src.buffer = buf;
+    const when = Math.max(0, c.start - from);
+    // Fades, Crossfades und Clip-Gain wie live
+    src.connect(clipVoice(ctx, input, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, end - c.start - skip).input);
+    src.start(when, c.offset + skip, end - c.start - skip);
+  }
+}
+
+/** Bereich einer Spur, den Bounce in Place rendert: erster bis letzter Clip. */
+export function trackSpan(t: Pick<Track, 'clips'>): { start: number; end: number } | null {
+  if (!t.clips.length) return null;
+  let start = Infinity, end = 0;
+  for (const c of t.clips) {
+    start = Math.min(start, c.start);
+    end = Math.max(end, c.start + c.duration);
+  }
+  return { start, end };
+}
+
+export interface BounceOptions {
+  /** true: mit Fader, Pan/Balance und deren Automation; false: direkt hinter dem FX-Rack */
+  postFader: boolean;
+}
+
+export interface BounceResult {
+  buffer: AudioBuffer;
+  /** Timeline-Position des ersten Samples */
+  start: number;
+}
+
+/**
+ * Bounce in Place: rendert eine Spur offline mit Clip-Gain, Fades, EQ, Kompressor und FX-Rack,
+ * auf Wunsch auch Fader und Pan samt Automation. Sends und Master gehören nicht dazu. Der
+ * Ausklang der Effekte (Hall, Echo) wird angehängt. Ein Mono-Ergebnis (beide Seiten gleich)
+ * wird als einkanaliger Buffer geliefert, das spart Speicher.
+ */
+export async function renderTrack(p: Project, t: Track, buffers: Map<string, AudioBuffer>, sampleRate: number, opts: BounceOptions): Promise<BounceResult | null> {
+  const span = trackSpan(t);
+  if (!span) return null;
+  const tail = rackTail(t.fx, p.bpm);
+  const length = Math.max(1, Math.ceil((span.end - span.start + tail) * sampleRate));
+  const ctx = new OfflineAudioContext(2, length, sampleRate);
+  const out = opts.postFader ? postFader(ctx, t, ctx.destination, span.start, null) : ctx.destination;
+  trackSource(ctx, p, t, buffers, out, span.start);
+  const rendered = await ctx.startRendering();
+  return { buffer: compact(rendered, Math.ceil((span.end - span.start) * sampleRate)), start: span.start };
+}
+
+/** Sind beide Seiten gleich (z. B. Mono-Spur pre Fader ohne Stereo-Effekt), reicht ein Kanal. */
+export function isDualMono(chans: readonly Float32Array[]): boolean {
+  if (chans.length < 2) return true;
+  const [l, r] = chans;
+  for (let i = 0; i < l.length; i++) if (Math.abs(l[i] - r[i]) > 1e-6) return false;
+  return true;
+}
+
+/** Länge ohne die Stille am Ende des Ausklangs (nie kürzer als `keep` Samples). */
+export function tailLength(chans: readonly Float32Array[], keep: number, silent = 1e-5): number {
+  const len = chans[0]?.length ?? 0;
+  let last = Math.min(keep, len);
+  for (const d of chans) {
+    for (let i = len - 1; i >= last; i--) {
+      if (Math.abs(d[i]) > silent) {
+        last = i + 1;
+        break;
+      }
+    }
+  }
+  return Math.max(1, last);
+}
+
+/** Ergebnis eines Bounce verdichten: Mono, wenn beide Seiten gleich sind, Stille am Ende weg. */
+function compact(buf: AudioBuffer, keep: number): AudioBuffer {
+  let chans = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
+  if (isDualMono(chans)) chans = chans.slice(0, 1);
+  const length = tailLength(chans, keep);
+  if (length === buf.length && chans.length === buf.numberOfChannels) return buf;
+  const out = new AudioBuffer({ length, numberOfChannels: chans.length, sampleRate: buf.sampleRate });
+  chans.forEach((d, c) => out.copyToChannel(d.subarray(0, length), c));
+  return out;
+}
 
 export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, sampleRate: number): Promise<AudioBuffer> {
   const length = Math.max(1, Math.ceil((projectLength(p) + 0.5 + mixTail(p)) * sampleRate));
@@ -28,42 +168,8 @@ export async function renderMix(p: Project, buffers: Map<string, AudioBuffer>, s
   });
   for (const t of p.tracks) {
     if (!audibleStatic(p, t)) continue;
-    const fader = ctx.createGain();
-    const pan = ctx.createStereoPanner();
-    // Mute-Automation sitzt wie live vor Fader und PRE-Abgriff
-    const amute = ctx.createGain();
-    amute.connect(fader).connect(pan).connect(master);
-    // Sends wie live; automatisierte Sends bleiben eingesteckt, solange ihre Linie irgendwo offen ist.
-    // Stumme Kanäle sind oben schon aussortiert, der PRE-Abgriff braucht hier kein eigenes Mute.
-    const sends = new ChannelSends(ctx, amute, pan, returns.map((r) => r.input));
-    sends.apply(t.sends, false, {
-      level: SEND_PARAMS.map((sp) => autoOn(t, sp)),
-      open: SEND_PARAMS.map((_, i) => sendLive(t, i)),
-    });
-    // Automation (READ, TOUCH, …) sample-genau ab Zeit 0, sonst die statischen Werte
-    const targets = { volume: fader.gain, pan: pan.pan, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
-    for (const param of AUTO_PARAMS) {
-      if (autoOn(t, param)) scheduleLane(targets[param], t.auto[param], param, 0, 0, Infinity);
-      else targets[param].value = audioValue(param, param === 'mute' ? 0 : staticValue(t, param));
-    }
-    // Gleiche EQ-, Kompressor- und FX-Kette wie live, damit der Bounce genauso klingt
-    const input = ctx.createGain();
-    const eq = new EqChain(ctx, t.eq);
-    const comp = new CompChain(ctx, t.comp);
-    const fx = new FxRack(ctx, t.fx);
-    wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
-    fx.setTempo(p.bpm);
-    fx.output.connect(amute);
-    const fades = trackFades(t.clips);
-    for (const c of t.clips) {
-      const buf = buffers.get(c.bufferId);
-      if (!buf) continue;
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      // Fades, Crossfades und Clip-Gain wie live
-      src.connect(clipVoice(ctx, input, fades.get(c.id)!, c.duration, clipGainDb(c), c.start, 0, c.duration).input);
-      src.start(c.start, c.offset, c.duration);
-    }
+    const out = postFader(ctx, t, master, 0, returns.map((r) => r.input));
+    trackSource(ctx, p, t, buffers, out, 0);
   }
   return ctx.startRendering();
 }

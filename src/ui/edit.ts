@@ -11,7 +11,8 @@ import { activeUnits } from '../fx/registry';
 import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
 import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
-import { dbToGain } from '../model';
+import { dbToGain, visibleTracks } from '../model';
+import { chooseNewTrack, hiddenMenu, trackMenu } from './trackmenu';
 import { GRID_VALUES, type GridLine, formatBBT, gridLines } from '../grid';
 import { MAX_REPEAT } from '../clips';
 
@@ -124,7 +125,7 @@ export class EditWindow {
   private trackAt(clientY: number): Track | undefined {
     const r = this.lanes.getBoundingClientRect();
     const i = Math.floor((clientY - r.top) / this.trackH);
-    return this.app.project.tracks[i];
+    return visibleTracks(this.app.project)[i];
   }
 
   render(): void {
@@ -134,19 +135,31 @@ export class EditWindow {
     this.content.style.width = `${HEADER_W + total}px`;
     // Spurhöhe so wählen, dass 4 Spuren den Bildschirm füllen, aber nie zu klein für Finger
     const avail = this.scroller.clientHeight - RULER_H;
-    this.trackH = Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, project.tracks.length))));
+    const shown = visibleTracks(project);
+    this.trackH = Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, shown.length))));
     this.lanes.innerHTML = '';
-    project.tracks.forEach((t, i) => this.lanes.append(this.renderTrack(t, i)));
+    shown.forEach((t, i) => this.lanes.append(this.renderTrack(t, i)));
     const add = document.createElement('button');
     add.className = 'add-track hw-flat';
     add.textContent = '+ Neue Spur';
-    add.onclick = () => {
+    add.onclick = async () => {
       // Flag vorher setzen: addTrack rendert sofort neu
       this.scrollToEnd = true;
-      if (!this.app.addTrack()) this.scrollToEnd = false;
+      if (!(await chooseNewTrack(this.app, add))) this.scrollToEnd = false;
     };
     add.style.width = `${HEADER_W}px`;
     this.lanes.append(add);
+    const hidden = project.tracks.length - shown.length;
+    if (hidden) {
+      // Ausgeblendete Spuren (z. B. Originale nach Bounce in Place): antippen zum Einblenden
+      const hb = document.createElement('button');
+      hb.className = 'add-track hidden-tracks hw-flat';
+      hb.textContent = `${hidden} ausgeblendet`;
+      hb.title = 'Ausgeblendete (inaktive) Spuren wieder einblenden';
+      hb.style.width = `${HEADER_W}px`;
+      hb.onclick = () => void hiddenMenu(this.app, hb);
+      this.lanes.append(hb);
+    }
     if (this.scrollToEnd) {
       this.scrollToEnd = false;
       // Neue Spur sichtbar machen (bei vielen Spuren liegt sie unterhalb des Bildschirms)
@@ -219,7 +232,7 @@ export class EditWindow {
     head.innerHTML = `<div class="th-color"></div>
       <div class="th-main">
         <div class="th-top">
-          <div class="th-name"><b>${index + 1}</b> ${escapeHtml(t.name)}</div>
+          <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Bounce in Place, Ausblenden"><b>${index + 1}</b>${t.stereo ? '<i class="th-st">ST</i>' : ''} ${escapeHtml(t.name)}</button>
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
           <button class="mini del" data-act="del" title="Spur löschen">✕</button>
         </div>
@@ -251,6 +264,9 @@ export class EditWindow {
         this.onFx(t.id);
       } else if (act === 'del') {
         void confirmRemoveTrack(this.app, t.id);
+      } else if (act === 'menu') {
+        this.app.ui.selectedTrackId = t.id;
+        void trackMenu(this.app, e.target as HTMLElement, t.id);
       } else {
         this.app.ui.selectedTrackId = t.id;
         this.app.emit(true);
@@ -813,14 +829,14 @@ export class EditWindow {
     }
     if (this.app.automationWriting) this.drawAutomation();
     // Nur die Meter der sichtbaren Spuren zeichnen (bei vielen Spuren liegt der Rest außerhalb)
-    const tracks = this.app.project.tracks;
+    const tracks = visibleTracks(this.app.project);
     const top = this.scroller.scrollTop;
     const first = Math.max(0, Math.floor(top / this.trackH) - 1);
     const last = Math.min(tracks.length, Math.ceil((top + this.scroller.clientHeight) / this.trackH) + 1);
     for (let i = first; i < last; i++) {
       const t = tracks[i];
       const m = this.meters.get(t.id);
-      const a = t.armed && e.micOpen ? e.inputMeter : e.meterFor(t.id) ?? null;
+      const a = t.armed && e.micOpen ? e.inputMeters() : e.metersFor(t.id) ?? null;
       m?.update(a, dt);
       // M-Taste folgt der Mute-Automation
       if (playing && t.auto.mute.length) {
