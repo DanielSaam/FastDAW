@@ -4,6 +4,7 @@ import { download, encodeWav, renderMix } from './audio/export';
 import { type Clip, type Project, type Track, MAX_TRACKS, TRACK_WARN, createProject, createTrack, nextTrackIndex, normalizeProject, uid } from './model';
 import * as db from './storage/db';
 import { BACKUP_EXT, decodeBackup, encodeBackup, referencedIds } from './storage/backup';
+import { type SessionInfo, copyName, mostRecent, uniqueName } from './sessions';
 import { requestPersistence } from './storage/persist';
 import { dropPeaks } from './audio/peaks';
 import { History } from './history';
@@ -92,7 +93,13 @@ export class App {
   async init(): Promise<void> {
     try {
       const saved = await db.loadLastProject();
-      if (saved) this.project = normalizeProject(saved);
+      if (saved) {
+        this.project = normalizeProject(saved);
+        this.lastSaved = JSON.stringify(this.project);
+        await db.setLastProject(this.project.id);
+      }
+      // Auch eine frische Session gleich speichern, damit sie im Session-Browser steht
+      else await this.save();
     } catch (e) {
       console.warn('Session konnte nicht geladen werden', e);
     }
@@ -113,11 +120,14 @@ export class App {
     const ids = [...referencedIds(this.project)].filter((id) => !this.engine.buffers.has(id));
     if (!ids.length) return;
     this.loading = true;
+    const gen = this.sessionGen;
     let missing = 0;
     for (const [i, id] of ids.entries()) {
+      if (gen !== this.sessionGen) return;
       this.setStatus(`Lade Aufnahmen ${i + 1}/${ids.length}…`);
       try {
         const buf = await db.loadAudio(id);
+        if (gen !== this.sessionGen) return;
         if (buf) this.engine.buffers.set(id, buf);
         else missing++;
       } catch (e) {
@@ -162,9 +172,17 @@ export class App {
     this.saveTimer = window.setTimeout(() => this.save(), 600);
   }
 
+  /** Zuletzt gespeicherter Stand: Unverändertes wird nicht neu geschrieben (Datum im Session-Browser bleibt). */
+  private lastSaved = '';
+
   async save(): Promise<void> {
+    if (this.saveTimer !== null) clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    const json = JSON.stringify(this.project);
+    if (json === this.lastSaved) return;
     try {
       await db.saveProject(this.project);
+      this.lastSaved = json;
     } catch (e) {
       console.warn('Speichern fehlgeschlagen', e);
     }
@@ -923,32 +941,6 @@ export class App {
     this.setStatus(`Backup gespeichert: ${name} (${(blob.size / 1024 / 1024).toFixed(1)} MB)`);
   }
 
-  /** Ersetzt die aktuelle Session durch ein Backup. Wirft bei ungültiger Datei. */
-  async importBackup(file: File): Promise<void> {
-    if (this.engine.playing) await this.stop();
-    this.setStatus(`Lese ${file.name}…`);
-    const { project, audio } = await decodeBackup(file);
-    const buffers = new Map<string, AudioBuffer>();
-    for (const a of audio) buffers.set(a.id, db.toAudioBuffer(a));
-    // Erst alles Neue schreiben, dann das Alte aufräumen: bricht etwas ab, bleibt die alte Session lesbar
-    for (const a of audio) await db.saveAudioData(a);
-    const restored: Project = normalizeProject(project);
-    await db.saveProject(restored);
-    await db.deleteOtherProjects(restored.id);
-    await db.pruneAudio(referencedIds(restored));
-    this.engine.buffers.clear();
-    dropPeaks(new Set(buffers.keys()));
-    for (const [id, b] of buffers) this.engine.buffers.set(id, b);
-    this.project = restored;
-    this.ui.cursor = 0;
-    this.ui.selectedClipId = null;
-    this.ui.selectedTrackId = restored.tracks[0]?.id ?? null;
-    void this.ensurePersistent();
-    this.history.reset(restored);
-    this.status = `Backup geladen: ${restored.name}`;
-    this.changed(true);
-  }
-
   async exportWav(): Promise<void> {
     if (!this.project.tracks.some((t) => t.clips.length)) {
       this.setStatus('Nichts zu exportieren');
@@ -961,17 +953,148 @@ export class App {
     this.setStatus(`Exportiert: ${name}.wav`);
   }
 
-  async newSession(): Promise<void> {
+  // ---------- Sessions (Projektverwaltung) ----------
+
+  /** Zählt Session-Wechsel hoch, damit ein noch laufendes loadAudio() der alten Session abbricht. */
+  private sessionGen = 0;
+
+  async listSessions(): Promise<SessionInfo[]> {
+    await this.save();
+    return db.listSessions();
+  }
+
+  private async takenNames(except?: string): Promise<string[]> {
+    return (await db.listSessions()).filter((s) => s.id !== except).map((s) => s.name);
+  }
+
+  /** Vor jedem Wechsel: Transport anhalten und den aktuellen Stand sicher speichern. */
+  private async leaveSession(): Promise<boolean> {
+    if (this.engine.recording) {
+      this.setStatus('Während der Aufnahme nicht möglich');
+      return false;
+    }
     if (this.engine.playing) await this.stop();
-    await db.clearAll();
-    this.engine.buffers.clear();
-    dropPeaks(new Set());
-    this.project = createProject();
+    this.commitHistory();
+    await this.save();
+    return true;
+  }
+
+  /**
+   * Macht p zur offenen Session. buffers: Aufnahmen, die schon im Speicher sind (Rest wird aus
+   * IndexedDB nachgeladen). persist: Session ist neu und muss erst gespeichert werden.
+   */
+  private async enterSession(p: Project, persist: boolean, buffers?: Map<string, AudioBuffer>): Promise<void> {
+    this.sessionGen++;
+    this.loading = false;
+    this.project = p;
+    // Aufnahmen, die auch die neue Session benutzt (Duplikat), nicht neu laden
+    const ids = referencedIds(p);
+    for (const id of [...this.engine.buffers.keys()]) if (!ids.has(id)) this.engine.buffers.delete(id);
+    for (const [id, b] of buffers ?? []) this.engine.buffers.set(id, b);
+    dropPeaks(new Set(this.engine.buffers.keys()));
     this.ui.cursor = 0;
     this.ui.selectedClipId = null;
-    this.ui.selectedTrackId = this.project.tracks[0].id;
-    this.history.reset(this.project);
-    this.changed(true);
+    this.ui.selectedTrackId = p.tracks[0]?.id ?? null;
+    this.ui.autoView = {};
+    this.history.reset(p);
+    this.historyDirty = false;
+    if (persist) await this.save();
+    else {
+      this.lastSaved = JSON.stringify(p);
+      await db.setLastProject(p.id);
+    }
+    this.status = '';
+    this.engine.sync(p);
+    this.emit(true);
+    void this.loadAudio();
+    // Aufnahmen, die nur noch Undo-Stände der alten Session brauchten, freigeben
+    void db.pruneAudio(this.audioInUse()).catch(() => {});
+  }
+
+  async openSession(id: string): Promise<void> {
+    if (id === this.project.id) return;
+    if (!(await this.leaveSession())) return;
+    const stored = await db.loadProject(id);
+    if (!stored) return this.setStatus('Session nicht gefunden');
+    await this.enterSession(normalizeProject(stored), false);
+    this.setStatus(`Session geöffnet: ${this.project.name}`);
+  }
+
+  /** Legt eine leere Session an und öffnet sie. Die bisherige bleibt gespeichert. */
+  async newSession(name = 'Neue Session'): Promise<void> {
+    if (!(await this.leaveSession())) return;
+    const p = createProject();
+    p.name = uniqueName(name, await this.takenNames());
+    await this.enterSession(p, true);
+    this.setStatus(`Neue Session: ${p.name}`);
+  }
+
+  /** Speichern unter: Kopie der offenen Session anlegen und mit ihr weiterarbeiten (Aufnahmen werden geteilt). */
+  async saveSessionAs(name: string): Promise<void> {
+    if (!(await this.leaveSession())) return;
+    const copy: Project = normalizeProject(JSON.parse(JSON.stringify(this.project)));
+    copy.id = uid();
+    copy.name = uniqueName(name, await this.takenNames());
+    await this.enterSession(copy, true);
+    this.setStatus(`Gespeichert unter: ${copy.name}`);
+  }
+
+  /** Kopie einer Session anlegen, ohne sie zu öffnen. Gibt die neue Id zurück. */
+  async duplicateSession(id: string, name?: string): Promise<string | null> {
+    if (id === this.project.id) await this.save();
+    const src = await db.loadProject(id);
+    if (!src) return null;
+    const copy: Project = { ...src, id: uid() };
+    copy.name = uniqueName(name ?? copyName(src.name, []), await this.takenNames());
+    await db.saveProject(copy, { makeLast: false });
+    return copy.id;
+  }
+
+  async renameSession(id: string, name: string): Promise<void> {
+    const clean = name.trim().slice(0, 40);
+    if (!clean) return;
+    if (id === this.project.id) {
+      this.project.name = clean;
+      this.changed();
+      await this.save();
+    } else await db.renameProject(id, clean);
+  }
+
+  /**
+   * Löscht eine Session samt Aufnahmen, die keine andere Session benutzt. Ist es die offene,
+   * geht es mit der zuletzt gespeicherten weiter (oder einer neuen, leeren).
+   */
+  async deleteSession(id: string): Promise<void> {
+    if (id === this.project.id) {
+      if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
+      if (this.engine.playing) await this.stop();
+      const next = mostRecent(await db.listSessions(), id);
+      const stored = next && (await db.loadProject(next.id));
+      await db.deleteProject(id);
+      if (stored) await this.enterSession(normalizeProject(stored), false);
+      else await this.enterSession(createProject(), true);
+    } else {
+      await db.deleteProject(id);
+      await db.pruneAudio(this.audioInUse());
+    }
+  }
+
+  /** Legt aus einem Backup eine neue Session an und öffnet sie. Wirft bei ungültiger Datei. */
+  async importBackup(file: File): Promise<void> {
+    if (!(await this.leaveSession())) return;
+    this.setStatus(`Lese ${file.name}…`, true);
+    const { project, audio } = await decodeBackup(file);
+    const buffers = new Map<string, AudioBuffer>();
+    for (const a of audio) buffers.set(a.id, db.toAudioBuffer(a));
+    // Erst die Aufnahmen schreiben, dann die Session, die auf sie verweist
+    for (const a of audio) await db.saveAudioData(a);
+    const restored: Project = normalizeProject(project);
+    // Dieselbe Session existiert noch (Backup vom eigenen Gerät): als eigene Kopie anlegen
+    if (await db.hasProject(restored.id)) restored.id = uid();
+    restored.name = uniqueName(restored.name, await this.takenNames());
+    void this.ensurePersistent();
+    await this.enterSession(restored, true, buffers);
+    this.setStatus(`Backup geladen als Session „${restored.name}“`);
   }
 }
 

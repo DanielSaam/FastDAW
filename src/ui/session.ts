@@ -1,11 +1,14 @@
-// Session-Menü: Name, Tempo, Taktart, Import, Bounce, Latenzausgleich, neue Session.
+// Session-Menü: Sessions verwalten, Name, Tempo, Taktart, Import, Bounce, Latenzausgleich, Backup.
 import type { App } from '../app';
 import { formatBytes, storageStatus } from '../storage/persist';
+import { copyName } from '../sessions';
+import { SessionBrowser, askName } from './sessions';
 
 export class SessionPanel {
   readonly el: HTMLElement;
   private fileInput: HTMLInputElement;
   private backupInput: HTMLInputElement;
+  readonly browser: SessionBrowser;
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -13,6 +16,11 @@ export class SessionPanel {
     this.el.innerHTML = `
       <div class="panel">
         <div class="panel-title">SESSION <button class="panel-close" aria-label="Schließen">✕</button></div>
+        <div class="panel-row sess-row">
+          <button class="hw-flat" data-act="sessions">Sessions…</button>
+          <button class="hw-flat" data-act="new">Neu…</button>
+          <button class="hw-flat" data-act="saveas">Speichern unter…</button>
+        </div>
         <label>Name <input name="name" maxlength="40"></label>
         <div class="panel-row">
           <label>Tempo <input name="bpm" type="number" min="30" max="300" step="1"></label>
@@ -43,11 +51,8 @@ export class SessionPanel {
             <button class="hw-flat" data-act="persist">Dauerhaft speichern</button>
           </div>
           <p class="hint storage-info"></p>
-          <p class="hint">Das Backup (.fastdaw) enthält die Session mit allen Aufnahmen in voller Qualität. Laden ersetzt die aktuelle Session.</p>
+          <p class="hint">Das Backup (.fastdaw) enthält die Session mit allen Aufnahmen in voller Qualität. Laden legt daraus eine neue Session an, die aktuelle bleibt erhalten.</p>
         </fieldset>
-        <div class="panel-row">
-          <button class="hw-flat danger" data-act="new">Neue Session</button>
-        </div>
       </div>`;
     this.fileInput = document.createElement('input');
     this.fileInput.type = 'file';
@@ -59,11 +64,12 @@ export class SessionPanel {
     // Kein accept-Filter: Android kennt die Endung .fastdaw nicht und würde die Datei sonst ausgrauen
     this.backupInput.hidden = true;
     this.el.append(this.fileInput, this.backupInput);
+    this.browser = new SessionBrowser(app);
+    this.browser.onRestore = () => this.backupInput.click();
     this.backupInput.onchange = async () => {
       const file = this.backupInput.files?.[0];
       this.backupInput.value = '';
       if (!file) return;
-      if (!confirm(`Backup "${file.name}" laden? Die aktuelle Session wird dabei ersetzt.`)) return;
       try {
         await app.importBackup(file);
         this.close();
@@ -124,11 +130,20 @@ export class SessionPanel {
       else if (act === 'bounce') {
         this.close();
         await app.exportWav();
+      } else if (act === 'sessions') {
+        this.close();
+        await this.browser.open();
       } else if (act === 'new') {
-        if (confirm('Neue Session anlegen? Die aktuelle Session und alle Aufnahmen werden gelöscht.')) {
-          await app.newSession();
-          this.close();
-        }
+        const name = await askName('Neue Session', 'Neue Session');
+        if (name === null) return;
+        this.close();
+        await app.newSession(name);
+      } else if (act === 'saveas') {
+        const names = (await app.listSessions()).map((s) => s.name);
+        const name = await askName('Session speichern unter', copyName(app.project.name, names));
+        if (name === null) return;
+        this.close();
+        await app.saveSessionAs(name);
       } else if (act === 'measure') {
         const out = q('.measure-result');
         out.textContent = 'Messe… bitte ruhig sein.';

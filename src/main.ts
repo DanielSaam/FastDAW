@@ -29,7 +29,7 @@ async function boot(): Promise<void> {
   const rotate = document.createElement('div');
   rotate.className = 'rotate-hint';
   rotate.innerHTML = '<div>⟲</div><p>Bitte das Gerät ins Querformat drehen</p>';
-  root.append(transport.el, main, fx.el, session.el, locations.el, rotate);
+  root.append(transport.el, main, fx.el, session.el, session.browser.el, locations.el, rotate);
 
   let lastView = '';
   const render = (structural: boolean) => {
@@ -99,8 +99,13 @@ async function boot(): Promise<void> {
   window.addEventListener('keydown', (e) => {
     const tag = (e.target as HTMLElement).tagName;
     if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return;
+    if (session.browser.isOpen) return;
     const mod = e.ctrlKey || e.metaKey;
-    if (mod && e.key.toLowerCase() === 'z') {
+    if (mod && e.key.toLowerCase() === 'o') {
+      // Open Session wie Strg+O in Pro Tools
+      e.preventDefault();
+      void session.browser.open();
+    } else if (mod && e.key.toLowerCase() === 'z') {
       e.preventDefault();
       if (e.shiftKey) app.redo();
       else app.undo();
