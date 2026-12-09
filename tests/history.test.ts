@@ -112,6 +112,17 @@ describe('Undo/Redo', () => {
     expect(p.countIn).toBe(true);
   });
 
+  it('Der Rasterwert ist kein Undo-Schritt und bleibt bei Undo stehen', () => {
+    let p = createProject();
+    const h = new History(p);
+    p.gridValue = '1/8T';
+    expect(h.commit(p)).toBe(false);
+    p.tracks[0].pan = 0.5;
+    h.commit(p);
+    p = h.undo(p)!;
+    expect(p.gridValue).toBe('1/8T');
+  });
+
   it('Loop Playback geht aus, wenn Undo den Loop-Bereich entfernt', () => {
     let p = createProject();
     const h = new History(p);

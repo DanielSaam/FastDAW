@@ -13,6 +13,8 @@ export interface RenameOptions {
   deletable?: boolean;
   /** Eingabe nicht in Großbuchstaben darstellen (für Marker-Namen) */
   mixedCase?: boolean;
+  /** Zahlentastatur (für Anzahlen) */
+  numeric?: boolean;
 }
 
 export function renameDialog(title: string, current: string, maxLength?: number): Promise<string | null>;
@@ -38,6 +40,7 @@ export function renameDialog(title: string, current: string, arg: number | Renam
     back.querySelector('.rename-title')!.textContent = title;
     input.value = current;
     input.maxLength = opts.maxLength ?? 12;
+    if (opts.numeric) input.inputMode = 'numeric';
     if (opts.mixedCase) {
       input.classList.add('mixed');
       input.autocapitalize = 'words';

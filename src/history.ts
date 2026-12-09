@@ -9,7 +9,8 @@ export const UNDO_LIMIT = 64;
 
 // Abhör- und Transportschalter gehören nicht zur Bearbeitung: Undo lässt sie, wie sie sind
 // (auch in Pro Tools sind Solo, Record Enable und Transport-Einstellungen nicht rücknehmbar).
-const LIVE_PROJECT: readonly (keyof Project)[] = ['metronome', 'countIn', 'loopOn', 'punch', 'latencyMs'];
+// Der Rasterwert ist eine Ansichts-/Werkzeugeinstellung und gehört ebenfalls nicht dazu.
+const LIVE_PROJECT: readonly (keyof Project)[] = ['metronome', 'countIn', 'loopOn', 'punch', 'latencyMs', 'gridValue'];
 const LIVE_TRACK: readonly (keyof Track)[] = ['solo', 'armed'];
 
 // JSON kennt kein -Infinity (Fader ganz unten), darum als markierter String

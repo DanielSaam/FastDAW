@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { clipAt, replaceRange, snapToBeat, splitClip, trimTake } from '../src/clips';
+import { clipAt, duplicateClip, duplicateStep, replaceRange, splitClip, trimTake } from '../src/clips';
 import type { Clip } from '../src/model';
 
 const clip = (id: string, start: number, duration: number, offset = 0): Clip => ({
@@ -76,10 +76,37 @@ describe('splitClip / clipAt', () => {
   });
 });
 
-describe('snapToBeat', () => {
-  it('rastet bei 120 BPM auf halbe Sekunden ein', () => {
-    expect(snapToBeat(1.2, 120)).toBeCloseTo(1.0);
-    expect(snapToBeat(1.3, 120)).toBeCloseTo(1.5);
+describe('duplicateStep', () => {
+  it('legt die Kopie im Slip-Modus direkt hinter den Clip', () => {
+    expect(duplicateStep(0.37, null)).toBeCloseTo(0.37);
+  });
+  it('rundet im Grid-Modus auf volle Rasterschritte auf', () => {
+    expect(duplicateStep(0.1, 0.125)).toBeCloseTo(0.125);
+    expect(duplicateStep(1.9, 0.125)).toBeCloseTo(2);
+    expect(duplicateStep(0.25, 0.125)).toBeCloseTo(0.25);
+  });
+});
+
+describe('duplicateClip', () => {
+  it('setzt eine Kopie mit neuer id direkt dahinter und übernimmt Fades und Gain', () => {
+    const a = { ...clip('a', 1, 0.5, 2), fadeIn: 0.01, gainDb: -3 };
+    const { clips, copies } = duplicateClip([a], a, 1, 0.5);
+    expect(clips).toHaveLength(2);
+    expect(copies[0]).toMatchObject({ start: 1.5, offset: 2, duration: 0.5, fadeIn: 0.01, gainDb: -3, bufferId: 'b-a' });
+    expect(copies[0].id).not.toBe('a');
+  });
+  it('wiederholt n-mal hintereinander', () => {
+    const a = clip('a', 0, 0.1);
+    const { copies } = duplicateClip([a], a, 4, 0.125);
+    expect(copies.map((c) => c.start)).toEqual([0.125, 0.25, 0.375, 0.5].map((x) => expect.closeTo(x, 9)));
+  });
+  it('überschreibt, was an der Zielstelle liegt', () => {
+    const a = clip('a', 0, 1);
+    const b = clip('b', 1.5, 2);
+    const { clips } = duplicateClip([a, b], a, 1, 1);
+    const rest = clips.find((c) => c.bufferId === 'b-b')!;
+    expect(rest).toMatchObject({ start: 2, offset: 0.5, duration: 1.5 });
+    expect(clips).toHaveLength(3);
   });
 });
 
