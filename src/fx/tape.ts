@@ -6,7 +6,7 @@
 // Der Pegelausgleich ist automatisch: leise Signale kommen gleich laut heraus, laute werden
 // weich verdichtet. INPUT bestimmt also, wie hart das Band gefahren wird, nicht die Lautstärke.
 import type { FxDef, FxProcessor } from './types';
-import { HEADROOM, dbToLin, makeCurve, tapeShape } from './shaper';
+import { HEADROOM, dbToLin, makeCurve, shaperLatencyFrames, tapeShape } from './shaper';
 
 export interface TapeSpeed {
   label: string;
@@ -82,5 +82,6 @@ export const TAPE: FxDef = {
     { id: 'output', label: 'OUTPUT', min: -12, max: 12, def: 0, step: 0.1, unit: 'dB', color: '#2b2d31', ends: ['-', '+'] },
     { id: 'speed', label: 'IPS', min: 0, max: 2, def: 1, options: TAPE_SPEEDS.map((s) => s.label) },
   ],
+  latency: () => shaperLatencyFrames(),
   create: (ctx) => new TapeProcessor(ctx),
 };

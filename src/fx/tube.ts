@@ -1,12 +1,15 @@
 // TUBE: Röhren-Sättigung mit Klangblende und Mischregler (Parallel-Sättigung).
 //
 //   in ─┬─ DRIVE ─ Röhre (4x Oversampling) ─ TONE ─ DC-Filter ─ wet ─┬─ OUTPUT ─ out
-//       └──────────────────────── dry ───────────────────────────────┘
+//       └──────────────── Laufzeitausgleich ─ dry ───────────────────┘
+//
+// Das Oversampling verzögert den wet-Weg (in Chrome 192 Samples, 4 ms bei 48 kHz). Der dry-Weg
+// wartet genauso lange, sonst entstünde bei MIX unter 100 % ein Kammfilter.
 //
 // Die asymmetrische Kennlinie erzeugt vor allem geradzahlige Obertöne (warm statt kratzig).
 // Wie beim Band gleicht der Ausgang die DRIVE-Anhebung aus.
 import type { FxDef, FxProcessor } from './types';
-import { HEADROOM, dbToLin, makeCurve, tubeShape } from './shaper';
+import { HEADROOM, dbToLin, makeCurve, shaperLatencyFrames, tubeShape } from './shaper';
 
 let curve: Float32Array<ArrayBuffer> | null = null;
 
@@ -19,6 +22,7 @@ class TubeProcessor implements FxProcessor {
   private dc: BiquadFilterNode;
   private wet: GainNode;
   private dry: GainNode;
+  private align: DelayNode;
 
   constructor(private ctx: BaseAudioContext) {
     this.input = ctx.createGain();
@@ -38,7 +42,9 @@ class TubeProcessor implements FxProcessor {
     this.dry = ctx.createGain();
     this.output = ctx.createGain();
     this.input.connect(this.drive).connect(this.shaper).connect(this.tone).connect(this.dc).connect(this.wet).connect(this.output);
-    this.input.connect(this.dry).connect(this.output);
+    this.align = ctx.createDelay(0.05);
+    this.align.delayTime.value = shaperLatencyFrames() / ctx.sampleRate;
+    this.input.connect(this.align).connect(this.dry).connect(this.output);
   }
 
   apply(p: Record<string, number>, smooth: boolean): void {
@@ -67,5 +73,6 @@ export const TUBE: FxDef = {
     { id: 'mix', label: 'MIX', min: 0, max: 100, def: 100, step: 1, unit: '%', color: '#45484d', ends: ['DRY', 'WET'] },
     { id: 'output', label: 'OUTPUT', min: -12, max: 12, def: 0, step: 0.1, unit: 'dB', color: '#2b2d31', ends: ['-', '+'] },
   ],
+  latency: () => shaperLatencyFrames(),
   create: (ctx) => new TubeProcessor(ctx),
 };

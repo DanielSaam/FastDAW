@@ -422,3 +422,75 @@ export class GateDsp {
     return Math.min(80, -toDb(minG));
   }
 }
+
+// ---------- Kanal-Kompressor (DYN-Sektion des Kanalzugs) ----------
+
+/**
+ * Kanal-Kompressor ohne Vorausschau: Feed-Forward, Spitzenwert-Erkennung, beide Kanäle gekoppelt,
+ * weiches Knie (COMP_KNEE_DB). Ersetzt DynamicsCompressorNode, der in Chrome eine feste
+ * Vorausschau von 6 ms hat und die Spur damit gegen alle anderen verschiebt. Der automatische
+ * Pegelausgleich entspricht dem des alten Knotens (autoMakeupDb), damit Sessions gleich laut bleiben.
+ * Mono-Spuren rechnen einkanalig (r === l).
+ */
+export class ChannelCompDsp {
+  private threshold = -20;
+  private ratio = 4;
+  private att = 0;
+  private rel = 0;
+  private makeupTarget = 1;
+  private makeup = 1;
+  /** Pegelreduktion in dB */
+  private env = 0;
+
+  constructor(private sr: number) {}
+
+  set(p: FxParams): void {
+    this.threshold = p.threshold ?? -20;
+    this.ratio = Math.max(1, p.ratio ?? 4);
+    this.att = coef((p.attack ?? 3) / 1000, this.sr);
+    this.rel = coef((p.release ?? 300) / 1000, this.sr);
+    this.makeupTarget = lin((p.makeup ?? 0) + channelAutoMakeupDb(this.threshold, this.ratio));
+  }
+
+  reset(): void {
+    this.env = 0;
+    this.makeup = this.makeupTarget;
+  }
+
+  process(l: Float32Array, r: Float32Array, n = l.length): number {
+    const { threshold, ratio, att, rel } = this;
+    const floor = threshold - CHANNEL_KNEE_DB / 2;
+    let env = this.env;
+    let mk = this.makeup;
+    const mkStep = (this.makeupTarget - mk) / n;
+    const stereo = r !== l;
+    let maxGr = 0;
+    for (let i = 0; i < n; i++) {
+      const a = Math.abs(l[i]);
+      const peak = stereo ? Math.max(a, Math.abs(r[i])) : a;
+      const inDb = toDb(peak);
+      const target = inDb > floor ? kneeReduction(inDb - threshold, ratio, CHANNEL_KNEE_DB) : 0;
+      env = target > env ? target + (env - target) * att : target + (env - target) * rel;
+      if (env < 1e-9) env = 0;
+      if (env > maxGr) maxGr = env;
+      mk += mkStep;
+      const g = env > 0 ? Math.pow(10, -env / 20) * mk : mk;
+      l[i] *= g;
+      if (stereo) r[i] *= g;
+    }
+    this.env = env;
+    this.makeup = this.makeupTarget;
+    return maxGr;
+  }
+}
+
+/** Weiches Knie des Kanal-Kompressors in dB (wie COMP_KNEE_DB in comp.ts) */
+const CHANNEL_KNEE_DB = 3;
+
+/**
+ * Automatischer Pegelausgleich wie bei DynamicsCompressorNode (Web-Audio-Spezifikation):
+ * Reduktion bei 0 dBFS hoch 0,6. Gleich autoMakeupDb in comp.ts.
+ */
+export function channelAutoMakeupDb(threshold: number, ratio: number): number {
+  return 0.6 * kneeReduction(-threshold, ratio, CHANNEL_KNEE_DB);
+}

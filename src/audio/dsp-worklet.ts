@@ -1,12 +1,12 @@
-// AudioWorklet mit Bus-Kompressor und Limiter der Master-Sektion und den Dynamik-Modulen des
-// FX-Racks (OPTO, FET, DE-ESSER, GATE). Vite bündelt diese Datei samt masterdsp.ts und fxdsp.ts zu
-// einem eigenen Skript (siehe masterchain.ts, Import mit ?worker&url).
+// AudioWorklet mit Bus-Kompressor und Limiter der Master-Sektion, den Dynamik-Modulen des
+// FX-Racks (OPTO, FET, DE-ESSER, GATE) und dem Kanal-Kompressor der Spuren. Vite bündelt diese
+// Datei samt masterdsp.ts und fxdsp.ts zu einem eigenen Skript (siehe masterchain.ts, Import mit ?worker&url).
 //
 // Reglerwerte kommen beim Anlegen über processorOptions (wichtig für den Export: dort muss der
 // erste Block schon stimmen) und danach per Nachricht. Bei report = true schickt der Prozessor
 // etwa 30-mal pro Sekunde die Pegelreduktion für die Anzeige zurück.
 import { BusCompDsp, LimiterDsp } from './masterdsp';
-import { DeEsserDsp, FetDsp, GateDsp, OptoDsp } from './fxdsp';
+import { ChannelCompDsp, DeEsserDsp, FetDsp, GateDsp, OptoDsp } from './fxdsp';
 
 declare const sampleRate: number;
 declare function registerProcessor(name: string, ctor: unknown): void;
@@ -87,3 +87,4 @@ registerProcessor('fx-opto', makeProcessor(() => new OptoDsp(sampleRate)));
 registerProcessor('fx-fet', makeProcessor(() => new FetDsp(sampleRate)));
 registerProcessor('fx-deess', makeProcessor(() => new DeEsserDsp(sampleRate)));
 registerProcessor('fx-gate', makeProcessor(() => new GateDsp(sampleRate)));
+registerProcessor('ch-comp', makeProcessor(() => new ChannelCompDsp(sampleRate)));
