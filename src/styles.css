@@ -1155,6 +1155,81 @@ textarea {
   opacity: 0.6;
 }
 
+/* --- Kanal-Kompressor: DYN-Modul mit GR-LED-Kette im Kanalzug --- */
+
+.dyn-module {
+  position: relative;
+  width: 100%;
+  height: 20px;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 3px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#111, #2a2a2a);
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+.dyn-module:active {
+  transform: translateY(1px);
+}
+
+.dyn-module-label {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  font: bold 8px var(--font-ui);
+  color: #e8c97a;
+  letter-spacing: 1px;
+  pointer-events: none;
+}
+
+.dyn-module-label .led {
+  width: 5px;
+  height: 5px;
+}
+
+/* GR-LEDs: im Kanalzug waagerecht, in der großen Ansicht senkrecht von oben nach unten */
+.gr-meter {
+  display: flex;
+  gap: 1px;
+  padding: 1px;
+  background: #050505;
+  border-radius: 1px;
+  box-shadow: inset 0 0 2px #000;
+}
+
+.gr-meter i {
+  flex: 1;
+  background: #2e2a10;
+}
+
+.gr-meter i.red {
+  background: #2e1010;
+}
+
+.gr-meter i.yellow.on {
+  background: #ffe23d;
+  box-shadow: 0 0 3px #ffe23d;
+}
+
+.gr-meter i.red.on {
+  background: #ff3b2f;
+  box-shadow: 0 0 3px #ff3b2f;
+}
+
+.gr-strip {
+  flex: 1;
+  height: 8px;
+  pointer-events: none;
+}
+
+.dyn-module.dyn-out .gr-strip {
+  opacity: 0.5;
+}
+
 .led-green {
   background: radial-gradient(circle at 35% 35%, #2c5a33, #0c2410);
 }
@@ -1487,6 +1562,80 @@ textarea {
   line-height: 24px;
 }
 
+/* --- Große Dynamics-Ansicht (Rahmen wie die EQ-Ansicht) --- */
+
+.comp-panel .eq-side-btns {
+  gap: 4px;
+}
+
+.comp-panel .eq-side-btns .hw-btn {
+  padding: 2px;
+}
+
+.comp-panel .eq-side-btns .hw-btn span {
+  font-size: 10px;
+  letter-spacing: 0;
+}
+
+.comp-panel .eq-side-btns .btn-flat {
+  flex: 0.8;
+}
+
+.btn-preeq {
+  --off: #4a3a10;
+  --on: #ffd23d;
+}
+
+.comp-gr {
+  flex: 0 0 46px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  padding: 0 0 6px;
+  background: rgba(0, 0, 0, 0.15);
+  border: 1px solid rgba(0, 0, 0, 0.5);
+  border-radius: 3px;
+}
+
+.comp-gr-label {
+  align-self: stretch;
+  height: 20px;
+  font: bold 11px/20px var(--font-ui);
+  letter-spacing: 2px;
+  text-align: center;
+  color: #fff;
+  background: #1b1c1e;
+  border-bottom: 1px solid #000;
+}
+
+.gr-panel {
+  flex: 1;
+  width: 14px;
+  flex-direction: column;
+  margin-left: 18px;
+}
+
+.gr-panel i {
+  position: relative;
+}
+
+/* dB-Beschriftung links neben jeder LED */
+.gr-panel i::before {
+  content: attr(data-db);
+  position: absolute;
+  right: 19px;
+  top: 50%;
+  transform: translateY(-50%);
+  font: 9px var(--font-mono);
+  color: #c9c3b0;
+}
+
+/* Wenig Platz in den Abschnitten: Knöpfe nebeneinander statt Gain-Knopf oben quer */
+.comp-bands .eq-band-ctrls > .eq-knob:first-child {
+  flex-basis: auto;
+}
+
 /* Wenig Höhe (Handy quer): Kanalzüge kompakter */
 @media (max-height: 480px) {
   :root {
@@ -1619,6 +1768,15 @@ textarea {
   .eq-module {
     height: 20px;
     padding: 2px;
+  }
+
+  .dyn-module {
+    height: 15px;
+    padding: 1px 3px;
+  }
+
+  .gr-strip {
+    height: 6px;
   }
 
   .eq-module-label {

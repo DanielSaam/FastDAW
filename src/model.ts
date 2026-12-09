@@ -1,5 +1,6 @@
 // Datenmodell der Session. Alles hier ist reines JSON und landet so in IndexedDB.
 // Die Audiodaten selbst liegen getrennt (siehe storage/db.ts), Clips verweisen nur per bufferId.
+import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
 
 export interface Clip {
@@ -27,6 +28,8 @@ export interface Track {
   armed: boolean;
   /** Kanal-EQ (liegt vor dem Fader, wie an der Konsole) */
   eq: ChannelEq;
+  /** Kanal-Kompressor (standardmäßig hinter dem EQ, per PRE EQ davor) */
+  comp: ChannelComp;
   clips: Clip[];
 }
 
@@ -66,6 +69,7 @@ export function createTrack(index: number): Track {
     solo: false,
     armed: false,
     eq: createEq(),
+    comp: createComp(),
     clips: [],
   };
 }
@@ -102,10 +106,10 @@ export function isAudible(p: Project, t: Track): boolean {
 
 /**
  * Ergänzt gespeicherte Sessions (IndexedDB, Backups) um Felder, die es beim Speichern noch
- * nicht gab, z. B. den Kanal-EQ, und setzt ungültige Werte auf Standard zurück.
+ * nicht gab, z. B. den Kanal-EQ oder den Kompressor, und setzt ungültige Werte auf Standard zurück.
  */
 export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
-  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq) }));
+  p.tracks = p.tracks.map((t) => ({ ...t, eq: normalizeEq(t.eq), comp: normalizeComp(t.comp) }));
   return p;
 }
