@@ -149,6 +149,10 @@ jobs:
         run: |
           ls -la out
           gh release delete desktop-latest --yes --cleanup-tag || true
-          gh release create desktop-latest out/* --prerelease --target "${{ github.sha }}" \
+          # Erst das Release, dann die Dateien; GitHub antwortet hier ab und zu mit 500: nochmal
+          retry() { for i in 1 2 3; do "$@" && return 0; sleep 15; done; return 1; }
+          create() { gh release view desktop-latest >/dev/null 2>&1 || gh release create desktop-latest "$@"; }
+          retry create --prerelease --target "${{ github.sha }}" \
             --title "Desktop-App (aktuelle Testversion 0.1.${{ github.run_number }})" \
             --notes "Automatisch gebaut aus main (${{ github.sha }}). Windows: .msi oder -setup.exe einfach über die alte Version installieren, Einstellungen und Sessions bleiben. Linux: .deb oder .AppImage."
+          retry gh release upload desktop-latest out/* --clobber
