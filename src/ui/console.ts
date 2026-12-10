@@ -47,6 +47,22 @@ import { masterEqResponse } from '../audio/masteringdsp';
 import { Fader, RotaryKnob, VuMeter, formatDb, observeSize } from './controls';
 import { GrNeedle, PeakRmsMeter } from './master';
 import { isPortrait } from './portrait';
+import { SPEC_TILT, specFreq, spectrumPoints } from '../spectrum';
+import {
+  FACTORY_PRESETS,
+  type MasterPreset,
+  NEUTRAL_STYLE,
+  applyPreset,
+  findPreset,
+  loadUserPresets,
+  presetFrom,
+  presetModified,
+  saveUserPresets,
+  storeUserPreset,
+} from '../masterpresets';
+import { ASSIST_MIN_S, AssistMeter, suggestMaster } from '../masterassist';
+import { popupMenu } from './menu';
+import { renameDialog } from './rename';
 
 export type TransportCmd = 'play' | 'stop' | 'start' | 'loop';
 
@@ -216,6 +232,10 @@ export class MasteringConsole {
   private corrLeds: HTMLElement[] = [];
   private counter: HTMLElement;
   private btn: Record<string, HTMLElement> = {};
+  /** Laufende Analyse des Assistenten */
+  private assist: { meter: AssistMeter; secs: number; started: boolean } | null = null;
+  private toast = h('div', 'mc-toast hidden');
+  private toastTimer = 0;
   private chips: HTMLButtonElement[] = [];
   private limitLeds: HTMLElement[] = [];
   private bridge: HTMLElement;
@@ -254,6 +274,7 @@ export class MasteringConsole {
     head.innerHTML = `
       <button class="seg-btn mc-back" aria-label="Zurück zum Mixer">◀ MIX</button>
       <div class="mc-brand"><b>MASTERING</b><span>CONSOLE</span></div>
+      <button class="lcd mc-pset" aria-label="Mastering-Preset"><small>PRESET</small><span></span></button>
       <div class="transport mc-transport">
         <button class="tp mc-tp-start" aria-label="Zum Anfang">${SVG.start}</button>
         <button class="tp mc-tp-stop" aria-label="Stopp">${SVG.stop}</button>
@@ -261,8 +282,9 @@ export class MasteringConsole {
         <button class="tp mc-loop" aria-label="Loop">${SVG.loop}</button>
       </div>
       <div class="counter lcd mc-counter"><div class="counter-main"></div></div>
-      <button class="lcd mc-preset" aria-label="Lautheitsziel wechseln"><small>ZIEL</small><span></span></button>
+      <button class="lcd mc-goal" aria-label="Lautheitsziel wechseln"><small>ZIEL</small><span></span></button>
       <div class="mc-ab">
+        <button class="hw-btn mc-btn mc-auto" title="Assistent: Song einmal anhören, dann Einstellungen für das Ziel vorschlagen"><span>AUTO</span></button>
         <button class="hw-btn mc-btn mc-ab-btn" data-ab="a"><span>A</span></button>
         <button class="hw-btn mc-btn mc-ab-btn" data-ab="b"><span>B</span></button>
         <button class="hw-btn mc-btn mc-cmp" title="Master umgehen, gleich laut (Lautheitsausgleich)"><span>VERGLEICH</span></button>
@@ -285,8 +307,8 @@ export class MasteringConsole {
     this.btn.play = q('.mc-tp-play');
     this.btn.loop = q('.mc-loop');
     this.counter = q('.counter-main');
-    this.btn.preset = q('.mc-preset');
-    this.btn.preset.onclick = () =>
+    this.btn.goal = q('.mc-goal');
+    this.btn.goal.onclick = () =>
       host.edit((m) => {
         const i = LOUDNESS_TARGETS.findIndex((t) => t.id === m.target);
         m.target = LOUDNESS_TARGETS[(i + 1) % LOUDNESS_TARGETS.length].id;
@@ -297,6 +319,10 @@ export class MasteringConsole {
     }
     this.btn.cmp = q('.mc-cmp');
     this.btn.cmp.onclick = () => host.toggleCompare();
+    this.btn.pset = q('.mc-pset');
+    this.btn.pset.onclick = () => void this.presetMenu();
+    this.btn.auto = q('.mc-auto');
+    this.btn.auto.onclick = () => this.toggleAssist();
 
     // Meterbridge
     this.bridge = h('div', 'mc-bridge');
@@ -341,7 +367,8 @@ export class MasteringConsole {
     this.desk = h('div', 'mc-desk');
     this.scroll = h('div', 'mc-scroll');
     this.buildModules();
-    this.el.append(head, this.bridge, this.desk);
+    this.el.append(head, this.bridge, this.desk, this.toast);
+    this.toast.onclick = () => this.toast.classList.add('hidden');
     this.layout();
   }
 
@@ -516,6 +543,94 @@ export class MasteringConsole {
     this.onClose();
   }
 
+  // ---------- Presets ----------
+
+  private async presetMenu(): Promise<void> {
+    const host = this.host;
+    const user = loadUserPresets();
+    const cur = host.master.preset;
+    type Pick = { p: MasterPreset } | 'save' | 'delete';
+    const items = [
+      ...FACTORY_PRESETS.map((p) => ({ label: `${p.name}  ·  ${p.hint}`, value: { p } as Pick, checked: p.name === cur })),
+      ...user.map((p, i) => ({ label: p.name, value: { p } as Pick, checked: p.name === cur, sep: i === 0 })),
+      { label: 'Aktuelle Stellung als Preset speichern …', value: 'save' as Pick, sep: true },
+      ...(user.length ? [{ label: 'Eigenes Preset löschen …', value: 'delete' as Pick, cls: 'danger' }] : []),
+    ];
+    const pick = await popupMenu<Pick>(this.btn.pset, items, 'MASTERING-PRESETS (setzt die aktuelle A/B-Stellung)');
+    if (!pick) return;
+    if (pick === 'save') {
+      let name = await renameDialog('Preset speichern (gilt für alle Sessions)', cur && !findFactory(cur) ? cur : 'MEIN MASTER', 24);
+      if (!name?.trim()) return;
+      name = name.trim().toUpperCase();
+      if (findFactory(name)) name = `${name.slice(0, 20)} (2)`;
+      saveUserPresets(storeUserPreset(user, presetFrom(host.master, name)));
+      host.edit((m) => (m.preset = name));
+      this.showToast(`Preset „${name}“ gespeichert`);
+    } else if (pick === 'delete') {
+      const del = await popupMenu(this.btn.pset, user.map((p) => ({ label: p.name, value: p.name, cls: 'danger' })), 'EIGENES PRESET LÖSCHEN');
+      if (!del) return;
+      saveUserPresets(user.filter((p) => p.name !== del));
+      this.showToast(`Preset „${del}“ gelöscht`);
+    } else {
+      host.edit((m) => applyPreset(m, pick.p));
+      this.showToast(`${pick.p.name} geladen. A/B: die andere Stellung bleibt zum Vergleich.`);
+    }
+    this.render();
+  }
+
+  // ---------- Assistent ----------
+
+  /** AUTO: Analyse starten; nochmal tippen beendet sie (und stoppt die Wiedergabe) */
+  private toggleAssist(): void {
+    const host = this.host;
+    if (this.assist) {
+      if (host.playing) host.transport('stop');
+      else this.finishAssist();
+      return;
+    }
+    if (host.compareDb !== null) host.toggleCompare();
+    this.assist = { meter: new AssistMeter(), secs: 0, started: false };
+    if (!host.playing) {
+      host.transport('start');
+      host.transport('play');
+    }
+    host.resetLoudness();
+    this.showToast('AUTO hört zu: Song laufen lassen (mindestens 8 s, am besten den lautesten Teil). AUTO oder Stopp beendet.', 0);
+    this.render();
+  }
+
+  private finishAssist(): void {
+    const a = this.assist;
+    if (!a) return;
+    this.assist = null;
+    const host = this.host;
+    const spec = a.meter.spectrum();
+    const r = host.loudness;
+    if (!spec || a.secs < ASSIST_MIN_S || !Number.isFinite(r.integrated)) {
+      this.showToast(`Zu kurz für einen Vorschlag: mindestens ${ASSIST_MIN_S} s Musik abspielen.`);
+      this.render();
+      return;
+    }
+    const style = findPreset(host.master.preset, loadUserPresets())?.style ?? NEUTRAL_STYLE;
+    const res = suggestMaster(host.master, { spectrum: spec, loudness: r, correlation: a.meter.correlation(), masterDb: host.masterDb, style });
+    const from = host.master.ab.slot;
+    const to = from === 'a' ? 'b' : 'a';
+    host.edit((m) => {
+      switchAb(m, to);
+      Object.assign(m, JSON.parse(JSON.stringify(res.snap)));
+    });
+    host.resetLoudness();
+    this.showToast(`Vorschlag liegt auf ${to.toUpperCase()}, deine Stellung auf ${from.toUpperCase()}: ${res.notes.join(' · ')}. Nochmal AUTO verfeinert.`, 14000);
+    this.render();
+  }
+
+  private showToast(text: string, ms = 6000): void {
+    this.toast.textContent = text;
+    this.toast.classList.remove('hidden');
+    clearTimeout(this.toastTimer);
+    if (ms) this.toastTimer = window.setTimeout(() => this.toast.classList.add('hidden'), ms);
+  }
+
   render(): void {
     if (!this.open_) return;
     const host = this.host;
@@ -548,7 +663,10 @@ export class MasteringConsole {
       chip.classList.toggle('side', b.ch === 's');
     });
     const t = loudnessTarget(m.target);
-    this.btn.preset.querySelector('span')!.textContent = `${t.label} ${t.lufs}`;
+    this.btn.goal.querySelector('span')!.textContent = `${t.label} ${t.lufs}`;
+    const ps = m.preset ? findPreset(m.preset, loadUserPresets()) : undefined;
+    this.btn.pset.querySelector('span')!.textContent = m.preset ? m.preset + (presetModified(m, ps) ? ' *' : '') : '—';
+    this.btn.pset.title = m.preset ? `Preset ${m.preset}${presetModified(m, ps) ? ' (verändert)' : ''}` : 'Kein Preset geladen';
     // VUs auf das Ziel kalibriert: 0 VU = Ziel-Lautheit (sonst stünden sie beim fertigen Master am Anschlag)
     for (const v of this.vus) v.ref = t.lufs;
     this.drawEq(m);
@@ -565,6 +683,19 @@ export class MasteringConsole {
     if (!this.open_) return;
     this.layout();
     const host = this.host;
+    if (this.assist) {
+      const a = this.assist;
+      if (host.playing) {
+        a.started = true;
+        a.secs += dt;
+        a.meter.add(host.spectrum(), host.loudness);
+      } else if (a.started) this.finishAssist();
+      const label = this.btn.auto.querySelector('span')!;
+      if (this.assist) label.textContent = `${Math.floor(a.secs)} s`;
+    }
+    this.btn.auto.classList.toggle('on', !!this.assist);
+    this.btn.auto.classList.toggle('blink', !!this.assist);
+    if (!this.assist) this.btn.auto.querySelector('span')!.textContent = 'AUTO';
     const meters = host.meters;
     this.vus[0].update(meters[0], dt);
     this.vus[1].update(meters[1], dt);
@@ -696,7 +827,9 @@ export class MasteringConsole {
       g.beginPath();
       for (let i = 0; i < s.length; i++) {
         const x = (i / (s.length - 1)) * w;
-        const y = Math.min(hh, Math.max(0, (-(s[i] + 6) / 84) * hh));
+        // Anzeige mit 4,5 dB/Oktave Neigung (wie übliche Analyser): ausgewogene Musik liegt etwa waagrecht
+        const db = s[i] + SPEC_TILT * Math.log2(specFreq(i + 0.5) / 1000);
+        const y = Math.min(hh, Math.max(0, (-(db + 6) / 84) * hh));
         if (i === 0) g.moveTo(x, y);
         else g.lineTo(x, y);
       }
@@ -750,83 +883,6 @@ export class MasteringConsole {
   }
 }
 
-// ---------------------------------------------------------------- FFT für das Spektrum
-
-/** Stützstellen der Spektrum-Anzeige (20 Hz … 20 kHz, logarithmisch) */
-export const SPEC_POINTS = 200;
-
-/** Spektrum an SPEC_POINTS log. Frequenzen: je Stützstelle der lauteste FFT-Bin im Bereich */
-export function spectrumPoints(x: Float32Array, sr: number): Float32Array {
-  const mags = spectrumDb(x);
-  const bin = sr / x.length;
-  const out = new Float32Array(SPEC_POINTS);
-  for (let i = 0; i < SPEC_POINTS; i++) {
-    const f0 = 20 * Math.pow(1000, i / SPEC_POINTS);
-    const f1 = 20 * Math.pow(1000, (i + 1) / SPEC_POINTS);
-    const a = Math.max(1, Math.floor(f0 / bin));
-    const b = Math.min(mags.length - 1, Math.max(a, Math.floor(f1 / bin)));
-    let m = -180;
-    for (let k = a; k <= b; k++) if (mags[k] > m) m = mags[k];
-    out[i] = m;
-  }
-  return out;
-}
-
-const fftCache = new Map<number, { win: Float32Array; re: Float64Array; im: Float64Array }>();
-
-/** Betragsspektrum in dBFS (Hann-Fenster), n/2 Werte */
-export function spectrumDb(x: Float32Array): Float32Array {
-  const n = x.length;
-  let c = fftCache.get(n);
-  if (!c) {
-    const win = new Float32Array(n);
-    for (let i = 0; i < n; i++) win[i] = 0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (n - 1));
-    c = { win, re: new Float64Array(n), im: new Float64Array(n) };
-    fftCache.set(n, c);
-  }
-  const { win, re, im } = c;
-  for (let i = 0; i < n; i++) {
-    re[i] = x[i] * win[i];
-    im[i] = 0;
-  }
-  // Bit-Umkehr
-  for (let i = 1, j = 0; i < n; i++) {
-    let bit = n >> 1;
-    for (; j & bit; bit >>= 1) j ^= bit;
-    j ^= bit;
-    if (i < j) {
-      [re[i], re[j]] = [re[j], re[i]];
-      [im[i], im[j]] = [im[j], im[i]];
-    }
-  }
-  for (let len = 2; len <= n; len <<= 1) {
-    const a = (-2 * Math.PI) / len;
-    const wr = Math.cos(a);
-    const wi = Math.sin(a);
-    for (let i = 0; i < n; i += len) {
-      let cr = 1;
-      let ci = 0;
-      for (let j = 0; j < len / 2; j++) {
-        const ur = re[i + j];
-        const ui = im[i + j];
-        const vr = re[i + j + len / 2] * cr - im[i + j + len / 2] * ci;
-        const vi = re[i + j + len / 2] * ci + im[i + j + len / 2] * cr;
-        re[i + j] = ur + vr;
-        im[i + j] = ui + vi;
-        re[i + j + len / 2] = ur - vr;
-        im[i + j + len / 2] = ui - vi;
-        const t = cr * wr - ci * wi;
-        ci = cr * wi + ci * wr;
-        cr = t;
-      }
-    }
-  }
-  const out = new Float32Array(n / 2);
-  // Normierung: Sinus 0 dBFS ≈ 0 dB (Hann-Fenster: Summe n/2)
-  const norm = 2 / (n / 2);
-  for (let i = 0; i < n / 2; i++) {
-    const mag = Math.hypot(re[i], im[i]) * norm;
-    out[i] = mag > 1e-9 ? 20 * Math.log10(mag) : -180;
-  }
-  return out;
+function findFactory(name: string): MasterPreset | undefined {
+  return FACTORY_PRESETS.find((p) => p.name === name);
 }

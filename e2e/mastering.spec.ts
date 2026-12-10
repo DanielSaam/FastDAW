@@ -48,3 +48,49 @@ test('Mastering-Konsole: öffnen, Trim und EQ drehen, Lautheit messen, Vergleich
   await back.tap();
   await expect(con).toBeHidden();
 });
+
+test('Mastering: MST-Taste, Preset laden und speichern, AUTO-Vorschlag auf B', async ({ daw, page }) => {
+  await daw.importAudio([{ name: 'tone.wav', tone: { seconds: 12, freq: 110, amp: 0.25 } }]);
+  // Einstieg aus dem Edit-Fenster über die Taste in der oberen Leiste
+  await page.locator('.topbar').getByRole('button', { name: /Mastering-Konsole/ }).tap();
+  const con = page.getByRole('dialog', { name: 'Mastering-Konsole' });
+  await expect(con).toBeVisible();
+
+  // Werk-Preset laden
+  await con.getByRole('button', { name: 'Mastering-Preset' }).tap();
+  await page.locator('.popup-menu .menu-item', { hasText: 'RAP LAUT' }).tap();
+  const m = () => page.evaluate(() => window.fastdaw.project.master);
+  expect((await m()).preset).toBe('RAP LAUT');
+  expect((await m()).target).toBe('club');
+  await expect(con.locator('.mc-pset span')).toHaveText('RAP LAUT');
+  // Drehen macht das Preset "verändert"
+  await daw.turn(con.locator('.mc-input .rotary-skirt').first(), -20);
+  await expect(con.locator('.mc-pset span')).toHaveText('RAP LAUT *');
+
+  // Als eigenes Preset speichern: steht danach im Menü
+  await con.getByRole('button', { name: 'Mastering-Preset' }).tap();
+  await page.locator('.popup-menu .menu-item', { hasText: 'als Preset speichern' }).tap();
+  await page.locator('.rename-input').fill('MEIN RAP');
+  await page.locator('.rename-box button[type=submit]').tap();
+  expect((await m()).preset).toBe('MEIN RAP');
+  await con.getByRole('button', { name: 'Mastering-Preset' }).tap();
+  await expect(page.locator('.popup-menu .menu-item', { hasText: 'MEIN RAP' })).toBeVisible();
+  await page.keyboard.press('Escape');
+
+  // AUTO: hört 9 s zu, legt den Vorschlag auf B, die eigene Stellung bleibt auf A
+  const before = await m();
+  await con.locator('.mc-auto').tap();
+  await expect.poll(() => page.evaluate(() => window.fastdaw.engine.playing)).toBe(true);
+  await page.waitForTimeout(9500);
+  await con.locator('.mc-auto').tap();
+  await expect(con.locator('.mc-toast')).toContainText('Vorschlag liegt auf B');
+  const after = await m();
+  expect(after.ab.slot).toBe('b');
+  expect(after.ab.other!.input.trim).toBe(before.input.trim);
+  expect(after.limiter.on).toBe(true);
+  expect(after.limiter.ceiling).toBe(-0.3);
+  expect(after.preset).toBe('MEIN RAP + AUTO');
+  // A zurück: alte Stellung
+  await con.locator('.mc-ab-btn[data-ab="a"]').tap();
+  expect((await m()).preset).toBe('MEIN RAP');
+});

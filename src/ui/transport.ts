@@ -39,7 +39,10 @@ export class TransportBar {
   private refs: Record<string, HTMLButtonElement> = {};
   private status: HTMLElement;
 
-  constructor(private app: App, actions: { zoom: (f: number) => void; menu: () => void }) {
+  constructor(
+    private app: App,
+    private actions: { zoom: (f: number) => void; menu: () => void; console: () => void; consoleOpen: () => boolean },
+  ) {
     this.el = document.createElement('header');
     this.el.className = 'topbar';
 
@@ -52,7 +55,10 @@ export class TransportBar {
     vEdit.onclick = () => this.setView('edit');
     vMix.onclick = () => this.setView('mix');
     vRec.onclick = () => this.setView('rec');
-    views.append(vEdit, vMix, vRec);
+    // Mastering-Konsole: liegt über allen Ansichten, darum keine eigene View
+    const vMst = btn('seg-btn view-mst', '<span class="mst-long">MASTER</span><span class="mst-short">MST</span>', 'Mastering-Konsole (Strg+Alt+K)');
+    vMst.onclick = () => actions.console();
+    views.append(vEdit, vMix, vRec, vMst);
 
     // Undo/Redo: in beiden Fenstern sichtbar
     const hist = document.createElement('div');
@@ -133,7 +139,7 @@ export class TransportBar {
     row.className = 'topbar-row';
     row.append(views, hist, tools, transport, counter, tempo, menu);
     this.el.append(row, this.status);
-    this.refs = { vEdit, vMix, vRec, tGrab, tSel, tGrid, play, rec, click, countIn, stop, undo, redo };
+    this.refs = { vEdit, vMix, vRec, vMst, tGrab, tSel, tGrid, play, rec, click, countIn, stop, undo, redo };
   }
 
   private setView(v: View): void {
@@ -147,6 +153,7 @@ export class TransportBar {
     r.vEdit.classList.toggle('on', ui.view === 'edit');
     r.vMix.classList.toggle('on', ui.view === 'mix');
     r.vRec.classList.toggle('on', ui.view === 'rec');
+    r.vMst.classList.toggle('on', this.actions.consoleOpen());
     r.tGrab.classList.toggle('on', ui.tool === 'grab');
     r.tSel.classList.toggle('on', ui.tool === 'select');
     r.tGrid.classList.toggle('on', ui.grid);

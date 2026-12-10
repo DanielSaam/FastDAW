@@ -87,6 +87,8 @@ export interface MasterSnapshot {
   comp: BusComp;
   width: StereoWidth;
   limiter: BusLimiter;
+  /** Name des zuletzt geladenen Presets ('' = keins) */
+  preset: string;
 }
 
 export interface BusLimiter {
@@ -107,6 +109,8 @@ export interface MasterBus {
   limiter: BusLimiter;
   /** id aus LOUDNESS_TARGETS */
   target: string;
+  /** Name des zuletzt geladenen Presets ('' = keins) */
+  preset: string;
   /** A/B: welche Stellung gerade gilt und die andere, gespeicherte (null = noch nie umgeschaltet) */
   ab: { slot: 'a' | 'b'; other: MasterSnapshot | null };
 }
@@ -196,13 +200,14 @@ export function createMaster(): MasterBus {
     width: { on: false, amount: WIDTH_RANGE.def, bassMono: 0 },
     limiter: { on: false, gain: LIMIT_GAIN.def, ceiling: LIMIT_CEILING.def },
     target: LOUDNESS_TARGETS[0].id,
+    preset: '',
     ab: { slot: 'a', other: null },
   };
 }
 
 /** Stellung der Konsole ohne Rack (für A/B) */
 export function takeSnapshot(m: MasterBus): MasterSnapshot {
-  return JSON.parse(JSON.stringify({ input: m.input, eq: m.eq, comp: m.comp, width: m.width, limiter: m.limiter })) as MasterSnapshot;
+  return JSON.parse(JSON.stringify({ input: m.input, eq: m.eq, comp: m.comp, width: m.width, limiter: m.limiter, preset: m.preset })) as MasterSnapshot;
 }
 
 /** A/B umschalten: aktuelle Stellung merken, die andere laden. Beim ersten Mal ist B eine Kopie von A. */
@@ -242,7 +247,7 @@ export function normalizeMaster(raw: unknown): MasterBus {
   return m;
 }
 
-function normalizeSnapshot(raw: unknown): MasterSnapshot {
+export function normalizeSnapshot(raw: unknown): MasterSnapshot {
   const m = createMaster();
   const x = (raw ?? {}) as Partial<Record<keyof MasterBus, Record<string, unknown>>>;
   const inp = x.input ?? {};
@@ -279,6 +284,8 @@ function normalizeSnapshot(raw: unknown): MasterSnapshot {
   m.limiter.on = l.on === true;
   m.limiter.gain = round1(clamp(num(l.gain, m.limiter.gain), LIMIT_GAIN));
   m.limiter.ceiling = round1(clamp(num(l.ceiling, m.limiter.ceiling), LIMIT_CEILING));
+  const preset = (raw as { preset?: unknown } | null)?.preset;
+  m.preset = typeof preset === 'string' ? preset.slice(0, 40) : '';
   return takeSnapshot(m);
 }
 

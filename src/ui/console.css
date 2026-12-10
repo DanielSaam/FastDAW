@@ -117,7 +117,7 @@
   font-size: 18px;
 }
 
-.mc-preset {
+.mc-goal {
   height: 34px;
   padding: 0 8px;
   display: flex;
@@ -129,7 +129,7 @@
   white-space: nowrap;
 }
 
-.mc-preset small {
+.mc-goal small {
   font: 7px var(--font-ui);
   letter-spacing: 2px;
   color: #c9a24a;
@@ -781,7 +781,7 @@
 .mc-root[data-form='port'] .mc-counter { order: 3; margin-left: auto; }
 .mc-root[data-form='port'] .mc-close { order: 4; }
 .mc-root[data-form='port'] .mc-transport { order: 5; }
-.mc-root[data-form='port'] .mc-preset { order: 6; }
+.mc-root[data-form='port'] .mc-goal { order: 6; }
 .mc-root[data-form='port'] .mc-ab { order: 7; }
 .mc-root[data-form='port'] .mc-cmp { display: none; }
 
@@ -1281,4 +1281,113 @@
     gap: 1px;
     padding-bottom: 3px;
   }
+}
+
+/* ---------- Presets, Assistent, Hinweise ---------- */
+
+.mc-pset {
+  height: 34px;
+  min-width: 96px;
+  max-width: 190px;
+  padding: 0 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: flex-start;
+  font: bold 12px var(--font-mono);
+  color: #6dffb2;
+  text-shadow: 0 0 6px rgba(109, 255, 178, 0.55);
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.mc-pset span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.mc-pset small {
+  font: 7px var(--font-ui);
+  letter-spacing: 2px;
+  color: #3fae78;
+  text-shadow: none;
+}
+
+.mc-auto {
+  min-width: 52px;
+}
+
+.mc-auto.on span {
+  color: #fff3c4;
+}
+
+.mc-auto.blink {
+  animation: mc-blink 1s steps(2, start) infinite;
+}
+
+@keyframes mc-blink {
+  to {
+    filter: brightness(1.6);
+  }
+}
+
+.mc-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 14px;
+  transform: translateX(-50%);
+  max-width: min(92%, 720px);
+  padding: 8px 14px;
+  background: rgba(16, 18, 20, 0.94);
+  border: 1px solid #6dffb2;
+  border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.6);
+  color: #d8ffe9;
+  font: 13px/1.35 var(--font-ui);
+  z-index: 3;
+}
+
+.mc-toast.hidden {
+  display: none;
+}
+
+/* Handy: Preset-Anzeige statt Schriftzug */
+.mc-root[data-form='land'] .mc-brand,
+.mc-root[data-form='port'] .mc-brand {
+  display: none;
+}
+
+.mc-root[data-form='port'] .mc-pset {
+  order: 2;
+  flex: 1 1 auto;
+  max-width: none;
+}
+
+@media (max-width: 840px) {
+  .mc-root[data-form='land'] .mc-pset {
+    min-width: 80px;
+    max-width: 120px;
+  }
+  .mc-root[data-form='land'] .mc-auto {
+    min-width: 44px;
+  }
+}
+
+/* Hochformat: zweite Kopfzeile mit Transport, Ziel, AUTO, A, B in einer Reihe */
+.mc-root[data-form='port'] .mc-auto {
+  min-width: 40px;
+}
+.mc-root[data-form='port'] .mc-auto span {
+  font-size: 9px;
+}
+.mc-root[data-form='port'] .mc-goal {
+  padding: 0 5px;
+  font-size: 11px;
+}
+.mc-root[data-form='port'] .mc-transport .tp {
+  width: 36px;
+}
+.mc-root[data-form='port'] .mc-ab {
+  gap: 3px;
 }
