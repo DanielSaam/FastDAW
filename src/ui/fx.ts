@@ -19,10 +19,14 @@ import {
   paramToNorm,
 } from '../fx/registry';
 import type { FxDef, FxParamDef, FxUnit } from '../fx/types';
+import { decodeTune, noteName } from '../audio/tunedsp';
 import { GrMeter } from './comp';
 import { confirmDialog } from './confirm';
 import { RotaryKnob } from './controls';
 import { GrNeedle } from './master';
+
+/** LEDs der Korrektur-Anzeige im PITCH TUNE (ungerade: die mittlere steht für 0 Cent) */
+const TUNE_LEDS = 11;
 
 /** Kennung des Racks auf der Summe (statt einer Spur-ID) */
 export const MASTER_RACK = 'master';
@@ -93,6 +97,7 @@ class UnitView {
   private needle: GrNeedle | null = null;
   private leds: GrMeter | null = null;
   private lamps: HTMLElement[] = [];
+  private tune: { lcd: HTMLElement; leds: HTMLElement[]; text: string; lit: number } | null = null;
   private on = true;
 
   constructor(
@@ -187,9 +192,31 @@ class UnitView {
     this.update(unit, 0, 1);
   }
 
-  private buildMeter(kind: 'vu' | 'leds' | 'gate'): HTMLElement {
+  private buildMeter(kind: 'vu' | 'leds' | 'gate' | 'tune'): HTMLElement {
     const m = document.createElement('div');
     m.className = `fx-meter fx-meter-${kind}`;
+    if (kind === 'tune') {
+      // Grüne Notenanzeige wie ein altes LCD, darunter die Korrektur als LED-Kette (♭ links, ♯ rechts)
+      const lcd = document.createElement('div');
+      lcd.className = 'fx-tune-lcd';
+      lcd.textContent = '--';
+      const row = document.createElement('div');
+      row.className = 'fx-tune-leds';
+      const leds: HTMLElement[] = [];
+      for (let i = 0; i < TUNE_LEDS; i++) {
+        const led = document.createElement('i');
+        const off = Math.abs(i - (TUNE_LEDS - 1) / 2);
+        led.className = off === 0 ? 'led led-green' : off <= 2 ? 'led led-amber' : 'led led-red';
+        leds.push(led);
+        row.append(led);
+      }
+      const lab = document.createElement('div');
+      lab.className = 'fx-meter-label fx-tune-scale';
+      lab.innerHTML = '<span>−100</span><span>CORRECTION</span><span>+100</span>';
+      m.append(lcd, row, lab);
+      this.tune = { lcd, leds, text: '--', lit: -1 };
+      return m;
+    }
     if (kind === 'vu') {
       this.needle = new GrNeedle(true);
       m.append(this.needle.el);
@@ -213,6 +240,10 @@ class UnitView {
 
   /** Pegelreduktion (dB) auf das Meter der Frontplatte; dt in s */
   meter(gr: number, dt: number): void {
+    if (this.tune) {
+      this.tuneMeter(this.on ? gr : 0);
+      return;
+    }
     this.needle?.update(gr, dt);
     this.leds?.update(gr, dt);
     if (this.lamps.length) {
@@ -222,8 +253,28 @@ class UnitView {
     }
   }
 
+  /** Notenanzeige und Cent-LED des PITCH TUNE (Wert aus encodeTune) */
+  private tuneMeter(v: number): void {
+    const t = this.tune!;
+    const r = decodeTune(v);
+    const text = r ? noteName(r.note) : '--';
+    // Korrektur -100…+100 Cent auf die LED-Kette, die mittlere LED = keine Korrektur
+    const half = (TUNE_LEDS - 1) / 2;
+    const lit = r ? half + Math.max(-half, Math.min(half, Math.round((r.cents / 100) * half))) : -1;
+    if (text !== t.text) {
+      t.text = text;
+      t.lcd.textContent = text;
+      t.lcd.classList.toggle('on', !!r);
+    }
+    if (lit !== t.lit) {
+      if (t.lit >= 0) t.leds[t.lit].classList.remove('on');
+      if (lit >= 0) t.leds[lit].classList.add('on');
+      t.lit = lit;
+    }
+  }
+
   get hasMeter(): boolean {
-    return !!(this.needle || this.leds);
+    return !!(this.needle || this.leds || this.tune);
   }
 
   update(u: FxUnit, index: number, count: number): void {

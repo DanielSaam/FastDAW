@@ -21,8 +21,16 @@ export class WorkletFx implements FxProcessor {
   private applied = false;
   private disposed = false;
 
-  /** channels = 1: rechnet einkanalig (Kanalzug einer Mono-Spur) */
-  constructor(private ctx: BaseAudioContext, private name: string, private channels: 1 | 2 = 2) {
+  /**
+   * channels = 1: rechnet einkanalig (Kanalzug einer Mono-Spur).
+   * readout = 'last': der Prozessor meldet den letzten Wert statt des größten (Notenanzeige).
+   */
+  constructor(
+    private ctx: BaseAudioContext,
+    private name: string,
+    private channels: 1 | 2 = 2,
+    private readout: 'max' | 'last' = 'max',
+  ) {
     this.input = ctx.createGain();
     this.output = ctx.createGain();
     this.input.connect(this.output);
@@ -44,7 +52,7 @@ export class WorkletFx implements FxProcessor {
       channelCount: this.channels,
       channelCountMode: 'explicit',
       channelInterpretation: 'speakers',
-      processorOptions: { params: this.params, report: this.report },
+      processorOptions: { params: this.params, report: this.report, readout: this.readout },
     });
     if (this.report) n.port.onmessage = (e: MessageEvent<number>) => (this.reduction = e.data);
     this.key = JSON.stringify(this.params);

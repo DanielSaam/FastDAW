@@ -4131,6 +4131,120 @@ textarea {
   --on: #ffb35c;
 }
 
+/* PITCH TUNE: dunkelgrüne Platte, grünes Noten-LCD, Tonart als kleine Klaviatur */
+.fx-skin-tune .fx-p-speed { grid-area: speed; }
+.fx-skin-tune .fx-p-key { grid-area: key; }
+.fx-skin-tune .fx-p-scale { grid-area: scale; }
+
+.fx-skin-tune {
+  background:
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.03) 0 1px, transparent 1px 3px),
+    linear-gradient(180deg, #2a3a31, #18221c 60%, #212d26);
+}
+
+.fx-skin-tune .fx-unit-name {
+  font: bold 13px var(--font-ui);
+  letter-spacing: 4px;
+}
+
+.fx-skin-tune .fx-ctrls {
+  grid-template-columns: 1fr 1fr 1.35fr;
+  grid-template-areas:
+    'meter meter speed'
+    'key key key'
+    'scale scale scale';
+  gap: 5px 4px;
+}
+
+.fx-meter-tune {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 4px;
+  padding: 4px 6px;
+  background: #0d120f;
+  border: 1px solid #000;
+  border-radius: 3px;
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.fx-tune-lcd {
+  height: 30px;
+  font: bold 24px/30px 'Courier New', monospace;
+  text-align: center;
+  color: #3d5a37;
+  background: linear-gradient(180deg, #a9c98e, #8fb276);
+  border-radius: 2px;
+  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.45);
+  letter-spacing: 1px;
+}
+
+.fx-tune-lcd.on {
+  color: #10200c;
+}
+
+.fx-tune-leds {
+  display: flex;
+  justify-content: space-between;
+  padding: 0 2px;
+}
+
+.fx-tune-leds .led {
+  width: 8px;
+  height: 8px;
+}
+
+.fx-tune-scale {
+  display: flex;
+  justify-content: space-between;
+  color: #cfe0c8;
+}
+
+/* RETUNE-Knopf: Endbeschriftung ROBOT/NATUR über die ganze Spalte, nicht nur Knopfbreite */
+.fx-skin-tune .fx-p-speed .rotary {
+  align-self: stretch;
+}
+
+.fx-skin-tune .fx-p-speed .rotary-legend {
+  gap: 4px;
+}
+
+/* Tonart als Klaviatur: Halbtöne schwarz und etwas schmaler */
+.fx-skin-tune .fx-p-key .fx-switch-row {
+  gap: 1px;
+}
+
+.fx-skin-tune .fx-p-key .fx-opt {
+  --off: #e9e6dc;
+  --on: #7cff8a;
+  height: 26px;
+  min-width: 0;
+  padding: 0;
+}
+
+.fx-skin-tune .fx-p-key .fx-opt span {
+  font-size: 8px;
+  color: #222;
+}
+
+.fx-skin-tune .fx-p-key .fx-opt:is(:nth-child(2), :nth-child(4), :nth-child(7), :nth-child(9), :nth-child(11)) {
+  --off: #1a1b1d;
+}
+
+.fx-skin-tune .fx-p-key .fx-opt:is(:nth-child(2), :nth-child(4), :nth-child(7), :nth-child(9), :nth-child(11)):not(.on) span {
+  color: #ddd;
+}
+
+.fx-skin-tune .fx-p-scale .fx-opt {
+  --off: #1e3a28;
+  --on: #7cff8a;
+  height: 22px;
+}
+
+.fx-skin-tune .fx-p-scale .fx-opt.on span {
+  color: #0d2010;
+}
+
 /* Große Knöpfe der Hauptregler */
 .fx-unit .fx-big .rotary-body {
   width: 58px;
