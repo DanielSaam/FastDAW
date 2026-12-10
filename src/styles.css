@@ -5297,3 +5297,72 @@ body.reordering * {
   white-space: pre-wrap;
   pointer-events: none;
 }
+
+/* --- Warp (Tempo folgen) --- */
+.clip-tools button.on {
+  background: linear-gradient(#f6d860, #c9a226);
+}
+
+.clip-warp {
+  display: inline-block;
+  margin-right: 4px;
+  padding: 0 3px;
+  font: bold 8px/11px Tahoma, Verdana, sans-serif;
+  color: #1d1a0b;
+  background: #e8c547;
+  border: 1px solid #5a4a10;
+  border-radius: 2px;
+  vertical-align: 1px;
+}
+
+.warp-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.warp-lbl {
+  font: bold 10px Tahoma, Verdana, sans-serif;
+  color: #333;
+  min-width: 54px;
+}
+
+.warp-row .warp-lbl:last-child {
+  min-width: 0;
+}
+
+.warp-step {
+  padding: 0 10px;
+}
+
+.warp-bpm {
+  flex: 0 1 96px;
+  text-align: center;
+}
+
+.warp-info {
+  font-size: 11px;
+  color: #222;
+  margin: -2px 0 6px 60px;
+}
+
+.warp-mode.on {
+  background: linear-gradient(#f6d860, #c9a226);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+}
+
+.warp-hint {
+  font-size: 11px;
+  color: #333;
+  flex: 1;
+  min-width: 0;
+}
+
+.warp-actions {
+  flex-wrap: wrap;
+}
+
+.hw-flat:disabled {
+  color: #888;
+}

@@ -18,6 +18,8 @@ import type { ClipLink } from '../app';
 import { chooseNewTrack, hiddenMenu, trackMenu } from './trackmenu';
 import { GRID_VALUES, type GridLine, formatBBT, gridLines } from '../grid';
 import { MAX_REPEAT } from '../clips';
+import { warpDialog } from './warp';
+import { fmtBpm } from '../warp';
 
 /** Spurkopf; etwas breiter seit Track View und Automationsmodus darin sitzen */
 const HEADER_W = 172;
@@ -437,13 +439,15 @@ export class EditWindow {
     el.dataset.end = String(end);
     el.style.left = `${end * this.px}px`;
     el.innerHTML = `<button data-act="dup" title="Duplizieren (Strg+D): Kopie direkt dahinter">DUP</button>
-      <button data-act="rep" title="Wiederholen (Alt+R): mehrere Kopien hintereinander">×N</button>`;
+      <button data-act="rep" title="Wiederholen (Alt+R): mehrere Kopien hintereinander">×N</button>
+      <button data-act="warp" class="${c.warp ? 'on' : ''}" title="Warp: an das Session-Tempo anpassen, ohne die Tonhöhe zu ändern">WARP</button>`;
     // Eigene Tasten: nicht als Geste im Spurbereich behandeln
     el.addEventListener('pointerdown', (e) => e.stopPropagation());
     el.addEventListener('click', (e) => {
       const act = (e.target as HTMLElement).closest('button')?.dataset.act;
       if (act === 'dup') this.app.duplicateSelected();
       else if (act === 'rep') void this.repeatDialog();
+      else if (act === 'warp') void warpDialog(this.app, c.id);
     });
     return el;
   }
@@ -519,6 +523,14 @@ export class EditWindow {
     const label = document.createElement('div');
     label.className = 'clip-name';
     label.textContent = c.name;
+    if (c.warp) {
+      // Kleines Schild wie "Elastic Audio" in Pro Tools: Clip folgt dem Tempo, Originaltempo dabei
+      const tag = document.createElement('span');
+      tag.className = 'clip-warp';
+      tag.textContent = `W ${fmtBpm(c.warp.bpm)}`;
+      tag.title = `Gewarpt: Original ${fmtBpm(c.warp.bpm)} BPM, ${c.warp.mode === 'beats' ? 'BEATS' : 'TONES'}`;
+      label.prepend(tag);
+    }
     const wave = document.createElement('div');
     wave.className = 'wave';
     el.append(label, wave);

@@ -5,7 +5,7 @@
 //   4 Byte   Länge des JSON-Headers in Byte (uint32)
 //   n Byte   JSON-Header (UTF-8), danach Nullbytes bis zur nächsten 4-Byte-Grenze
 //   Rest     Rohdaten aller Kanäle als Float32, in der Reihenfolge von header.audio
-import type { Project } from '../model';
+import { type Project, clipBuffers } from '../model';
 
 export const BACKUP_EXT = '.fastdaw';
 const MAGIC = 'FDAWBAK1';
@@ -44,7 +44,7 @@ function projectToJson(p: Project): Project {
 /** Nur Audio, auf das ein Clip verweist, kommt ins Backup. */
 export function referencedIds(p: Project): Set<string> {
   const ids = new Set<string>();
-  for (const t of p.tracks) for (const c of t.clips) ids.add(c.bufferId);
+  for (const t of p.tracks) for (const c of t.clips) for (const id of clipBuffers(c)) ids.add(id);
   return ids;
 }
 
