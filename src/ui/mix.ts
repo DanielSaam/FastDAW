@@ -49,7 +49,7 @@ interface Strip {
   mute: HTMLButtonElement;
   /** Automationsmodus (READ, TOUCH, …) links neben der dB-Anzeige */
   auto: HTMLButtonElement;
-  name: HTMLInputElement;
+  name: HTMLButtonElement;
   /** Eingangsschild (MIC 1 bzw. MIC 1-2) */
   input: HTMLElement;
   /** Ausgangsschild (MAIN bzw. Routing-Ordner) */
@@ -91,7 +91,7 @@ interface ReturnStrip {
   dbLcd: HTMLElement;
   mute: HTMLButtonElement;
   module: HTMLButtonElement;
-  name: HTMLInputElement;
+  name: HTMLButtonElement;
   key: string;
 }
 
@@ -348,7 +348,7 @@ export class MixWindow {
       // Schmal: Pan-Anzeige neben den Pan-Knopf statt in eine eigene Zeile darunter
       if (narrow && s.panLcd.parentElement !== s.knobRow) s.knobRow.append(s.panLcd);
       else if (!narrow && s.panLcd.parentElement === s.knobRow) s.knobRow.after(s.panLcd);
-      s.name.value = narrow ? abbreviateName(t.name, NARROW_NAME) : t.name;
+      s.name.textContent = narrow ? abbreviateName(t.name, NARROW_NAME) : t.name;
       s.name.title = t.name;
       // Stereo-Kanalzug: Eingang 1-2 wie an der Konsole, Pan-Regler ist dann die Balance
       s.input.innerHTML = `<span>IN</span> ${bus ? 'BUS' : t.stereo ? 'MIC 1-2' : 'MIC 1'}`;
@@ -472,12 +472,12 @@ export class MixWindow {
     // Scribble-Strip: beleuchtetes LCD mit Spurnamen, antippen zum Umbenennen
     const scribble = document.createElement('div');
     scribble.className = 'scribble';
-    const name = document.createElement('input');
-    // Nur Anzeige: Tippen öffnet den Umbenennen-Dialog oben (Tastatur verdeckt sonst den Strip)
-    name.readOnly = true;
+    // Nur Anzeige, kein Eingabefeld: Tippen öffnet das Spurmenü, langes Drücken sortiert um
+    const name = document.createElement('button');
+    name.className = 'scribble-name';
     name.tabIndex = -1;
     name.setAttribute('aria-label', 'Spurmenü');
-    name.value = track.name;
+    name.textContent = track.name;
     scribble.append(name);
     const num = document.createElement('div');
     num.className = 'channel-num';
@@ -643,8 +643,8 @@ export class MixWindow {
     fsec.append(fader.el);
     const scribble = document.createElement('div');
     scribble.className = 'scribble';
-    const name = document.createElement('input');
-    name.readOnly = true;
+    const name = document.createElement('button');
+    name.className = 'scribble-name';
     name.tabIndex = -1;
     name.setAttribute('aria-label', 'Return umbenennen');
     scribble.append(name);
@@ -674,7 +674,7 @@ export class MixWindow {
     s.fader.setDb(r.volumeDb);
     s.dbLcd.textContent = formatDb(r.volumeDb);
     s.mute.classList.toggle('on', r.mute);
-    s.name.value = this.view.narrow ? abbreviateName(r.name, NARROW_NAME) : r.name;
+    s.name.textContent = this.view.narrow ? abbreviateName(r.name, NARROW_NAME) : r.name;
     s.name.title = r.name;
     s.mute.querySelector('span')!.textContent = this.view.narrow ? 'M' : 'MUTE';
     const key = `${active}|${r.fx.map((u) => `${u.type}${u.on}`).join(',')}`;
