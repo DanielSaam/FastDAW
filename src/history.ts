@@ -2,7 +2,7 @@
 // einen Schnappschuss des Session-Modells (reines JSON, wenige kB). Neue Parameter, Effekte oder
 // Sends sind damit automatisch abgedeckt. Audiodaten stecken nicht darin: Clips verweisen per
 // bufferId, die History hält nur fest, welche Aufnahmen sie noch braucht.
-import { type Project, type Track, normalizeProject } from './model';
+import { type Project, type Track, normalizeProject, trackBufferIds } from './model';
 
 /** Schritte, die sich zurücknehmen lassen (wie "Levels of Undo" in Pro Tools). */
 export const UNDO_LIMIT = 64;
@@ -36,7 +36,7 @@ function decode(json: string): Project {
 
 function bufferIds(p: Project): Set<string> {
   const ids = new Set<string>();
-  for (const t of p.tracks) for (const c of t.clips) ids.add(c.bufferId);
+  for (const t of p.tracks) for (const id of trackBufferIds(t)) ids.add(id);
   return ids;
 }
 
