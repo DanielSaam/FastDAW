@@ -1,6 +1,7 @@
 // Signalverarbeitung von Bus-Kompressor und Limiter, Sample für Sample. Läuft im AudioWorklet
 // (audio/dsp-worklet.ts), live und beim Export; hier ohne Web Audio, damit testbar.
-import { BUS_KNEE_DB, LIMIT_LOOKAHEAD, LIMIT_RELEASE, LIMIT_TP_DELAY, busReductionDb } from '../master';
+import { BUS_KNEE_DB, BUS_SC_HPF, LIMIT_LOOKAHEAD, LIMIT_RELEASE, LIMIT_TP_DELAY, busReductionDb } from '../master';
+import { biquadCoefs } from '../eq';
 
 export interface BusCompParams {
   threshold: number;
@@ -11,6 +12,10 @@ export interface BusCompParams {
   release: number;
   /** dB */
   makeup: number;
+  /** Anteil komprimiert in % (Parallelkompression), fehlt = 100 */
+  mix?: number;
+  /** Sidechain-Hochpass BUS_SC_HPF */
+  scHpf?: boolean;
 }
 
 export interface LimiterParams {
@@ -47,11 +52,19 @@ export class BusCompDsp {
   /** Pegelreduktion in dB: Hauptzweig und (bei AUTO) langsamer Zweig */
   private env = 0;
   private slow = 0;
+  private mixTarget = 1;
+  private mix = 1;
+  private sc = false;
+  /** Sidechain-Hochpass (Butterworth, 12 dB/Oktave), Zustand je Kanal */
+  private scCoefs = new Float64Array(5);
+  private scState = new Float64Array(8);
 
   constructor(private sr: number) {
     this.relFast = coef(AUTO_FAST, sr);
     this.relSlow = coef(AUTO_SLOW, sr);
     this.memAtt = coef(AUTO_MEMORY, sr);
+    // Butterworth-Güte in dB wie BUTTERWORTH_Q_DB in masteringdsp.ts
+    biquadCoefs({ type: 'highpass', frequency: BUS_SC_HPF, Q: -3.010299956639812, gain: 0 }, sr, this.scCoefs);
   }
 
   set(p: BusCompParams): void {
@@ -61,12 +74,18 @@ export class BusCompDsp {
     this.auto = p.release === 0;
     this.rel = this.auto ? this.relFast : coef(p.release, this.sr);
     this.makeupTarget = lin(p.makeup);
+    this.mixTarget = (p.mix ?? 100) / 100;
+    const sc = p.scHpf === true;
+    if (sc && !this.sc) this.scState.fill(0);
+    this.sc = sc;
   }
 
   reset(): void {
     this.env = 0;
     this.slow = 0;
     this.makeup = this.makeupTarget;
+    this.mix = this.mixTarget;
+    this.scState.fill(0);
   }
 
   /** Verarbeitet n Samples an Ort und Stelle (r darf dasselbe Array wie l sein). Liefert die größte GR in dB. */
@@ -76,9 +95,29 @@ export class BusCompDsp {
     let slow = this.slow;
     let mk = this.makeup;
     const mkStep = (this.makeupTarget - mk) / n;
+    let mx = this.mix;
+    const mxStep = (this.mixTarget - mx) / n;
+    const parallel = mx !== 1 || mxStep !== 0;
+    const { sc, scCoefs: c, scState: st } = this;
     let maxGr = 0;
     for (let i = 0; i < n; i++) {
-      const peak = Math.max(Math.abs(l[i]), Math.abs(r[i]));
+      let peak: number;
+      if (sc) {
+        // Erkennung auf dem Hochpass-gefilterten Signal (Direktform I, Zustand je Kanal)
+        let yl = c[0] * l[i] + c[1] * st[0] + c[2] * st[1] - c[3] * st[2] - c[4] * st[3];
+        if (yl < 1e-25 && yl > -1e-25) yl = 0;
+        st[1] = st[0];
+        st[0] = l[i];
+        st[3] = st[2];
+        st[2] = yl;
+        let yr = c[0] * r[i] + c[1] * st[4] + c[2] * st[5] - c[3] * st[6] - c[4] * st[7];
+        if (yr < 1e-25 && yr > -1e-25) yr = 0;
+        st[5] = st[4];
+        st[4] = r[i];
+        st[7] = st[6];
+        st[6] = yr;
+        peak = Math.max(Math.abs(yl), Math.abs(yr));
+      } else peak = Math.max(Math.abs(l[i]), Math.abs(r[i]));
       const inDb = peak > 1e-6 ? 20 * Math.log10(peak) : -120;
       const target = inDb > threshold - BUS_KNEE_DB ? busReductionDb(threshold, ratio, inDb) : 0;
       env = target > env ? target + (env - target) * att : target + (env - target) * rel;
@@ -89,13 +128,18 @@ export class BusCompDsp {
       }
       if (gr > maxGr) maxGr = gr;
       mk += mkStep;
-      const g = Math.pow(10, -gr / 20) * mk;
+      let g = Math.pow(10, -gr / 20) * mk;
+      if (parallel) {
+        mx += mxStep;
+        g = g * mx + (1 - mx);
+      }
       l[i] *= g;
       if (r !== l) r[i] *= g;
     }
     this.env = env;
     this.slow = slow;
     this.makeup = this.makeupTarget;
+    this.mix = this.mixTarget;
     return maxGr;
   }
 }

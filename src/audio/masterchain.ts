@@ -1,12 +1,15 @@
 // Master-Sektion als Web-Audio-Kette. Läuft live in der Engine und offline beim WAV-Export.
 //
-//   input ─ BUS COMP ─ FX-Rack ─ WIDTH ─ Fader ─ LIMIT ─ output
+//   input ─ INPUT+EQ ─ BUS COMP ─ FX-Rack ─ STEREO ─ Fader ─ LIMIT ─ output
+//       └──────────── VERGLEICH (Bypass mit Lautheitsausgleich) ─────────┘
 //
 // Jede Stufe steckt in einem Insert mit IN-Taste: wet/dry klickfrei umschalten und danach den
-// Effekt vom Eingang trennen, damit eine überbrückte Stufe keine Rechenzeit kostet.
-// Kompressor und Limiter rechnen im AudioWorklet (masterdsp.ts). Ist der Worklet nicht geladen
-// (sehr alter Browser), bleiben diese beiden Stufen einfach durchgeschaltet.
+// Effekt vom Eingang trennen, damit eine überbrückte Stufe keine Rechenzeit kostet. INPUT+EQ ist
+// immer eingesteckt (Trim und Phase wirken auch bei EQ aus), die EQ-Taste blendet im Worklet.
+// Alle Stufen außer dem Fader rechnen im AudioWorklet (masterdsp.ts, masteringdsp.ts). Ist der
+// Worklet nicht geladen (sehr alter Browser), bleiben sie einfach durchgeschaltet.
 import { type MasterBus, widthMatrix } from '../master';
+import type { MasterEqParams, StereoParams } from './masteringdsp';
 import { dbToGain } from '../model';
 import { FxRack } from './fxrack';
 import workletUrl from './dsp-worklet.ts?worker&url';
@@ -152,8 +155,16 @@ export async function loadMasterDsp(ctx: BaseAudioContext): Promise<boolean> {
 }
 
 function compParams(m: MasterBus) {
-  const { threshold, ratio, attack, release, makeup } = m.comp;
-  return { threshold, ratio, attack, release, makeup };
+  const { threshold, ratio, attack, release, makeup, mix, scHpf } = m.comp;
+  return { threshold, ratio, attack, release, makeup, mix, scHpf };
+}
+
+function eqParams(m: MasterBus): MasterEqParams {
+  return { input: m.input, eq: m.eq };
+}
+
+function stereoParams(m: MasterBus): StereoParams {
+  return { amount: m.width.amount, bassMono: m.width.bassMono };
 }
 
 function limitParams(m: MasterBus) {
@@ -164,14 +175,20 @@ export class MasterChain {
   readonly input: GainNode;
   readonly output: GainNode;
   readonly rack: FxRack;
+  private pre: Insert;
   private comp: Insert;
   private width: Insert;
-  private widthMatrix: StereoMatrix;
   private fader: GainNode;
   private limiter: Insert;
+  /** VERGLEICH: Ausgang der Kette und Umweg am ganzen Master vorbei */
+  private wet: GainNode;
+  private bypass: GainNode;
+  private compare = false;
+  private eqNode: AudioWorkletNode | null = null;
+  private stereoNode: AudioWorkletNode | null = null;
   private compNode: AudioWorkletNode | null = null;
   private limNode: AudioWorkletNode | null = null;
-  private key = { comp: '', limit: '' };
+  private key = { eq: '', stereo: '', comp: '', limit: '' };
   private m: MasterBus;
   /** Zuletzt gemeldete Pegelreduktion (dB) von Kompressor und Limiter */
   compGr = 0;
@@ -180,20 +197,39 @@ export class MasterChain {
   constructor(private ctx: BaseAudioContext, m: MasterBus, masterDb: number, private report = true) {
     this.m = m;
     this.input = ctx.createGain();
+    this.pre = new Insert(ctx);
     this.comp = new Insert(ctx);
     this.rack = new FxRack(ctx, m.fx);
-    this.widthMatrix = new StereoMatrix(ctx, m.width.amount);
     this.width = new Insert(ctx);
-    this.width.setProc(this.widthMatrix);
     this.fader = ctx.createGain();
     this.limiter = new Insert(ctx);
+    this.wet = ctx.createGain();
+    this.bypass = ctx.createGain();
+    this.bypass.gain.value = 0;
     this.output = ctx.createGain();
-    this.input.connect(this.comp.input);
+    this.input.connect(this.pre.input);
+    this.pre.output.connect(this.comp.input);
     this.comp.output.connect(this.rack.input);
     this.rack.output.connect(this.width.input);
     this.width.output.connect(this.fader).connect(this.limiter.input);
-    this.limiter.output.connect(this.output);
+    this.limiter.output.connect(this.wet).connect(this.output);
     this.apply(m, masterDb, false);
+  }
+
+  /**
+   * VERGLEICH: ganze Master-Sektion umgehen, das unbearbeitete Signal um gainDb angehoben bzw.
+   * abgesenkt (Lautheitsausgleich), damit man den Klang und nicht die Lautstärke vergleicht.
+   */
+  setCompare(on: boolean, gainDb: number): void {
+    const now = this.ctx.currentTime;
+    if (on && !this.compare) this.input.connect(this.bypass).connect(this.output);
+    this.compare = on;
+    this.wet.gain.setTargetAtTime(on ? 0 : 1, now, 0.015);
+    this.bypass.gain.setTargetAtTime(on ? dbToGain(gainDb) : 0, now, 0.015);
+  }
+
+  get comparing(): boolean {
+    return this.compare;
   }
 
   /** Kompressor und Limiter einsetzen; vorher loadMasterDsp(ctx) abwarten. */
@@ -212,21 +248,37 @@ export class MasterChain {
       if (this.report) n.port.onmessage = (e: MessageEvent<number>) => onGr(e.data);
       return n;
     };
+    const quiet = () => {};
+    this.eqNode = node('master-eq', eqParams(this.m), quiet);
+    this.stereoNode = node('master-stereo', stereoParams(this.m), quiet);
     this.compNode = node('bus-comp', compParams(this.m), (gr) => (this.compGr = gr));
     this.limNode = node('bus-limiter', limitParams(this.m), (gr) => (this.limitGr = gr));
+    this.key.eq = JSON.stringify(eqParams(this.m));
+    this.key.stereo = JSON.stringify(stereoParams(this.m));
     this.key.comp = JSON.stringify(compParams(this.m));
     this.key.limit = JSON.stringify(limitParams(this.m));
+    this.pre.setProc({ input: this.eqNode, output: this.eqNode });
+    this.width.setProc({ input: this.stereoNode, output: this.stereoNode });
     this.comp.setProc({ input: this.compNode, output: this.compNode });
     this.limiter.setProc({ input: this.limNode, output: this.limNode });
   }
 
   apply(m: MasterBus, masterDb: number, smooth = true): void {
     this.m = m;
+    this.pre.set(true, smooth);
     this.comp.set(m.comp.on, smooth);
     this.limiter.set(m.limiter.on, smooth);
     this.width.set(m.width.on, smooth);
-    this.widthMatrix.apply(m.width.amount, smooth);
     this.rack.apply(m.fx, smooth);
+    const send = (node: AudioWorkletNode | null, k: 'eq' | 'stereo', params: object) => {
+      const key = JSON.stringify(params);
+      if (node && key !== this.key[k]) {
+        this.key[k] = key;
+        node.port.postMessage(params);
+      }
+    };
+    send(this.eqNode, 'eq', eqParams(m));
+    send(this.stereoNode, 'stereo', stereoParams(m));
     const g = dbToGain(masterDb);
     if (smooth) this.fader.gain.setTargetAtTime(g, this.ctx.currentTime, 0.01);
     else this.fader.gain.value = g;
@@ -247,5 +299,10 @@ export class MasterChain {
   /** Wie viele Stufen gerade rechnen (für Tests und die Lastanzeige) */
   get activeStages(): number {
     return [this.comp, this.width, this.limiter].filter((s) => s.active).length + this.rack.activeCount;
+  }
+
+  /** Rechnet der EQ-/Input-Worklet? (für Tests) */
+  get preActive(): boolean {
+    return this.pre.active;
   }
 }
