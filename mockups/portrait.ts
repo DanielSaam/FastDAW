@@ -125,7 +125,6 @@ function waveCanvas(seed: number, color: string): HTMLCanvasElement {
 }
 
 const BAR = 74; // px pro Takt im Entwurf
-const HEAD = 104;
 
 function editScreen(): void {
   app.append(topbar('edit', true));
