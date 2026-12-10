@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use super::color::Delay;
 use super::fxdsp::FxParams;
 use super::rack::Rack;
 use super::strip::{StripDsp, StripSettings};
@@ -160,6 +161,8 @@ pub struct TrackMix {
     strip_settings: StripSettings,
     /// FX-Rack hinter EQ/Kompressor, vor dem Fader (None nur kurz beim Übernehmen)
     rack: Option<Box<Rack>>,
+    /// Laufzeitausgleich (PDC): wartet, bis die Spur mit der langsamsten gleichzieht
+    pdc: Option<Box<Delay>>,
 }
 
 impl TrackMix {
@@ -176,7 +179,14 @@ impl TrackMix {
             strip: dsp,
             strip_settings: strip,
             rack: Some(rack),
+            pdc: None,
         }
+    }
+
+    /// Laufzeitausgleich in Samples (0 = keiner)
+    pub fn with_pdc(mut self, frames: usize) -> Self {
+        self.pdc = (frames > 0).then(|| Box::new(Delay::new(frames)));
+        self
     }
 
     /// Neue Kanalzug-Einstellungen (Regler bewegt): gleitet wie im Browser
@@ -209,6 +219,8 @@ pub fn side_gains(gain: f32, pan: f32, stereo: bool) -> [f32; 2] {
 pub struct Mix {
     pub tracks: Vec<TrackMix>,
     scratch: [Vec<f32>; 2],
+    /// Längste Laufzeit aller Spuren (Samples): um so viel ist alles später zu hören
+    pub latency: i64,
 }
 
 impl Mix {
@@ -216,6 +228,7 @@ impl Mix {
         Self {
             tracks,
             scratch: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
+            latency: 0,
         }
     }
 
@@ -230,6 +243,9 @@ impl Mix {
                 let s = t.strip_settings;
                 t.strip.set(&s);
                 // Laufendes Rack behalten, das neu gebaute wie eine Rack-Änderung übernehmen
+                if t.pdc.as_ref().map(|d| d.len()) == o.pdc.as_ref().map(|d| d.len()) {
+                    std::mem::swap(&mut t.pdc, &mut o.pdc);
+                }
                 std::mem::swap(&mut t.rack, &mut o.rack);
                 if let (Some(live), Some(fresh)) = (&mut t.rack, o.rack.take()) {
                     live.replace(fresh);
@@ -311,6 +327,13 @@ impl Mix {
             t.params.gr.fetch_max(t.strip.reduction.max(0.0).to_bits(), Ordering::Relaxed);
             if let Some(r) = t.rack.as_mut().filter(|r| !r.is_empty()) {
                 r.process(sl, if t.stereo { Some(&mut *sr) } else { None }, n);
+            }
+            if let Some(d) = &mut t.pdc {
+                for i in 0..n {
+                    let y = d.tick([sl[i] as f64, sr[i] as f64]);
+                    sl[i] = y[0] as f32;
+                    sr[i] = y[1] as f32;
+                }
             }
             // Pegel über den Block rampen (kein Zippern beim Fader-Ziehen)
             let inv = 1.0 / n as f32;
@@ -564,6 +587,38 @@ mod tests {
         let peak3 = l.iter().fold(0.0f32, |a, v| a.max(v.abs()));
         // Mono-Spur in der Mitte: -3 dB Pan-Gesetz
         assert!(peak3 > 0.69, "peak ohne DYN {peak3}");
+    }
+
+    #[test]
+    fn latency_compensation_lines_tracks_up() {
+        use super::super::rack::{rack_latency, FxUnitSpec};
+        let mut click = vec![0.0; 1000];
+        click[100] = 1.0;
+        // Spur 1: TUBE ganz trocken (MIX 0) und ausgeschaltet: verzögert trotzdem um die Laufzeit
+        let tube = FxUnitSpec {
+            id: "tb".into(),
+            kind: "tube".into(),
+            on: false,
+            params: [("mix".to_string(), 0.0)].into_iter().collect(),
+        };
+        let lat = rack_latency(std::slice::from_ref(&tube));
+        assert_eq!(lat, 192);
+        let rack = Box::new(Rack::new(&[tube], 48_000.0, &mut HashMap::new()));
+        let p1 = Arc::new(TrackParams::new(1.0, -1.0, 1));
+        let p2 = Arc::new(TrackParams::new(1.0, 1.0, 2));
+        let t1 = TrackMix::new(p1, false, vec![clip(buf(click.clone()), 0, 1000)], 48_000.0, StripSettings::default(), rack);
+        let t2 = TrackMix::new(p2, false, vec![clip(buf(click), 0, 1000)], 48_000.0, StripSettings::default(), no_rack()).with_pdc(lat);
+        let mut m = Mix::new(vec![t1, t2]);
+        let mut l = vec![0.0; 1000];
+        let mut r = vec![0.0; 1000];
+        for b in 0..1000 / 125 {
+            let o = b * 125;
+            m.render(o as i64, 125, true, &mut l[o..o + 125], &mut r[o..o + 125]);
+        }
+        // Spur 1 hart links, Spur 2 hart rechts: beide Klicks landen am selben Sample
+        let peak = |v: &[f32]| (0..v.len()).max_by(|&a, &b| v[a].abs().total_cmp(&v[b].abs())).unwrap();
+        assert_eq!(peak(&l), 100 + 192);
+        assert_eq!(peak(&r), 100 + 192);
     }
 
     #[test]

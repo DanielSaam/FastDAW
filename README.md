@@ -67,11 +67,13 @@ Audio-Engine in Rust** statt Web Audio: kleinere Puffer und damit deutlich wenig
 
 Was der Prototyp nativ kann: Clips abspielen (mit Fades, Crossfades, Clip-Gain), Loop, eine Spur aufnehmen
 (auch Punch und Loop-Aufnahme), Metronom und Vorzähler, Fader/Pan/Mute/Solo samt Automation, Meter,
-Kanal-EQ (BRIT und NASH 32) und Kanal-Kompressor samt GR-Anzeige, im FX-Rack OPTO, FET, DE-ESSER und GATE.
+Kanal-EQ (BRIT und NASH 32) und Kanal-Kompressor samt GR-Anzeige, im FX-Rack OPTO, FET, DE-ESSER, GATE, TUBE,
+TAPE, PROGRAM EQ und PITCH TUNE, dazu der Laufzeitausgleich (TUBE und TAPE verzögern um 192 Samples, PITCH TUNE um
+576, wie im Browser).
 Kanalzug und Rack-Module rechnen in Rust dieselben Formeln wie im Browser (Tests gegen Referenzen aus dem Web-Code,
-`scripts/strip-fixture.ts` und `scripts/fx-fixture.ts`).
-Noch nicht zu hören: die übrigen Rack-Effekte (TAPE, TUBE, PROGRAM EQ, PITCH TUNE, CHORUS, Hall, Echo), Sends und
-Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter über Web Audio rechnet).
+`scripts/strip-fixture.ts`, `scripts/fx-fixture.ts`, für TUBE/TAPE/PROGRAM EQ aus Chromium `scripts/color-fixture.ts`:
+Abweichung unter -69 dB).
+Noch nicht zu hören: CHORUS, Hall, Echo, Sends und Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter über Web Audio rechnet).
 
 ![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
 

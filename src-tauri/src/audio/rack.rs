@@ -19,6 +19,7 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 
+use super::color::Delay;
 use super::fxdsp::{FxDsp, FxKind, FxParams};
 use super::mix::MAX_BLOCK;
 
@@ -49,6 +50,16 @@ impl FxUnitSpec {
     pub fn params(&self) -> Option<FxParams> {
         FxKind::parse(&self.kind).map(|k| FxParams::from_map(k, &self.params))
     }
+
+    /// Laufzeit in Samples, auch wenn das Modul aus ist (der trockene Weg wartet genauso lange)
+    pub fn latency(&self) -> usize {
+        FxKind::parse(&self.kind).map_or(0, |k| k.latency())
+    }
+}
+
+/// Laufzeit eines ganzen Racks (Samples), wie rackLatency in fxrack.ts
+pub fn rack_latency(units: &[FxUnitSpec]) -> usize {
+    units.iter().map(|u| u.latency()).sum()
 }
 
 pub fn unit_key(id: &str) -> u64 {
@@ -60,15 +71,32 @@ pub fn unit_key(id: &str) -> u64 {
 /// Pegelreduktion eines Moduls für das Meter auf der Frontplatte (dB als f32-Bits, größter Wert seit
 /// dem letzten Auslesen)
 #[derive(Default)]
-pub struct SlotMeter(AtomicU32);
+pub struct SlotMeter {
+    bits: AtomicU32,
+    /// Letzten Wert zeigen statt des größten (Notenanzeige von PITCH TUNE)
+    last: bool,
+}
 
 impl SlotMeter {
     pub fn take(&self) -> f32 {
-        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
+        if self.last {
+            return f32::from_bits(self.bits.load(Ordering::Relaxed));
+        }
+        f32::from_bits(self.bits.swap(0, Ordering::Relaxed))
     }
 
     fn report(&self, gr: f64) {
-        self.0.fetch_max((gr.max(0.0) as f32).to_bits(), Ordering::Relaxed);
+        let v = (gr.max(0.0) as f32).to_bits();
+        if self.last {
+            self.bits.store(v, Ordering::Relaxed);
+        } else {
+            self.bits.fetch_max(v, Ordering::Relaxed);
+        }
+    }
+
+    /// Ganz aus: Anzeige leeren
+    fn clear(&self) {
+        self.bits.store(0, Ordering::Relaxed);
     }
 }
 
@@ -76,6 +104,8 @@ struct Slot {
     key: u64,
     dsp: Option<Box<FxDsp>>,
     params: Option<FxParams>,
+    /// Trockener Weg eines Moduls mit Laufzeit: wartet genauso lange wie der Effekt
+    align: Option<Box<Delay>>,
     on: bool,
     /// Anteil des Effekts (0 = trocken, 1 = nur Effekt)
     wet: f64,
@@ -117,7 +147,16 @@ impl Rack {
                     active: u.on && dsp.is_some(),
                     dsp,
                     params,
-                    meter: meters.entry(key).or_default().clone(),
+                    align: Some(u.latency()).filter(|&l| l > 0).map(|l| Box::new(Delay::new(l))),
+                    meter: meters
+                        .entry(key)
+                        .or_insert_with(|| {
+                            Arc::new(SlotMeter {
+                                bits: AtomicU32::new(0),
+                                last: FxKind::parse(&u.kind).is_some_and(|k| k.meter_last()),
+                            })
+                        })
+                        .clone(),
                 }
             })
             .collect();
@@ -156,6 +195,7 @@ impl Rack {
             }
             s.wet = o.wet;
             s.active = o.active;
+            std::mem::swap(&mut s.align, &mut o.align);
             if let (Some(a), Some(b)) = (&mut s.dsp, &mut o.dsp) {
                 // Laufenden Zustand übernehmen, dann die neuen Werte darauf
                 std::mem::swap(a, b);
@@ -215,6 +255,23 @@ impl Rack {
         for s in &mut self.slots {
             let Some(dsp) = &mut s.dsp else { continue };
             let target = if s.on { 1.0 } else { 0.0 };
+            if let Some(align) = &mut s.align {
+                // Laufzeit: trockener Weg immer verzögert, auch wenn das Modul aus ist
+                let [dl, dr] = &mut *self.dry;
+                for i in 0..n {
+                    let x = [l[i] as f64, r.as_ref().map_or(0.0, |r| r[i] as f64)];
+                    let y = align.tick(x);
+                    dl[i] = y[0] as f32;
+                    dr[i] = y[1] as f32;
+                }
+                if !s.active && !s.on {
+                    l[..n].copy_from_slice(&dl[..n]);
+                    if let Some(r) = &mut r {
+                        r[..n].copy_from_slice(&dr[..n]);
+                    }
+                    continue;
+                }
+            }
             if !s.active {
                 if !s.on {
                     continue;
@@ -226,11 +283,13 @@ impl Rack {
                 s.meter.report(gr);
                 continue;
             }
-            // Überblenden: trockenes Signal merken, Effekt rechnen, mischen
+            // Überblenden: trockenes Signal merken (bei Laufzeit schon verzögert), Effekt rechnen, mischen
             let [dl, dr] = &mut *self.dry;
-            dl[..n].copy_from_slice(&l[..n]);
-            if let Some(r) = &r {
-                dr[..n].copy_from_slice(&r[..n]);
+            if s.align.is_none() {
+                dl[..n].copy_from_slice(&l[..n]);
+                if let Some(r) = &r {
+                    dr[..n].copy_from_slice(&r[..n]);
+                }
             }
             let gr = dsp.process(l, r.as_deref_mut(), n);
             s.meter.report(gr);
@@ -250,6 +309,7 @@ impl Rack {
                 // Ganz aus: nicht mehr rechnen, Zustand vergessen (wie der Worklet ohne Eingang)
                 s.active = false;
                 dsp.reset();
+                s.meter.clear();
             }
         }
         self.rewire(l, r, n);
@@ -399,7 +459,7 @@ mod tests {
 
     #[test]
     fn unknown_modules_pass_through() {
-        let mut rack = Rack::new(&[unit("t", "tape", true, &[])], 48_000.0, &mut HashMap::new());
+        let mut rack = Rack::new(&[unit("t", "chorus", true, &[])], 48_000.0, &mut HashMap::new());
         let mut x = signal(0);
         let want = x.clone();
         rack.process(&mut x, None, 128);
