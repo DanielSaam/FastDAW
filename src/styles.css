@@ -423,7 +423,8 @@ button {
 /* DUP / ×N rechts neben dem gewählten Clip */
 .clip-tools {
   position: absolute;
-  top: 2px;
+  /* Unten neben dem Clip: oben rechts sitzt der Fade-Out-Griff, den der Daumen sonst mit DUP verwechselt */
+  bottom: 2px;
   margin-left: 2px;
   display: flex;
   gap: 2px;
@@ -795,6 +796,26 @@ button {
 
 .fade-h.out[data-shape]::after {
   right: 13px;
+}
+
+/* Finger: etwas größere Griffe (der Fangbereich ist ohnehin größer, siehe handleNear) */
+@media (pointer: coarse) {
+  .fade-h {
+    width: 14px;
+    height: 14px;
+  }
+
+  .fade-h[data-shape]::after {
+    line-height: 14px;
+  }
+
+  .fade-h.in[data-shape]::after {
+    left: 16px;
+  }
+
+  .fade-h.out[data-shape]::after {
+    right: 16px;
+  }
 }
 
 /* Clip-Gain unten links, wie der kleine Clip-Gain-Fader in Pro Tools */
@@ -1477,6 +1498,10 @@ button {
 
 .scribble input {
   cursor: pointer;
+  /* Langes Drücken = Kanalzug umsortieren; Android darf dabei keinen Text markieren */
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* Eingabefelder müssen markier-/editierbar bleiben, auch wenn der Rest der App user-select: none hat */
@@ -4838,6 +4863,7 @@ button.th-name {
   width: 14px;
   flex-shrink: 0;
   touch-action: none;
+  -webkit-touch-callout: none;
   cursor: grab;
   background:
     repeating-linear-gradient(0deg, rgba(0, 0, 0, 0.28) 0 1px, rgba(255, 255, 255, 0.22) 1px 2px, transparent 2px 4px) center / 6px 40% no-repeat,
