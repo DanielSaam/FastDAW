@@ -275,6 +275,8 @@ export class VuMeter {
   private size: ElementSize;
   /** Stereo-Kanalzug: Ziffernblatt trägt die Aufschrift STEREO wie ein Doppel-VU an der Konsole */
   private stereoFace = false;
+  /** Kalibrierung: so viele dBFS (RMS) zeigen 0 VU (Mastering-Konsole: Lautheitsziel) */
+  ref = VU_REF_DBFS;
 
   constructor(label = 'VU') {
     this.el = document.createElement('div');
@@ -450,7 +452,7 @@ export class VuMeter {
     const rms = Math.sqrt(sum / this.data.length);
     // Peak-LED: Spitze seit dem letzten Bild, lückenlos (das RMS-Fenster oben ist kürzer)
     peak = Math.max(peak, readPeak(analyser));
-    return [rms > 0 ? 20 * Math.log10(rms) - VU_REF_DBFS : VU_MIN - 5, peak];
+    return [rms > 0 ? 20 * Math.log10(rms) - this.ref : VU_MIN - 5, peak];
   }
 
   /** VU-Ballistik: ~300 ms Integrationszeit, auf den Zeigerwinkel angewendet */

@@ -7,7 +7,7 @@
 // Läuft im DSP-Worklet (dsp-worklet.ts) und ist 1:1 in die Rust-Engine übertragen
 // (src-tauri/src/audio/mastering.rs, Referenz scripts/mastering-fixture.ts): in doppelter
 // Genauigkeit rechnen, als Float32 ablegen, Blöcke zu 128 Samples.
-import { type FilterSetting, biquadCoefs } from '../eq';
+import { type FilterSetting, biquadCoefs, biquadMagnitude } from '../eq';
 import { LIMIT_TP_DELAY, MASTER_EQ_BANDS, MASTER_EQ_Q, type MasterEq, type MasterInput } from '../master';
 import { TP_TAPS } from './masterdsp';
 
@@ -260,6 +260,29 @@ export class MasterEqDsp {
   get activeFilters(): number {
     return (this.hpf.live ? 1 : 0) + this.bands.filter((s) => s.live).length;
   }
+}
+
+/** Frequenzgang des Master-EQs (dB) für Mitte und Seite an den Frequenzen freqs */
+export function masterEqResponse(eq: MasterEq, freqs: ArrayLike<number>, sr: number): { m: Float32Array; s: Float32Array } {
+  const m = new Float32Array(freqs.length);
+  const s = new Float32Array(freqs.length);
+  if (!eq.on) return { m, s };
+  const hpf: FilterSetting | null = eq.hpf > 0 ? { type: 'highpass', frequency: eq.hpf, Q: BUTTERWORTH_Q_DB, gain: 0 } : null;
+  for (let i = 0; i < freqs.length; i++) {
+    const f = freqs[i];
+    let gm = hpf ? biquadMagnitude(hpf, f, sr) : 1;
+    let gs = gm;
+    eq.bands.forEach((b, k) => {
+      if (b.gain === 0) return;
+      const spec = MASTER_EQ_BANDS[k];
+      const g = biquadMagnitude({ type: spec.type, frequency: b.freq, Q: MASTER_EQ_Q, gain: b.gain }, f, sr);
+      if (b.ch !== 's') gm *= g;
+      if (b.ch !== 'm') gs *= g;
+    });
+    m[i] = 20 * Math.log10(Math.max(gm, 1e-6));
+    s[i] = 20 * Math.log10(Math.max(gs, 1e-6));
+  }
+  return { m, s };
 }
 
 // ---------------------------------------------------------------- STEREO: Breite + BASS MONO

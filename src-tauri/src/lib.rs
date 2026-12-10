@@ -172,6 +172,12 @@ pub fn run() {
             engine_rec_position,
             engine_rec_stop,
         ])
+        // Hauptfenster zu: auch das Mastering-Fenster schließen und die App beenden
+        .on_window_event(|window, event| {
+            if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
+                window.app_handle().exit(0);
+            }
+        })
         .run(tauri::generate_context!())
         .expect("FastDAW konnte nicht starten");
 }

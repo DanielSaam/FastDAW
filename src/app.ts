@@ -15,6 +15,7 @@ import { resampleBuffer } from './audio/resample';
 import { stretchBuffer } from './audio/stretchclient';
 import { type ClipWarp, type WarpMode, bpmFromName, fmtBpm, guessMode, sameRender, scaleClipTimes, warpFactor, warpFactorOk } from './warp';
 import { History } from './history';
+import { LoudnessStats } from './loudness';
 import { MIN_COMP, type Take, compTake, loopPasses, nextTakeNumber, segmentAt, takeName } from './takes';
 import { TakeSaver } from './recovery';
 import {
@@ -380,6 +381,49 @@ export class App {
   /** MONO-Abhörschalter der Master-Sektion (nur Lautsprecher, wird nicht gespeichert) */
   toggleMono(): void {
     this.engine.mono = !this.engine.mono;
+    this.emit();
+  }
+
+  // ---------- Mastering-Konsole: Lautheit und VERGLEICH ----------
+
+  /** Lautheit hinter dem Limiter (was exportiert wird) und am Eingang der Master-Sektion */
+  readonly loudOut = new LoudnessStats();
+  readonly loudIn = new LoudnessStats();
+  private loudPlaying = false;
+  /** VERGLEICH: Pegel des unbearbeiteten Signals (dB), null = aus. Abhörschalter, nicht gespeichert. */
+  compareDb: number | null = null;
+
+  /** Jedes Bild: Messblöcke der Engine übernehmen. Gemessen wird nur, während der Transport läuft. */
+  tickLoudness(): void {
+    const b = this.engine.takeLoudness();
+    const playing = this.engine.playing;
+    // Start am Songanfang: neue Messung (wie RESET am Lautheitsmesser)
+    if (playing && !this.loudPlaying && this.engine.position() < 0.2) this.resetLoudness();
+    this.loudPlaying = playing;
+    if (!playing) return;
+    this.loudOut.push(b.out);
+    this.loudIn.push(b.in);
+  }
+
+  resetLoudness(): void {
+    this.loudOut.reset();
+    this.loudIn.reset();
+  }
+
+  /**
+   * VERGLEICH: ganze Master-Sektion umgehen. Das unbearbeitete Signal wird so angehoben bzw.
+   * abgesenkt, dass es gleich laut ist (Short-Term-Lautheit vorher/nachher), damit man den Klang
+   * und nicht die Lautstärke vergleicht.
+   */
+  toggleCompare(): void {
+    if (this.compareDb !== null) this.compareDb = null;
+    else {
+      const o = this.loudOut.readout().shortTerm;
+      const i = this.loudIn.readout().shortTerm;
+      const d = Number.isFinite(o) && Number.isFinite(i) ? o - i : 0;
+      this.compareDb = Math.round(Math.min(12, Math.max(-30, d)) * 10) / 10;
+    }
+    this.engine.setCompare(this.compareDb !== null, this.compareDb ?? 0);
     this.emit();
   }
 
