@@ -270,6 +270,8 @@ export class VuMeter {
   private h = 0;
   private radius = 0;
   private size: ElementSize;
+  /** Stereo-Kanalzug: Ziffernblatt trägt die Aufschrift STEREO wie ein Doppel-VU an der Konsole */
+  private stereoFace = false;
 
   constructor(label = 'VU') {
     this.el = document.createElement('div');
@@ -288,6 +290,18 @@ export class VuMeter {
     const { w, h } = this.size;
     if (!w || !h) return false;
     if (this.face && w === this.w && h === this.h) return true;
+    this.drawFace(w, h, dpr);
+    return true;
+  }
+
+  /** Aufschrift STEREO aufs Ziffernblatt (zeichnet es beim nächsten Bild neu) */
+  setStereo(on: boolean): void {
+    if (on === this.stereoFace) return;
+    this.stereoFace = on;
+    this.face = null;
+  }
+
+  private drawFace(w: number, h: number, dpr: number): void {
     this.w = w;
     this.h = h;
     this.canvas.width = w * dpr;
@@ -344,14 +358,18 @@ export class VuMeter {
     g.fillStyle = '#222';
     g.font = `700 ${fs * 1.3}px Georgia, serif`;
     // Schmal ist kein Platz für die Aufschrift zwischen den Zahlen
-    if (w >= 56) g.fillText(this.el.dataset.label ?? 'VU', cx, h * 0.62);
+    if (w >= 56) g.fillText(this.el.dataset.label ?? 'VU', cx, h * (this.stereoFace ? 0.55 : 0.62));
+    // Stereo: kleine Zweitaufschrift unter VU (schmal nur ST), damit der Spurname frei bleibt
+    if (this.stereoFace) {
+      g.font = `700 ${Math.max(6, fs * 0.8)}px "Arial Narrow", Arial, sans-serif`;
+      g.fillText(w >= 56 ? 'STEREO' : 'ST', cx, h * (w >= 56 ? 0.77 : 0.82));
+    }
     // Minus/Plus-Zeichen an den Enden
     g.font = `700 ${fs}px Arial`;
     g.fillText('–', w * 0.09, h * 0.2);
     g.fillStyle = '#c8201b';
     g.fillText('+', w * 0.91, h * 0.2);
     this.face = f;
-    return true;
   }
 
   /**
@@ -465,12 +483,20 @@ export class LedMeter {
   readonly el: HTMLElement;
   /** Eine LED-Kette je Kanal: eine bei Mono-Spuren, zwei schmale bei Stereo-Spuren */
   private cols: { leds: HTMLElement[]; level: number }[] = [];
+  /** Kanalzahl ohne Messsignal: Stereo-Spuren zeigen auch in Ruhe zwei LED-Ketten */
+  private base = 1;
   private static readonly STEPS = [-42, -36, -30, -24, -18, -12, -9, -6, -3, -1];
 
   constructor() {
     this.el = document.createElement('div');
     this.el.className = 'led-meter';
     this.setChannels(1);
+  }
+
+  /** Stereo-Spur: zwei LED-Ketten auch ohne Signal (wie ein Stereo-Meter an der Konsole) */
+  setStereo(on: boolean): void {
+    this.base = on ? 2 : 1;
+    this.setChannels(this.base);
   }
 
   private setChannels(n: number): void {
@@ -493,7 +519,7 @@ export class LedMeter {
 
   update(src: AnalyserNode | readonly AnalyserNode[] | null, dt: number): void {
     const list = src === null ? [] : Array.isArray(src) ? src : [src as AnalyserNode];
-    this.setChannels(list.length >= 2 ? 2 : 1);
+    this.setChannels(list.length >= 2 ? 2 : list.length === 1 ? 1 : this.base);
     this.cols.forEach((col, c) => {
       const analyser = list[c] ?? null;
       // Spitze seit dem letzten Bild, lückenlos (audio/meter.ts)

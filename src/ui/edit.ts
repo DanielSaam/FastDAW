@@ -6,7 +6,6 @@ import { LedMeter } from './controls';
 import { getPeaks, peakColumns } from '../audio/peaks';
 import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange, sectionAt } from '../timeline';
 import { DELETE, renameDialog } from './rename';
-import { confirmRemoveTrack } from './confirm';
 import { activeUnits } from '../fx/registry';
 import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
@@ -271,9 +270,8 @@ export class EditWindow {
       <div class="th-main">
         <div class="th-top">
           ${grp}
-          <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden">${grp ? '' : `<b>${index + 1}</b>`}${t.stereo ? '<i class="th-st">ST</i>' : ''} ${escapeHtml(t.name)}</button>
+          <button class="th-name" data-act="menu" title="Spurmenü: Mono/Stereo, Gruppe, Ordner, Bounce in Place, Ausblenden">${grp ? '' : `<b>${index + 1}</b>`} ${escapeHtml(t.name)}</button>
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
-          <button class="mini del" data-act="del" title="Spur löschen">✕</button>
         </div>
         <div class="th-btns">
           <button class="mini rec ${t.armed ? 'on' : ''}" data-act="rec">R</button>
@@ -284,7 +282,14 @@ export class EditWindow {
         </div>
       </div>`;
     }
-    head.append(meter.el);
+    // Stereo steht wie an der Konsole am Meter: zwei LED-Ketten und darunter ein aufgedrucktes ST.
+    // So bleibt die Namenszeile ganz dem Spurnamen.
+    meter.setStereo(!folder && t.stereo);
+    const meterBox = document.createElement('div');
+    meterBox.className = 'th-meter' + (!folder && t.stereo ? ' stereo' : '');
+    meterBox.append(meter.el);
+    if (!folder && t.stereo) meterBox.insertAdjacentHTML('beforeend', '<i class="th-st" title="Stereo-Spur">ST</i>');
+    head.append(meterBox);
     meter.el.classList.toggle('off', folder && !t.bus);
     head.addEventListener('pointerdown', (e) => {
       e.stopPropagation();
@@ -312,8 +317,6 @@ export class EditWindow {
         void chooseMode(this.app, e.target as HTMLElement, t.id);
       } else if (act === 'fx') {
         this.onFx(t.id);
-      } else if (act === 'del') {
-        void confirmRemoveTrack(this.app, t.id);
       } else if (act === 'fold') {
         this.app.toggleFolder(t.id);
       } else if (act === 'members') {
@@ -969,7 +972,16 @@ export class EditWindow {
     /** Fade-, Crossfade- oder Clip-Gain-Griff, der gerade gezogen wird */
     let ce: ClipEdit | null = null;
     let start = { x: 0, y: 0, sl: 0, st: 0 };
-    let drag: { clip: Clip; el: HTMLElement; startTime: number; grabTime: number; link?: ClipLink; els: Map<string, HTMLElement> } | null = null;
+    let drag: {
+      clip: Clip;
+      el: HTMLElement;
+      startTime: number;
+      grabTime: number;
+      /** Spur und Listenplatz beim Anfassen, für den Abbruch */
+      origin: { trackId: string; index: number; start: number };
+      link?: ClipLink;
+      els: Map<string, HTMLElement>;
+    } | null = null;
     let pinch = { dist: 0, px: 0, time: 0, midX: 0, midY: 0, st: 0 };
     /** Was im Lineal angefasst wurde */
     let rul: RulerGrab | null = null;
@@ -1012,9 +1024,10 @@ export class EditWindow {
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.gestureActive = true;
       if (pointers.size === 2) {
-        // Zweiter Finger: laufenden Drag abbrechen und in den Pinch-Zoom wechseln
+        // Zweiter Finger: laufenden Drag abbrechen und in den Pinch-Zoom wechseln. Der Clip geht
+        // dorthin zurück, wo er angefasst wurde (sonst bliebe er halb verschoben über anderen Clips liegen)
         cancelLongPress();
-        if (drag) this.app.emit(true);
+        if (drag) this.app.cancelMove(drag.clip.id, drag.origin, drag.link);
         drag = null;
         this.snapLine = null;
         ad = null;
@@ -1095,7 +1108,8 @@ export class EditWindow {
             const x = this.lanes.querySelector<HTMLElement>(`.clip[data-clip="${l.clip.id}"]`);
             if (x) els.set(l.clip.id, x);
           }
-          drag = { clip: found.clip, el: clipEl, startTime: found.clip.start, grabTime: this.timeAt(e.clientX), link, els };
+          const origin = { trackId: found.track.id, index: found.track.clips.indexOf(found.clip), start: found.clip.start };
+          drag = { clip: found.clip, el: clipEl, startTime: found.clip.start, grabTime: this.timeAt(e.clientX), origin, link, els };
           this.app.ui.selectedClipId = found.clip.id;
           this.app.ui.selectedTrackId = found.track.id;
           this.lanes.querySelectorAll('.clip.selected, .clip.linked').forEach((x) => x.classList.remove('selected', 'linked'));
