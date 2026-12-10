@@ -20,12 +20,14 @@ export interface MixView {
   narrow: boolean;
   /** Ausgeblendete Sektionen */
   hidden: MixSection[];
+  /** Hochformat: ein Kanalzug bildschirmfüllend (Kanal-Detail) statt vier nebeneinander */
+  one: boolean;
 }
 
 export const MIX_VIEW_KEY = 'fastdaw.mixView';
 
 export function defaultMixView(): MixView {
-  return { narrow: false, hidden: [] };
+  return { narrow: false, hidden: [], one: false };
 }
 
 /** Liest gespeicherte Werte tolerant: Unbekanntes oder Kaputtes fällt auf die Vorgabe zurück. */
@@ -35,6 +37,7 @@ export function parseMixView(raw: string | null): MixView {
   try {
     const o = JSON.parse(raw) as Partial<MixView>;
     v.narrow = o.narrow === true;
+    v.one = o.one === true;
     if (Array.isArray(o.hidden)) v.hidden = MIX_SECTIONS.filter((s) => o.hidden!.includes(s));
   } catch {
     // kaputter Eintrag: Vorgabe
