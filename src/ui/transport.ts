@@ -1,5 +1,5 @@
 // Obere Leiste: Fensterwahl, Werkzeuge, Transport, Zähler, Tempo/Klick, Session-Menü.
-import type { App } from '../app';
+import type { App, View } from '../app';
 
 const ICONS = {
   rtz: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="2.5" height="14"/><path d="M20 5v14L8 12z"/></svg>',
@@ -44,16 +44,19 @@ export class TransportBar {
     this.el.className = 'topbar';
 
     const views = document.createElement('div');
-    views.className = 'seg';
+    views.className = 'seg seg-views';
     const vEdit = btn('seg-btn', 'EDIT', 'Edit-Fenster');
     const vMix = btn('seg-btn', 'MIX', 'Mix-Fenster');
+    // Aufnahme-Ansicht gibt es nur im Hochformat (eine Hand am Handy, das Mikrofon in der anderen)
+    const vRec = btn('seg-btn portrait-only', 'REC', 'Aufnahme-Ansicht');
     vEdit.onclick = () => this.setView('edit');
     vMix.onclick = () => this.setView('mix');
-    views.append(vEdit, vMix);
+    vRec.onclick = () => this.setView('rec');
+    views.append(vEdit, vMix, vRec);
 
     // Undo/Redo: in beiden Fenstern sichtbar
     const hist = document.createElement('div');
-    hist.className = 'seg';
+    hist.className = 'seg seg-hist';
     const undo = btn('seg-btn icon', ICONS.undo, 'Rückgängig (Strg+Z)');
     const redo = btn('seg-btn icon', ICONS.redo, 'Wiederholen (Strg+Umschalt+Z)');
     undo.onclick = () => app.undo();
@@ -61,7 +64,7 @@ export class TransportBar {
     hist.append(undo, redo);
 
     const tools = document.createElement('div');
-    tools.className = 'seg edit-only';
+    tools.className = 'seg edit-only seg-tools';
     const tGrab = btn('seg-btn icon', ICONS.grab, 'Grabber: Clips verschieben');
     const tSel = btn('seg-btn icon', ICONS.select, 'Selector: Cursor setzen');
     const tGrid = btn('seg-btn', 'GRID', 'Grid/Slip: am Raster einrasten');
@@ -103,7 +106,7 @@ export class TransportBar {
     counter.append(this.counterMain, this.counterSub);
 
     const tempo = document.createElement('div');
-    tempo.className = 'seg';
+    tempo.className = 'seg seg-tempo';
     this.bpm = btn('seg-btn lcd-btn', '', 'Tempo ändern');
     this.bpm.onclick = () => {
       const v = prompt('Tempo (BPM)', String(app.project.bpm));
@@ -130,10 +133,10 @@ export class TransportBar {
     row.className = 'topbar-row';
     row.append(views, hist, tools, transport, counter, tempo, menu);
     this.el.append(row, this.status);
-    this.refs = { vEdit, vMix, tGrab, tSel, tGrid, play, rec, click, countIn, stop, undo, redo };
+    this.refs = { vEdit, vMix, vRec, tGrab, tSel, tGrid, play, rec, click, countIn, stop, undo, redo };
   }
 
-  private setView(v: 'edit' | 'mix'): void {
+  private setView(v: View): void {
     this.app.ui.view = v;
     this.app.emit(true);
   }
@@ -143,6 +146,7 @@ export class TransportBar {
     const r = this.refs;
     r.vEdit.classList.toggle('on', ui.view === 'edit');
     r.vMix.classList.toggle('on', ui.view === 'mix');
+    r.vRec.classList.toggle('on', ui.view === 'rec');
     r.tGrab.classList.toggle('on', ui.tool === 'grab');
     r.tSel.classList.toggle('on', ui.tool === 'select');
     r.tGrid.classList.toggle('on', ui.grid);
@@ -163,7 +167,7 @@ export class TransportBar {
     r.countIn.classList.toggle('on', project.countIn);
     this.bpm.innerHTML = `<small>BPM</small> ${project.bpm}`;
     this.status.textContent = this.app.status;
-    this.el.classList.toggle('view-mix', ui.view === 'mix');
+    this.el.classList.toggle('view-mix', ui.view !== 'edit');
   }
 
   /** Zähler pro Frame aktualisieren */

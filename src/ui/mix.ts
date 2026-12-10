@@ -120,6 +120,10 @@ export class MixWindow {
   /** Kanalzüge, die gerade im sichtbaren Bereich liegen: nur deren Meter werden gezeichnet */
   private visible = new Set<Element>();
   private observer: IntersectionObserver;
+  private fullObserver: IntersectionObserver;
+  private fullyVisible = new Set<Element>();
+  private railBtns: { el: HTMLElement; btn: HTMLButtonElement }[] = [];
+  private bankView!: HTMLButtonElement;
   private scrollToEnd = false;
   /** Große EQ-Ansicht für einen Kanal */
   readonly eqPanel: EqPanel;
@@ -131,6 +135,14 @@ export class MixWindow {
   private view: MixView = loadMixView();
   private narrowBtn: HTMLButtonElement;
   private viewBtn: HTMLButtonElement;
+  /** Hochformat: Bank-Leiste unten (blättern, Kanal anspringen, 1/4 Kanäle, VIEW) */
+  private bank: HTMLElement;
+  private rail: HTMLElement;
+  private oneBtn: HTMLButtonElement;
+  private bed: HTMLElement;
+  /** Ändert sich, wenn Kanalzüge ins Bild kommen oder es verlassen (Bank-Leiste nachführen) */
+  private visibleVersion = 0;
+  private railVersion = -1;
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -214,9 +226,52 @@ export class MixWindow {
           if (e.isIntersecting) this.visible.add(e.target);
           else this.visible.delete(e.target);
         }
+        this.visibleVersion++;
       },
       { root: bed },
     );
+    this.bed = bed;
+    // Kanal ganz im Bild (für die Bank-Leiste); das Meter-Sparen oben braucht auch teilweise sichtbare
+    this.fullObserver = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) {
+          if (e.intersectionRatio > 0.6) this.fullyVisible.add(e.target);
+          else this.fullyVisible.delete(e.target);
+        }
+        this.visibleVersion++;
+      },
+      { root: bed, threshold: [0, 0.6, 1] },
+    );
+    this.fullObserver.observe(master);
+    for (const r of this.returns) this.fullObserver.observe(r.el);
+
+    // Bank-Leiste (nur Hochformat): wie die BANK-Tasten einer Controller-Konsole
+    this.bank = document.createElement('div');
+    this.bank.className = 'mix-bank';
+    const page = (dir: number) => () => bed.scrollBy({ left: dir * bed.clientWidth, behavior: 'smooth' });
+    const prev = document.createElement('button');
+    prev.className = 'bank-btn';
+    prev.innerHTML = '◀<small>BANK</small>';
+    prev.setAttribute('aria-label', 'Vorige Kanäle');
+    prev.onclick = page(-1);
+    const next = document.createElement('button');
+    next.className = 'bank-btn';
+    next.innerHTML = '▶<small>BANK</small>';
+    next.setAttribute('aria-label', 'Nächste Kanäle');
+    next.onclick = page(1);
+    this.rail = document.createElement('div');
+    this.rail.className = 'bank-rail';
+    this.oneBtn = document.createElement('button');
+    this.oneBtn.className = 'bank-btn bank-one';
+    this.oneBtn.setAttribute('aria-label', 'Ein Kanal groß oder vier Kanäle');
+    this.oneBtn.onclick = () => this.toggleOne();
+    const view = document.createElement('button');
+    view.className = 'bank-btn bank-view';
+    view.innerHTML = '<i class="led"></i><small>VIEW</small>';
+    view.setAttribute('aria-label', 'Mixer-Ansicht');
+    view.onclick = () => void this.viewMenu(view);
+    this.bankView = view;
+    this.bank.append(prev, this.rail, next, this.oneBtn, view);
 
     // Leerer Einschub am Ende der Kanalzüge: antippen legt einen neuen Kanal an
     this.addBtn = document.createElement('button');
@@ -234,7 +289,7 @@ export class MixWindow {
     brand.innerHTML = '<span>FASTDAW</span><small>SERIES 8 · CONSOLE</small>';
     this.eqPanel = new EqPanel(app);
     this.compPanel = new CompPanel(app);
-    this.el.append(brand, bed, this.eqPanel.el, this.compPanel.el, this.masterPanel.el);
+    this.el.append(brand, bed, this.bank, this.eqPanel.el, this.compPanel.el, this.masterPanel.el);
     this.applyView();
   }
 
@@ -263,15 +318,76 @@ export class MixWindow {
     return this.view.hidden.includes(s);
   }
 
+  /** Hochformat: ein Kanalzug groß (Kanal-Detail) oder vier nebeneinander. Bleibt beim gleichen Kanal. */
+  toggleOne(): void {
+    const first = this.firstVisible();
+    this.view = { ...this.view, one: !this.view.one };
+    saveMixView(this.view);
+    this.applyView();
+    this.render();
+    if (first) requestAnimationFrame(() => this.showStrip(first, 'auto'));
+  }
+
+  /** Bank-Leiste: ein Knopf je Kanalzug, dazu Returns und Master */
+  private buildRail(): void {
+    this.rail.innerHTML = '';
+    const add = (el: HTMLElement, label: string, color: string, cls = '') => {
+      const b = document.createElement('button');
+      b.className = 'rail-ch' + cls;
+      b.style.setProperty('--c', color);
+      b.textContent = label;
+      b.onclick = () => this.showStrip(el, 'smooth');
+      this.rail.append(b);
+      return b;
+    };
+    this.railBtns = [
+      ...this.strips.map((s, i) => ({ el: s.el, btn: add(s.el, String(i + 1), s.track.color) })),
+      ...this.returns.map((r, i) => ({ el: r.el, btn: add(r.el, AUX_LETTERS[i], '#8b8f96', ' rail-ret') })),
+      { el: this.bed.lastElementChild as HTMLElement, btn: add(this.bed.lastElementChild as HTMLElement, 'M', '#f0ead8', ' rail-master') },
+    ];
+    this.railVersion = -1;
+  }
+
+  /** Bank-Leiste: sichtbare Kanäle hervorheben, den ersten davon in der Leiste zeigen */
+  private updateRail(): void {
+    if (this.railVersion === this.visibleVersion) return;
+    this.railVersion = this.visibleVersion;
+    let first: HTMLElement | null = null;
+    for (const r of this.railBtns) {
+      const on = this.fullyVisible.has(r.el);
+      r.btn.classList.toggle('on', on);
+      if (on && !first) first = r.btn;
+    }
+    if (first) {
+      const rail = this.rail;
+      const x = first.offsetLeft - rail.offsetLeft;
+      if (x < rail.scrollLeft || x > rail.scrollLeft + rail.clientWidth - first.offsetWidth * 4) rail.scrollTo({ left: x - 2 });
+    }
+  }
+
+  /** Erster (ganz) sichtbarer Kanalzug von links */
+  private firstVisible(): HTMLElement | null {
+    const all = [...this.strips.map((s) => s.el), ...this.returns.map((r) => r.el), this.bed.lastElementChild as HTMLElement];
+    return all.find((el) => this.fullyVisible.has(el)) ?? null;
+  }
+
+  private showStrip(el: HTMLElement, behavior: ScrollBehavior): void {
+    const bed = this.bed;
+    bed.scrollTo({ left: el.getBoundingClientRect().left - bed.getBoundingClientRect().left + bed.scrollLeft - 2, behavior });
+  }
+
   private applyView(): void {
     this.el.classList.toggle('mv-narrow', this.view.narrow);
+    this.el.classList.toggle('mv-one', this.view.one);
+    this.oneBtn.innerHTML = this.view.one ? '<b>4</b><small>KANÄLE</small>' : '<b>1</b><small>KANAL</small>';
+    this.bankView.classList.toggle('on', this.view.hidden.length > 0 || this.view.narrow);
     for (const s of MIX_SECTIONS) this.el.classList.toggle(`mv-no-${s}`, this.hides(s));
     this.narrowBtn.classList.toggle('on', this.view.narrow);
     this.viewBtn.classList.toggle('on', this.view.hidden.length > 0);
   }
 
   /** View-Menü: Narrow Mix und Sektionen. Bleibt offen, bis daneben getippt wird. */
-  private async viewMenu(): Promise<void> {
+  private async viewMenu(anchor: HTMLElement = this.viewBtn): Promise<void> {
     for (;;) {
       type Pick = MixSection | 'narrow' | 'all';
       const items = [
@@ -279,7 +395,7 @@ export class MixWindow {
         ...MIX_SECTIONS.map((s, i) => ({ label: MIX_SECTION_LABEL[s], value: s as Pick, checked: !this.hides(s), sep: i === 0 })),
         { label: 'Alle Sektionen zeigen', value: 'all' as Pick, sep: true, disabled: this.view.hidden.length === 0 },
       ];
-      const pick = await popupMenu(this.viewBtn, items, 'MIXER-ANSICHT');
+      const pick = await popupMenu(anchor, items, 'MIXER-ANSICHT');
       if (pick === null) return;
       if (pick === 'narrow') this.toggleNarrow();
       else if (pick === 'all') this.setView({ ...this.view, hidden: [] });
@@ -296,12 +412,15 @@ export class MixWindow {
       this.key = key;
       this.stripsEl.innerHTML = '';
       this.observer.disconnect();
+      for (const s of this.strips) this.fullObserver.unobserve(s.el);
       this.visible.clear();
       this.strips = shown.map((t, i) => this.buildStrip(t, i));
       for (const s of this.strips) {
         this.stripsEl.append(s.el);
         this.observer.observe(s.el);
+        this.fullObserver.observe(s.el);
       }
+      this.buildRail();
       this.stripsEl.append(this.addBtn);
       if (this.scrollToEnd) {
         this.scrollToEnd = false;
@@ -356,6 +475,7 @@ export class MixWindow {
       s.vu.setStereo(t.stereo && !bus);
       s.knob.setLabel(t.stereo ? 'BAL' : 'PAN');
       s.el.style.setProperty('--c', t.color);
+      this.railBtns.find((r) => r.el === s.el)?.btn.style.setProperty('--c', t.color);
       s.eq.update(t.eq);
       s.dyn.update(t.comp);
       s.fx.update(t.fx);
@@ -701,6 +821,7 @@ export class MixWindow {
     }
     if (meters) this.returns.forEach((r, i) => r.vu.update(e.returnMeter(i) ?? null, dt));
     this.compPanel.tick(dt);
+    if (this.bank.offsetParent !== null) this.updateRail();
     this.masterVu[0].update(e.masterMeters[0], dt);
     this.masterVu[1].update(e.masterMeters[1], dt);
     this.peakMeter.update(e.masterMeters, dt);

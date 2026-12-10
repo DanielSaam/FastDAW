@@ -46,7 +46,8 @@ import {
 } from './timeline';
 
 export type Tool = 'grab' | 'select';
-export type View = 'edit' | 'mix';
+/** Fenster: Edit, Mix und (nur im Hochformat) die Aufnahme-Ansicht */
+export type View = 'edit' | 'mix' | 'rec';
 
 export interface UiState {
   view: View;

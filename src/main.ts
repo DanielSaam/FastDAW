@@ -8,6 +8,8 @@ import { SessionPanel } from './ui/session';
 import { TransportBar } from './ui/transport';
 import { confirmDialog } from './ui/confirm';
 import { installTouchLog } from './ui/touchlog';
+import { RecView } from './ui/recview';
+import { isPortrait, onPortraitChange } from './ui/portrait';
 
 async function boot(): Promise<void> {
   const app = new App();
@@ -26,18 +28,19 @@ async function boot(): Promise<void> {
   const fx = new FxPanel(app);
   edit.onFx = mix.onFx = (id) => fx.open(id);
   const transport = new TransportBar(app, { zoom: (f) => edit.zoom(f), menu: () => session.open() });
+  const rec = new RecView(app);
   const main = document.createElement('main');
-  main.append(edit.el, mix.el);
-  const rotate = document.createElement('div');
-  rotate.className = 'rotate-hint';
-  rotate.innerHTML = '<div>⟲</div><p>Bitte das Gerät ins Querformat drehen</p>';
-  root.append(transport.el, main, fx.el, session.el, session.browser.el, locations.el, rotate);
+  main.append(edit.el, mix.el, rec.el);
+  root.append(transport.el, main, fx.el, session.el, session.browser.el, locations.el);
 
   let lastView = '';
   const render = (structural: boolean) => {
+    // Die Aufnahme-Ansicht gibt es nur hochkant: beim Drehen ins Querformat zurück ins Edit-Fenster
+    if (app.ui.view === 'rec' && !isPortrait()) app.ui.view = 'edit';
     transport.render();
     edit.el.classList.toggle('hidden', app.ui.view !== 'edit');
     mix.el.classList.toggle('hidden', app.ui.view !== 'mix');
+    rec.el.classList.toggle('hidden', app.ui.view !== 'rec');
     const viewChanged = lastView !== app.ui.view;
     lastView = app.ui.view;
     if (app.ui.view === 'edit') {
@@ -46,11 +49,14 @@ async function boot(): Promise<void> {
     }
     // Der Mixer zeichnet nur, wenn er zu sehen ist (beim Umschalten kommt er auf Stand). Sonst
     // kostet jede Faderbewegung im Edit-Fenster ein komplettes Mixer-Rendern aller Kanalzüge.
-    else mix.render();
+    else if (app.ui.view === 'mix') mix.render();
+    else rec.render();
     fx.render();
   };
   app.subscribe(render);
   render(true);
+  // Hoch/quer gedreht: Spurköpfe und Spurhöhen im Edit-Fenster hängen davon ab
+  onPortraitChange(() => requestAnimationFrame(() => app.emit(true)));
 
   // Eine Animationsschleife für Zähler, Playhead und alle Meter
   let last = performance.now();
@@ -60,7 +66,8 @@ async function boot(): Promise<void> {
     app.autoTick();
     transport.tick();
     if (app.ui.view === 'edit') edit.tick(dt);
-    else mix.tick(dt);
+    else if (app.ui.view === 'mix') mix.tick(dt);
+    else rec.tick(dt);
     fx.tick(dt);
     requestAnimationFrame(loop);
   };

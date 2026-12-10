@@ -5,16 +5,17 @@ describe('Mixer-Ansicht', () => {
   it('liest gespeicherte Werte tolerant', () => {
     expect(parseMixView(null)).toEqual(defaultMixView());
     expect(parseMixView('kaputt{')).toEqual(defaultMixView());
-    expect(parseMixView('{"narrow":true,"hidden":["sends","quatsch","eq"]}')).toEqual({ narrow: true, hidden: ['eq', 'sends'] });
+    expect(parseMixView('{"narrow":true,"hidden":["sends","quatsch","eq"]}')).toEqual({ narrow: true, hidden: ['eq', 'sends'], one: false });
+    expect(parseMixView('{"one":true}')).toEqual({ ...defaultMixView(), one: true });
     expect(parseMixView('{"narrow":"ja","hidden":"eq"}')).toEqual(defaultMixView());
   });
 
   it('speichert und lädt über den Storage', () => {
     const mem = new Map<string, string>();
     const storage = { getItem: (k: string) => mem.get(k) ?? null, setItem: (k: string, v: string) => void mem.set(k, v) };
-    saveMixView({ narrow: true, hidden: ['meter'] }, storage);
+    saveMixView({ narrow: true, hidden: ['meter'], one: true }, storage);
     expect(mem.has(MIX_VIEW_KEY)).toBe(true);
-    expect(loadMixView(storage)).toEqual({ narrow: true, hidden: ['meter'] });
+    expect(loadMixView(storage)).toEqual({ narrow: true, hidden: ['meter'], one: true });
     // Ein Storage, der wirft (privater Modus), bricht nichts
     const broken = { getItem: () => { throw new Error('x'); }, setItem: () => { throw new Error('x'); } };
     expect(loadMixView(broken)).toEqual(defaultMixView());

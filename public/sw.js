@@ -1,6 +1,6 @@
 // Einfacher Offline-Cache: App-Dateien werden beim ersten Laden gespeichert,
 // danach startet FastDAW auch ohne Netz. Navigation: erst Netz, dann Cache.
-const CACHE = 'fastdaw-v2';
+const CACHE = 'fastdaw-v3';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './recorder-worklet.js', './manifest.webmanifest'])));

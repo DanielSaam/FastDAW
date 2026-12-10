@@ -21,9 +21,15 @@ import { MAX_REPEAT } from '../clips';
 import { warpDialog } from './warp';
 import { fmtBpm } from '../warp';
 import { type Take, compSegments } from '../takes';
+import { isPortrait } from './portrait';
 
 /** Spurkopf; etwas breiter seit Track View und Automationsmodus darin sitzen */
-const HEADER_W = 172;
+/** Breite der Spurköpfe: quer 172 px, im Hochformat schmaler, damit die Zeitachse Platz hat */
+const HEADER_W_WIDE = 172;
+export const HEADER_W_PORTRAIT = 124;
+function headerW(): number {
+  return isPortrait() ? HEADER_W_PORTRAIT : HEADER_W_WIDE;
+}
 /** Marker-Lineal (Marker + Abschnitte) oben, darunter Takte mit Loop-Bereich */
 const MARK_H = 20;
 const RULER_H = 46;
@@ -139,7 +145,7 @@ export class EditWindow {
 
   private timeAt(clientX: number): number {
     const r = this.scroller.getBoundingClientRect();
-    return Math.max(0, (clientX - r.left - HEADER_W + this.scroller.scrollLeft) / this.px);
+    return Math.max(0, (clientX - r.left - headerW() + this.scroller.scrollLeft) / this.px);
   }
 
   private trackAt(clientY: number): Track | undefined {
@@ -150,14 +156,17 @@ export class EditWindow {
 
   render(): void {
     const { project, ui } = this.app;
-    const viewW = this.scroller.clientWidth - HEADER_W;
+    const viewW = this.scroller.clientWidth - headerW();
     const total = Math.max((Math.max(60, this.projectEnd() + 30)) * this.px, viewW);
-    this.content.style.width = `${HEADER_W + total}px`;
+    this.content.style.width = `${headerW() + total}px`;
     // Spurhöhe so wählen, dass 4 Spuren den Bildschirm füllen, aber nie zu klein für Finger
     const avail = this.scroller.clientHeight - RULER_H;
     const shown = shownTracks(project);
     this.linkedSel = new Set(this.app.linkedClips(ui.selectedClipId).map((x) => x.clip.id));
-    this.trackH = Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, shown.length))));
+    // Hochformat: drei Zeilen im Spurkopf (Name, R/S/M/FX, Ansicht/Automation), dafür mehr Spuren untereinander
+    this.trackH = isPortrait()
+      ? Math.max(80, Math.min(120, Math.floor(avail / Math.max(6, shown.length))))
+      : Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, shown.length))));
     this.lanes.innerHTML = '';
     // Spurnummern zählen wie im Mixer alle sichtbaren Spuren, auch die eingeklappter Ordner
     const numbered = project.tracks.filter((t) => !t.hidden && t.kind !== 'folder');
@@ -188,7 +197,7 @@ export class EditWindow {
       this.scrollToEnd = true;
       if (!(await chooseNewTrack(this.app, add))) this.scrollToEnd = false;
     };
-    add.style.width = `${HEADER_W}px`;
+    add.style.width = `${headerW()}px`;
     this.lanes.append(add);
     const hidden = project.tracks.filter((t) => t.hidden).length;
     if (hidden) {
@@ -197,7 +206,7 @@ export class EditWindow {
       hb.className = 'add-track hidden-tracks hw-flat';
       hb.textContent = `${hidden} ausgeblendet`;
       hb.title = 'Ausgeblendete (inaktive) Spuren wieder einblenden';
-      hb.style.width = `${HEADER_W}px`;
+      hb.style.width = `${headerW()}px`;
       hb.onclick = () => void hiddenMenu(this.app, hb);
       this.lanes.append(hb);
     }
@@ -220,9 +229,9 @@ export class EditWindow {
    * erst, wenn die Geste kurz ruht.
    */
   private relayout(): void {
-    const viewW = this.scroller.clientWidth - HEADER_W;
+    const viewW = this.scroller.clientWidth - headerW();
     const total = Math.max(Math.max(60, this.projectEnd() + 30) * this.px, viewW);
-    this.content.style.width = `${HEADER_W + total}px`;
+    this.content.style.width = `${headerW() + total}px`;
     const byId = this.clipsById();
     this.lanes.querySelectorAll<HTMLElement>('.clip, .tclip').forEach((el) => {
       const c = byId.get(el.dataset.clip!);
@@ -268,7 +277,7 @@ export class EditWindow {
 
     const head = document.createElement('div');
     head.className = 'track-head';
-    head.style.width = `${HEADER_W}px`;
+    head.style.width = `${headerW()}px`;
     const meter = this.meters.get(t.id) ?? new LedMeter();
     this.meters.set(t.id, meter);
     const view = ui.autoView[t.id];
@@ -485,7 +494,7 @@ export class EditWindow {
     const state = inComp >= tk.duration - 0.02 ? 'on' : inComp > 0 ? 'part' : '';
     const head = document.createElement('div');
     head.className = 'take-head';
-    head.style.width = `${HEADER_W}px`;
+    head.style.width = `${headerW()}px`;
     head.innerHTML = `<i class="tk-stripe"></i>
       <b class="tk-num ${state}" title="${state === 'on' ? 'Ganz im Comp' : state === 'part' ? 'Teilweise im Comp' : 'Nicht im Comp'}">T${tk.n}</b>
       <span class="tk-name">Take ${tk.n}</span>
@@ -710,7 +719,7 @@ export class EditWindow {
    * von Clip-Länge oder Zoom, und die Wellenform bleibt auch stark hineingezoomt scharf.
    */
   private updateTiles(full: boolean): void {
-    const viewW = Math.max(1, this.scroller.clientWidth - HEADER_W);
+    const viewW = Math.max(1, this.scroller.clientWidth - headerW());
     const sl = this.scroller.scrollLeft;
     const keepFrom = sl - viewW * 2;
     const keepTo = sl + viewW * 3;
@@ -792,7 +801,7 @@ export class EditWindow {
 
   /** Zeichnet die sichtbaren Automationslinien (Canvas folgt dem Scrollen). */
   drawAutomation(): void {
-    const w = this.scroller.clientWidth - HEADER_W;
+    const w = this.scroller.clientWidth - headerW();
     if (w <= 0) return;
     const sl = this.scroller.scrollLeft;
     const top = this.scroller.scrollTop, bottom = top + this.scroller.clientHeight;
@@ -825,14 +834,14 @@ export class EditWindow {
   private drawRuler(): void {
     const { project } = this.app;
     const dpr = window.devicePixelRatio || 1;
-    const w = this.scroller.clientWidth - HEADER_W;
+    const w = this.scroller.clientWidth - headerW();
     if (w <= 0) return;
     const cv = this.ruler;
     cv.style.width = `${w}px`;
     cv.style.height = `${RULER_H}px`;
     cv.width = w * dpr;
     cv.height = RULER_H * dpr;
-    cv.style.left = `${this.scroller.scrollLeft + HEADER_W}px`;
+    cv.style.left = `${this.scroller.scrollLeft + headerW()}px`;
     const g = cv.getContext('2d')!;
     g.scale(dpr, dpr);
     const sl = this.scroller.scrollLeft;
@@ -963,7 +972,7 @@ export class EditWindow {
   private drawGrid(): void {
     const cv = this.gridCanvas;
     const sc = this.scroller;
-    const w = sc.clientWidth - HEADER_W;
+    const w = sc.clientWidth - headerW();
     // Unterkante der letzten Spur (darunter liegen „+ Neue Spur“ und „n ausgeblendet“)
     const tracksBottom = RULER_H + this.tracksH;
     const top = sc.scrollTop + RULER_H;
@@ -979,7 +988,7 @@ export class EditWindow {
     if (cv.height !== H) cv.height = H;
     cv.style.width = `${w}px`;
     cv.style.height = `${h}px`;
-    cv.style.left = `${sc.scrollLeft + HEADER_W}px`;
+    cv.style.left = `${sc.scrollLeft + headerW()}px`;
     cv.style.top = `${top}px`;
     const g = cv.getContext('2d')!;
     g.setTransform(1, 0, 0, 1, 0, 0);
@@ -1024,7 +1033,7 @@ export class EditWindow {
     const loop = p.loop;
     this.loopShade.style.display = loop ? 'block' : 'none';
     if (loop) {
-      this.loopShade.style.left = `${HEADER_W + loop.start * this.px}px`;
+      this.loopShade.style.left = `${headerW() + loop.start * this.px}px`;
       this.loopShade.style.width = `${(loop.end - loop.start) * this.px}px`;
       this.loopShade.style.setProperty('--lc', this.loopColor());
     }
@@ -1038,7 +1047,7 @@ export class EditWindow {
   }
 
   updateCursor(): void {
-    this.cursorLine.style.left = `${HEADER_W + this.app.ui.cursor * this.px}px`;
+    this.cursorLine.style.left = `${headerW() + this.app.ui.cursor * this.px}px`;
     this.updateTimeline();
   }
 
@@ -1049,13 +1058,13 @@ export class EditWindow {
     this.playhead.style.display = playing ? 'block' : 'none';
     if (playing) {
       const x = Math.max(0, e.position()) * this.px;
-      this.playhead.style.left = `${HEADER_W + x}px`;
+      this.playhead.style.left = `${headerW() + x}px`;
       // Seitenweises Mitscrollen ("Page Scroll") wie in klassischen DAWs
-      const viewW = this.scroller.clientWidth - HEADER_W;
+      const viewW = this.scroller.clientWidth - headerW();
       if (!this.gestureActive && (x > this.scroller.scrollLeft + viewW - 20 || x < this.scroller.scrollLeft)) {
         this.scroller.scrollLeft = Math.max(0, x - 20);
       }
-      if (x + 200 > this.content.clientWidth - HEADER_W) this.content.style.width = `${HEADER_W + x + viewW}px`;
+      if (x + 200 > this.content.clientWidth - headerW()) this.content.style.width = `${headerW() + x + viewW}px`;
     }
     if (this.app.automationWriting) this.drawAutomation();
     // Nur die Meter der sichtbaren Spuren zeichnen (bei vielen Spuren liegt der Rest außerhalb)
@@ -1261,7 +1270,7 @@ export class EditWindow {
           this.relayout();
         }
         const r = sc.getBoundingClientRect();
-        sc.scrollLeft = pinch.time * px - (m.x - r.left - HEADER_W);
+        sc.scrollLeft = pinch.time * px - (m.x - r.left - headerW());
         sc.scrollTop = pinch.st - (m.y - pinch.midY);
         this.drawRuler();
         return;
@@ -1426,7 +1435,7 @@ export class EditWindow {
         this.app.ui.pxPerSec = px;
         this.relayout();
         const r = sc.getBoundingClientRect();
-        sc.scrollLeft = t * px - (e.clientX - r.left - HEADER_W);
+        sc.scrollLeft = t * px - (e.clientX - r.left - headerW());
       },
       { passive: false },
     );
@@ -1749,10 +1758,10 @@ export class EditWindow {
 
   zoom(factor: number): void {
     const sc = this.scroller;
-    const centerT = (sc.scrollLeft + (sc.clientWidth - HEADER_W) / 2) / this.px;
+    const centerT = (sc.scrollLeft + (sc.clientWidth - headerW()) / 2) / this.px;
     this.app.ui.pxPerSec = Math.min(MAX_PX, Math.max(MIN_PX, this.px * factor));
     this.render();
-    sc.scrollLeft = centerT * this.px - (sc.clientWidth - HEADER_W) / 2;
+    sc.scrollLeft = centerT * this.px - (sc.clientWidth - headerW()) / 2;
   }
 }
 
