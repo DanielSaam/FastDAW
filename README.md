@@ -388,7 +388,7 @@ src/
   audio/fxdsp.ts      OPTO, FET, DE-ESSER, GATE (Sample für Sample, testbar)
   audio/dspstate.ts   Merkt sich, wo der DSP-Worklet geladen ist; FX-Module warten darauf
   audio/dsp-worklet.ts   AudioWorklet um masterdsp.ts und fxdsp.ts (Vite bündelt ihn als eigenes Skript)
-  aux.ts              AUX-Sends und Returns: Datenmodell, Knopfweg, wann ein Return rechnet, Ausklang
+  auxsend.ts          AUX-Sends und Returns: Datenmodell, Knopfweg, wann ein Return rechnet, Ausklang
   master.ts           Master-Sektion: Datenmodell, Regelbereiche, Kennlinie, Breiten-Matrix
   comp.ts             Kompressor-Regelbereiche, Kennlinie, GR-Stufen
   fx/registry.ts      Liste aller Effekte, Rack-Logik (Einsetzen, Verschieben, Laden)

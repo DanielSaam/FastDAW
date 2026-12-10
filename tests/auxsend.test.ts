@@ -14,7 +14,7 @@ import {
   sendGain,
   sendOpen,
   sendToNorm,
-} from '../src/aux';
+} from '../src/auxsend';
 import { ECHO_MAX_DELAY, ECHO_MAX_TAIL, ECHO_SYNC, echoTail, echoTime } from '../src/fx/echo';
 import { createUnit, fxDef, rackTail } from '../src/fx/registry';
 import { MAX_IR_SECONDS, REVERB_TYPES, decayEnvelope, generateIr, irLength } from '../src/fx/reverbir';

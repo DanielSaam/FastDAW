@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { mixTail } from '../src/aux';
+import { mixTail } from '../src/auxsend';
 import { createUnit } from '../src/fx/registry';
 import { edgePartner } from '../src/groups';
 import { canDrop, dropAt, dropProblem, moveTrack, stepDrop } from '../src/order';

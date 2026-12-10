@@ -14,7 +14,7 @@
 // eine Fader- bzw. Knopffahrt), Pan linear, Mute springt.
 //
 // Reine Logik ohne Web Audio und DOM, damit testbar. Audio: audio/automation.ts.
-import { SEND_MAX, SEND_MIN, sendToNorm } from './aux';
+import { SEND_MAX, SEND_MIN, sendToNorm } from './auxsend';
 import { faderDbToPos, faderPosToDb } from './fader';
 import { type Project, type Track, dbToGain } from './model';
 import { monitorAudible } from './monitor';

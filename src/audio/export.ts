@@ -1,6 +1,6 @@
 // Mixdown: rendert die Session offline (schneller als Echtzeit) und kodiert sie als WAV
 // (16 Bit mit Dither, 24 Bit oder 32 Bit Float).
-import { AUX_COUNT, mixTail, returnActive, sendLive } from '../aux';
+import { AUX_COUNT, mixTail, returnActive, sendLive } from '../auxsend';
 import { ChannelSends, ReturnChain } from './auxbus';
 import { ChannelStrip } from './strip';
 import { FxRack } from './fxrack';

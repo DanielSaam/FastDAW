@@ -1,5 +1,5 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
-import { AUX_COUNT, createReturns, returnActive, sendLive } from '../aux';
+import { AUX_COUNT, createReturns, returnActive, sendLive } from '../auxsend';
 import { createMaster } from '../master';
 import { AUTO_PARAMS, type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, isSendParam, staticValue, valueAt } from '../automation';
 import { clipGainDb, trackFades } from '../fades';

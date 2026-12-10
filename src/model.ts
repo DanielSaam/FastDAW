@@ -1,7 +1,7 @@
 // Datenmodell der Session. Alles hier ist reines JSON und landet so in IndexedDB.
 // Die Audiodaten selbst liegen getrennt (siehe storage/db.ts), Clips verweisen nur per bufferId.
 import { type TrackAuto, VOL_MAX, VOL_MIN, createAuto, normalizeAuto } from './automation';
-import { type AuxReturn, type Send, createReturns, createSends, normalizeReturns, normalizeSends } from './aux';
+import { type AuxReturn, type Send, createReturns, createSends, normalizeReturns, normalizeSends } from './auxsend';
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
 import { type FadeShape, normalizeClipFades } from './fades';

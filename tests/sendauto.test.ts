@@ -12,7 +12,7 @@ import {
   valueAt,
   writePass,
 } from '../src/automation';
-import { SEND_MIN, returnActive, sendLive, sendToNorm } from '../src/aux';
+import { SEND_MIN, returnActive, sendLive, sendToNorm } from '../src/auxsend';
 import { createProject, createTrack, dbToGain, normalizeProject } from '../src/model';
 
 const P = (t: number, v: number) => ({ t, v });

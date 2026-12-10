@@ -1,6 +1,6 @@
 // AUX-Wege als Web-Audio-Ketten: die Send-Abgriffe eines Kanalzugs und die Return-Kanäle.
-// Läuft live in der Engine und offline beim WAV-Export. Signalweg siehe aux.ts.
-import { type AuxReturn, type Send, sendGain, sendOpen } from '../aux';
+// Läuft live in der Engine und offline beim WAV-Export. Signalweg siehe auxsend.ts.
+import { type AuxReturn, type Send, sendGain, sendOpen } from '../auxsend';
 import { dbToGain } from '../model';
 import { FxRack } from './fxrack';
 

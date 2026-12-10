@@ -1,6 +1,6 @@
 // Mix-Fenster: Kanalzüge im Look einer analogen Studiokonsole.
 import type { App } from '../app';
-import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, SEND_MIN, formatSend, returnActive, sendFromNorm, sendToNorm } from '../aux';
+import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, SEND_MIN, formatSend, returnActive, sendFromNorm, sendToNorm } from '../auxsend';
 import { activeUnits, fxDef } from '../fx/registry';
 import { type Track, outputOf, shownTracks, soloActive, soloed } from '../model';
 import { startReorder } from './reorder';

@@ -1,4 +1,4 @@
-// Abhörlogik (Mute/Solo) samt Ordnern. Ohne Abhängigkeiten, damit model.ts, aux.ts und
+// Abhörlogik (Mute/Solo) samt Ordnern. Ohne Abhängigkeiten, damit model.ts, auxsend.ts und
 // automation.ts sie gemeinsam nutzen können.
 
 /** Was die Abhörlogik (Mute/Solo samt Ordnern) von einer Spur wissen muss */
