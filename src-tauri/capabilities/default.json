@@ -1,7 +1,14 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Rechte des Hauptfensters",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "Rechte des Hauptfensters und des Mastering-Fensters",
+  "windows": ["main", "mastering"],
+  "permissions": [
+    "core:default",
+    "core:webview:allow-create-webview-window",
+    "core:window:allow-set-focus",
+    "core:window:allow-unminimize",
+    "core:window:allow-show",
+    "core:window:allow-close"
+  ]
 }

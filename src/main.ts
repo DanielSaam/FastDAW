@@ -9,12 +9,19 @@ import { TransportBar } from './ui/transport';
 import { confirmDialog } from './ui/confirm';
 import { installTouchLog } from './ui/touchlog';
 import { RecView } from './ui/recview';
+import { LocalHost, MasteringConsole } from './ui/console';
+import { ConsoleLink, bootConsoleWindow, openConsoleWindow } from './ui/consolelink';
 import { isPortrait, onPortraitChange } from './ui/portrait';
 import { nativeEngine, prepareEngine } from './audio/create';
 import { isDesktop } from './audio/native/bridge';
 import { mountLatencyBadge } from './audio/native/panel';
 
 async function boot(): Promise<void> {
+  // Desktop-App: zweites Fenster nur mit der Mastering-Konsole
+  if (new URLSearchParams(location.search).has('console') && isDesktop()) {
+    await bootConsoleWindow(document.getElementById('app')!);
+    return;
+  }
   // Desktop-App: native Engine abfragen, bevor die App ihre Engine anlegt
   await prepareEngine();
   const app = new App();
@@ -34,9 +41,17 @@ async function boot(): Promise<void> {
   edit.onFx = mix.onFx = (id) => fx.open(id);
   const transport = new TransportBar(app, { zoom: (f) => edit.zoom(f), menu: () => session.open() });
   const rec = new RecView(app);
+  // Mastering-Konsole: liegt bildschirmfüllend über allem außer FX-Rack und Dialogen
+  const consoleHost = new LocalHost(app, () => fx.open('master'));
+  // Desktop-App: Konsole auch als eigenes Fenster (zweiter Bildschirm)
+  const link = isDesktop() ? new ConsoleLink(app, consoleHost, () => fx.open('master')) : null;
+  const mastering = new MasteringConsole(consoleHost, {
+    detach: link ? () => void openConsoleWindow((msg) => app.setStatus(`Mastering-Fenster: ${msg}`, true)) : undefined,
+  });
+  mix.onConsole = () => mastering.open();
   const main = document.createElement('main');
   main.append(edit.el, mix.el, rec.el);
-  root.append(transport.el, main, fx.el, session.el, session.browser.el, locations.el);
+  root.append(transport.el, main, mastering.el, fx.el, session.el, session.browser.el, locations.el);
 
   let lastView = '';
   const render = (structural: boolean) => {
@@ -56,6 +71,7 @@ async function boot(): Promise<void> {
     // kostet jede Faderbewegung im Edit-Fenster ein komplettes Mixer-Rendern aller Kanalzüge.
     else if (app.ui.view === 'mix') mix.render();
     else rec.render();
+    mastering.render();
     fx.render();
   };
   app.subscribe(render);
@@ -69,10 +85,13 @@ async function boot(): Promise<void> {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
     app.autoTick();
+    app.tickLoudness();
     transport.tick();
     if (app.ui.view === 'edit') edit.tick(dt);
     else if (app.ui.view === 'mix') mix.tick(dt);
     else rec.tick(dt);
+    mastering.tick(dt);
+    link?.tick();
     fx.tick(dt);
     requestAnimationFrame(loop);
   };
@@ -152,6 +171,13 @@ async function boot(): Promise<void> {
       e.preventDefault();
       app.ui.view = app.ui.view === 'edit' ? 'mix' : 'edit';
       app.emit(true);
+    } else if (mod && e.altKey && e.code === 'KeyK') {
+      // Mastering-Konsole auf/zu
+      e.preventDefault();
+      if (mastering.isOpen) mastering.close();
+      else mastering.open();
+    } else if (e.key === 'Escape' && mastering.isOpen && !fx.isOpen) {
+      mastering.close();
     } else if (mod && e.altKey && e.code === 'KeyM') {
       // Narrow Mix wie Strg+Alt+M (Cmd+Option+M) in Pro Tools
       e.preventDefault();

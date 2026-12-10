@@ -43,19 +43,24 @@ describe('Master-Sektion: Daten', () => {
       width: { on: 'ja', amount: 999 },
       limiter: { on: true, gain: -3, ceiling: 2 },
     });
-    expect(m.comp).toEqual({ on: true, threshold: -30, ratio: 4, attack: 3, release: 0, makeup: 0 });
+    expect(m.comp).toEqual({ on: true, threshold: -30, ratio: 4, attack: 3, release: 0, makeup: 0, mix: 100, scHpf: false });
     expect(m.fx).toHaveLength(1);
     expect(m.fx[0].params.drive).toBe(30);
-    expect(m.width).toEqual({ on: false, amount: 200 });
+    expect(m.width).toEqual({ on: false, amount: 200, bassMono: 0 });
     expect(m.limiter).toEqual({ on: true, gain: 0, ceiling: 0 });
     expect(normalizeMaster('kaputt')).toEqual(createMaster());
   });
 
   it('übersteht Speichern und Backup (JSON) unverändert', () => {
     const p = createProject();
-    p.master.comp = { on: true, threshold: -14.5, ratio: 10, attack: 30, release: 1.2, makeup: 3.5 };
+    p.master.comp = { on: true, threshold: -14.5, ratio: 10, attack: 30, release: 1.2, makeup: 3.5, mix: 70, scHpf: true };
     p.master.fx.push(createUnit('tape'));
-    p.master.width = { on: true, amount: 140 };
+    p.master.width = { on: true, amount: 140, bassMono: 120 };
+    p.master.input = { trim: -2.5, phaseL: true, phaseR: false };
+    p.master.eq.on = true;
+    p.master.eq.hpf = 25;
+    p.master.eq.bands[1] = { gain: -1.5, freq: 250, ch: 'm' };
+    p.master.target = 'apple';
     p.master.limiter = { on: true, gain: 4.5, ceiling: -1 };
     const back = normalizeProject(JSON.parse(JSON.stringify(p)));
     expect(back.master).toEqual(p.master);

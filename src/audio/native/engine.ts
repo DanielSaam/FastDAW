@@ -16,38 +16,7 @@ import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type Par
 import { returnActive } from '../../auxsend';
 import type { FxUnit } from '../../fx/types';
 import { nativeStrip } from './strip';
-
-/** Ersetzt einen AnalyserNode für die Meter der Oberfläche (readPeak, VU-RMS) */
-class NativeMeter {
-  readonly fftSize = 2048;
-  peak = 0;
-  rms = 0;
-  readonly context: { readonly currentTime: number; readonly sampleRate: number };
-
-  constructor(sampleRate: number) {
-    this.context = {
-      get currentTime() {
-        return performance.now() / 1000;
-      },
-      sampleRate,
-    };
-  }
-
-  set(peak: number, rms: number): void {
-    this.peak = peak;
-    this.rms = rms;
-  }
-
-  /** Ein Block, dessen Spitze und RMS den gemessenen Werten entsprechen */
-  getFloatTimeDomainData(a: Float32Array): void {
-    const n = a.length;
-    if (!n) return;
-    const { peak, rms } = this;
-    const rest = n > 1 ? Math.min(peak, Math.sqrt(Math.max(0, (n * rms * rms - peak * peak) / (n - 1)))) : peak;
-    a.fill(rest);
-    a[n - 1] = peak;
-  }
-}
+import { NativeMeter } from './meter';
 
 /** Hat sich an den Clips etwas geändert (dann neuer Mix), oder nur an Pegeln (dann Parameter)? */
 function clipKey(spec: MixSpec): string {
@@ -351,8 +320,8 @@ export class NativeEngine extends AudioEngine {
 
   /** Master-Sektion: nur bei Änderung (Rack-Werte zerlegt die Engine selbst wie bei Spuren) */
   private pushMaster(p: Project): Promise<void> {
-    const { comp, width, limiter } = p.master;
-    const master: MasterSpec = { comp, width, limiter, fx: withTempo(p.master.fx, p.bpm), mono: this.mono };
+    const { input, eq, comp, width, limiter } = p.master;
+    const master: MasterSpec = { input, eq, comp, width, limiter, fx: withTempo(p.master.fx, p.bpm), mono: this.mono, compare: this.compareDb };
     const key = JSON.stringify(master);
     if (key === this.lastMaster) return Promise.resolve();
     this.lastMaster = key;
@@ -368,6 +337,32 @@ export class NativeEngine extends AudioEngine {
     super.mono = on;
     if (this.project_) void this.pushMix();
   }
+
+  private compareDb: number | null = null;
+
+  override setCompare(on: boolean, gainDb: number): void {
+    this.compareDb = on ? gainDb : null;
+    if (this.project_) void this.pushMix();
+  }
+
+  private scopeOn = false;
+  private scopeRing = new Float32Array(8192);
+  private scopePos = 0;
+
+  /** Spektrum: Samples kommen mit der Abfrage, solange jemand danach fragt */
+  override readScope(out: Float32Array): boolean {
+    if (!this.scopeOn) {
+      this.scopeOn = true;
+      void native.scope(true).catch(() => {});
+    }
+    this.scopeAsked = performance.now();
+    const ring = this.scopeRing;
+    const n = Math.min(out.length, ring.length);
+    for (let i = 0; i < n; i++) out[i] = ring[(this.scopePos - n + i + ring.length * 2) % ring.length];
+    return true;
+  }
+
+  private scopeAsked = 0;
 
   // ---------- Transport ----------
 
@@ -500,6 +495,23 @@ export class NativeEngine extends AudioEngine {
     this.bus.compGr = m?.comp.on ? r.masterGr[0] : 0;
     this.bus.limitGr = m?.limiter.on ? r.masterGr[1] : 0;
     set(this.inputFake, r.input);
+    // Lautheit und Spektrum der Mastering-Konsole
+    for (const [i, key] of [[0, 'out'], [1, 'in']] as const) {
+      const q = this.loud[key];
+      for (const v of r.loud?.[i] ?? []) q.push(v);
+      if (q.length > 600) q.splice(0, q.length - 600);
+    }
+    if (r.scope?.length) {
+      const ring = this.scopeRing;
+      for (const v of r.scope) {
+        ring[this.scopePos] = v;
+        this.scopePos = (this.scopePos + 1) % ring.length;
+      }
+    }
+    if (this.scopeOn && performance.now() - this.scopeAsked > 1000) {
+      this.scopeOn = false;
+      void native.scope(false).catch(() => {});
+    }
     if (this._nplaying && r.playing) {
       this.pollPos = r.pos;
       this.pollAt = performance.now();

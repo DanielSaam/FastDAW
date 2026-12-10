@@ -10,6 +10,7 @@ import { BusCompDsp, LimiterDsp } from './masterdsp';
 import { ChannelStripDsp } from './stripdsp';
 import { DeEsserDsp, FetDsp, GateDsp, OptoDsp } from './fxdsp';
 import { PitchTuneDsp } from './tunedsp';
+import { LoudnessDsp, MasterEqDsp, StereoDsp } from './masteringdsp';
 
 declare const sampleRate: number;
 declare function registerProcessor(name: string, ctor: unknown): void;
@@ -94,3 +95,42 @@ registerProcessor('fx-deess', makeProcessor(() => new DeEsserDsp(sampleRate)));
 registerProcessor('fx-tune', makeProcessor(() => new PitchTuneDsp(sampleRate)));
 registerProcessor('fx-gate', makeProcessor(() => new GateDsp(sampleRate)));
 registerProcessor('ch-strip', makeProcessor(() => new ChannelStripDsp(sampleRate)));
+registerProcessor('master-eq', makeProcessor(() => new MasterEqDsp(sampleRate)));
+registerProcessor('master-stereo', makeProcessor(() => new StereoDsp(sampleRate)));
+
+/**
+ * Lautheitsmessung: reicht das Signal unverändert durch und schickt fertige 100-ms-Blöcke
+ * (Float64Array, je LOUD_FIELDS Werte) an die Oberfläche. Nachricht 'reset' = neu anfangen.
+ */
+class LoudnessProcessor extends AudioWorkletProcessor {
+  private dsp = new LoudnessDsp(sampleRate);
+  private alive = true;
+  private silence = new Float32Array(128);
+
+  constructor(options?: unknown) {
+    super(options);
+    this.port.onmessage = (e: MessageEvent<string | null>) => {
+      if (e.data === null) this.alive = false;
+      else if (e.data === 'reset') this.dsp.reset();
+    };
+  }
+
+  process(inputs: Float32Array[][]): boolean {
+    if (!this.alive) return false;
+    const inp = inputs[0];
+    let l: Float32Array;
+    let r: Float32Array;
+    if (!inp || inp.length === 0) {
+      // Nichts angeschlossen: als Stille messen
+      l = r = this.silence;
+    } else {
+      l = inp[0];
+      r = inp[1] ?? inp[0];
+    }
+    this.dsp.process(l, r, l.length);
+    const blocks = this.dsp.take();
+    if (blocks.length) this.port.postMessage(Float64Array.from(blocks));
+    return true;
+  }
+}
+registerProcessor('loudness', LoudnessProcessor);
