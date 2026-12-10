@@ -3,7 +3,7 @@
 //
 // NativeEngine erbt von der Web-Audio-Engine, damit die ganze Oberfläche unverändert bleibt:
 // Dekodieren, Export (OfflineAudioContext), Wellenformen und alles, was die native Engine noch
-// nicht kann (Master-Sektion), laufen weiter über Web Audio bzw.
+// nicht kann (Export, Eingangs-Abhöre), laufen weiter über Web Audio bzw.
 // sind im Desktop-Prototyp nur nicht zu hören. Der Web-Audio-Kontext bleibt angehalten und gibt
 // nichts aus. Überschrieben wird, was die native Engine selbst macht.
 import { AudioEngine, type LoopRecord, type RecordResult } from '../engine';
@@ -12,7 +12,7 @@ import { clipGainDb, trackFades } from '../../fades';
 import { replaceRange } from '../../clips';
 import { type Clip, type Project, type Track, busChain, dbToGain } from '../../model';
 import type { Range } from '../../timeline';
-import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type ReturnSpec, native, parseTake } from './bridge';
+import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type ReturnSpec, type MasterSpec, native, parseTake } from './bridge';
 import { returnActive } from '../../auxsend';
 import type { FxUnit } from '../../fx/types';
 import { nativeStrip } from './strip';
@@ -94,6 +94,7 @@ export class NativeEngine extends AudioEngine {
   private reductions = new Map<string, number>();
   /** Zuletzt gesendetes FX-Rack je Spur (JSON) */
   private lastFx = new Map<string, string>();
+  private lastMaster = '';
   /** Pegelreduktion der Rack-Module aus der letzten Abfrage, Schlüssel "Spur-ID/Modul-ID" */
   private fxReductions: Record<string, number> = {};
   private spec: MixSpec | null = null;
@@ -320,12 +321,15 @@ export class NativeEngine extends AudioEngine {
       this.lastStrips = strips;
       this.lastFx = racks;
       const ids = new Set(spec.tracks.flatMap((t) => t.clips.map((c) => c.buffer)));
-      return this.queue(async () => {
-        await this.ensureUploaded(ids);
-        await native.mix(spec);
-      });
+      return Promise.all([
+        this.queue(async () => {
+          await this.ensureUploaded(ids);
+          await native.mix(spec);
+        }),
+        this.pushMaster(p),
+      ]).then(() => {});
     }
-    const jobs: Promise<void>[] = [];
+    const jobs: Promise<void>[] = [this.pushMaster(p)];
     // EQ/Kompressor-Regler: nur die geänderten Kanalzüge, der Mix (und der Filterzustand) bleibt
     const changed = spec.tracks.filter((t) => this.lastStrips.get(t.id) !== strips.get(t.id));
     if (changed.length) {
@@ -343,6 +347,26 @@ export class NativeEngine extends AudioEngine {
       jobs.push(this.queue(() => native.params(params, spec.masterGain)));
     }
     return Promise.all(jobs).then(() => {});
+  }
+
+  /** Master-Sektion: nur bei Änderung (Rack-Werte zerlegt die Engine selbst wie bei Spuren) */
+  private pushMaster(p: Project): Promise<void> {
+    const { comp, width, limiter } = p.master;
+    const master: MasterSpec = { comp, width, limiter, fx: withTempo(p.master.fx, p.bpm), mono: this.mono };
+    const key = JSON.stringify(master);
+    if (key === this.lastMaster) return Promise.resolve();
+    this.lastMaster = key;
+    return this.queue(() => native.master(master));
+  }
+
+  override get mono(): boolean {
+    return super.mono;
+  }
+
+  /** MONO-Abhörschalter: rechnet die native Engine hinter den Metern */
+  override set mono(on: boolean) {
+    super.mono = on;
+    if (this.project_) void this.pushMix();
   }
 
   // ---------- Transport ----------
@@ -471,6 +495,10 @@ export class NativeEngine extends AudioEngine {
     this.reductions = new Map(Object.entries(r.gr));
     this.fxReductions = r.fx;
     set(this.masterFake, r.master);
+    // GR-Zeiger des Bus-Kompressors und LED des Limiters in der Master-Sektion
+    const m = this.project_?.master;
+    this.bus.compGr = m?.comp.on ? r.masterGr[0] : 0;
+    this.bus.limitGr = m?.limiter.on ? r.masterGr[1] : 0;
     set(this.inputFake, r.input);
     if (this._nplaying && r.playing) {
       this.pollPos = r.pos;
@@ -490,7 +518,7 @@ export class NativeEngine extends AudioEngine {
     return t?.comp.on ? (this.reductions.get(trackId) ?? 0) : 0;
   }
 
-  /** Pegelreduktion eines Rack-Moduls (dB). Das Master-Rack rechnet noch Web Audio. */
+  /** Pegelreduktion eines Rack-Moduls (dB), auch auf Returns ("aux:0") und Master ("master") */
   override fxReduction(host: string, unitId: string): number {
     return this.fxReductions[`${host}/${unitId}`] ?? 0;
   }
@@ -546,6 +574,7 @@ export class NativeEngine extends AudioEngine {
     this.onStatus?.(status);
     // Streams wurden neu aufgebaut: Mix kommt in der Engine wieder an (sie merkt ihn sich)
     this.lastClipKey = '';
+    this.lastMaster = '';
     if (this.project_) this.sync(this.project_);
   }
 }
