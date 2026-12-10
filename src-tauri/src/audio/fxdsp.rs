@@ -10,6 +10,8 @@
 use std::collections::HashMap;
 
 use super::color::{ProgEqDsp, TapeDsp, TubeDsp, SHAPER_LATENCY};
+use super::conv::Convolver;
+use super::space::{ChorusDsp, EchoDsp, ReverbDsp};
 use super::strip::knee_reduction;
 use super::tune::{TuneDsp, TUNE_LATENCY};
 
@@ -43,6 +45,9 @@ pub enum FxKind {
     Tape,
     ProgEq,
     Tune,
+    Chorus,
+    Echo,
+    Reverb,
 }
 
 impl FxKind {
@@ -56,6 +61,9 @@ impl FxKind {
             "tape" => Self::Tape,
             "progeq" => Self::ProgEq,
             "tune" => Self::Tune,
+            "chorus" => Self::Chorus,
+            "echo" => Self::Echo,
+            "reverb" => Self::Reverb,
             _ => return None,
         })
     }
@@ -94,6 +102,25 @@ impl FxKind {
                 ("attenSel", 1.0),
             ],
             Self::Tune => &[("speed", 40.0), ("key", 0.0), ("scale", 0.0)],
+            Self::Chorus => &[("rate", 0.6), ("depth", 55.0), ("age", 40.0), ("mix", 50.0), ("mode", 0.0)],
+            // bpm: Tempo des Projekts für SYNC (setzt die Oberfläche dazu, wie setTempo im Browser)
+            Self::Echo => &[
+                ("time", 375.0),
+                ("feedback", 35.0),
+                ("tone", 3500.0),
+                ("wow", 25.0),
+                ("mix", 100.0),
+                ("sync", 0.0),
+                ("bpm", 120.0),
+            ],
+            Self::Reverb => &[
+                ("decay", 2.2),
+                ("predelay", 20.0),
+                ("tone", 7000.0),
+                ("lowcut", 150.0),
+                ("mix", 100.0),
+                ("type", 0.0),
+            ],
         }
     }
 
@@ -109,6 +136,11 @@ impl FxKind {
     /// Meter zeigt den letzten Wert statt des größten (Notenanzeige von PITCH TUNE)
     pub fn meter_last(self) -> bool {
         self == Self::Tune
+    }
+
+    /// Macht aus einem Mono-Signal ein Stereo-Signal (das Rack gibt dann zwei gleiche Kanäle hinein)
+    pub fn widens(self) -> bool {
+        matches!(self, Self::Chorus | Self::Reverb)
     }
 }
 
@@ -632,6 +664,9 @@ pub enum FxDsp {
     Tape(TapeDsp),
     ProgEq(ProgEqDsp),
     Tune(Box<TuneDsp>),
+    Chorus(Box<ChorusDsp>),
+    Echo(Box<EchoDsp>),
+    Reverb(Box<ReverbDsp>),
 }
 
 impl FxDsp {
@@ -645,6 +680,9 @@ impl FxDsp {
             FxKind::Tape => Self::Tape(TapeDsp::new(sr)),
             FxKind::ProgEq => Self::ProgEq(ProgEqDsp::new(sr)),
             FxKind::Tune => Self::Tune(Box::new(TuneDsp::new(sr))),
+            FxKind::Chorus => Self::Chorus(Box::new(ChorusDsp::new(sr))),
+            FxKind::Echo => Self::Echo(Box::new(EchoDsp::new(sr))),
+            FxKind::Reverb => Self::Reverb(Box::new(ReverbDsp::new(sr))),
         }
     }
 
@@ -658,6 +696,9 @@ impl FxDsp {
             Self::Tape(_) => FxKind::Tape,
             Self::ProgEq(_) => FxKind::ProgEq,
             Self::Tune(_) => FxKind::Tune,
+            Self::Chorus(_) => FxKind::Chorus,
+            Self::Echo(_) => FxKind::Echo,
+            Self::Reverb(_) => FxKind::Reverb,
         }
     }
 
@@ -676,6 +717,9 @@ impl FxDsp {
             Self::Tape(d) => d.set(v),
             Self::ProgEq(d) => d.set(v),
             Self::Tune(d) => d.set(v),
+            Self::Chorus(d) => d.set(v),
+            Self::Echo(d) => d.set(v),
+            Self::Reverb(d) => d.set(v),
         }
     }
 
@@ -689,6 +733,40 @@ impl FxDsp {
             Self::Tape(d) => d.reset(),
             Self::ProgEq(d) => d.reset(),
             Self::Tune(d) => d.reset(),
+            Self::Chorus(d) => d.reset(),
+            Self::Echo(d) => d.reset(),
+            Self::Reverb(d) => d.reset(),
+        }
+    }
+
+    /// Im Steuer-Thread nach set(): Vorarbeit, die allokiert (Impulsantwort des Halls)
+    pub fn prepare(&mut self) {
+        if let Self::Reverb(d) = self {
+            d.prepare();
+        }
+    }
+
+    /// Zustand aus dem Modul des alten Racks ist übernommen (swap); Vorarbeit des frischen Moduls
+    /// (jetzt in `fresh`) holen, falls sie zu anderen Reglern gehört
+    pub fn adopt(&mut self, fresh: &mut FxDsp) {
+        if let (Self::Reverb(a), Self::Reverb(b)) = (self, fresh) {
+            a.adopt_ir(b);
+        }
+    }
+
+    /// Neue Faltung für den Hall; gibt zurück, was freizugeben ist
+    pub fn load_ir(&mut self, conv: Box<Convolver>) -> Option<Box<Convolver>> {
+        match self {
+            Self::Reverb(d) => d.load(conv),
+            _ => Some(conv),
+        }
+    }
+
+    /// Ausgeblendete Faltung zum Freigeben
+    pub fn take_spent(&mut self) -> Option<Box<Convolver>> {
+        match self {
+            Self::Reverb(d) => d.take_spent(),
+            _ => None,
         }
     }
 
@@ -712,6 +790,18 @@ impl FxDsp {
                 0.0
             }
             Self::Tune(d) => d.process(l, r, n),
+            Self::Chorus(d) => {
+                d.process(l, r, n);
+                0.0
+            }
+            Self::Echo(d) => {
+                d.process(l, r, n);
+                0.0
+            }
+            Self::Reverb(d) => {
+                d.process(l, r, n);
+                0.0
+            }
         }
     }
 }

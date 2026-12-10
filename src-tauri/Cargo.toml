@@ -17,6 +17,7 @@ tauri = { version = "2", features = [] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 rtrb = "0.3"
+realfft = "3"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 cpal = { version = "0.18.2", features = ["asio"] }

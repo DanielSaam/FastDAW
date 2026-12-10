@@ -1,7 +1,9 @@
 pub mod color;
+pub mod conv;
 pub mod engine;
 pub mod fxdsp;
 pub mod mix;
 pub mod rack;
+pub mod space;
 pub mod strip;
 pub mod tune;

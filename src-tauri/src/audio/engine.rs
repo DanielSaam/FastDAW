@@ -14,7 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 #[cfg(target_os = "windows")]
@@ -22,9 +22,11 @@ use cpal::HostId;
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
 use serde::{Deserialize, Serialize};
 
-use super::fxdsp::FxParams;
+use super::conv::Convolver;
+use super::fxdsp::{FxKind, FxParams};
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, MAX_BLOCK};
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
+use super::space::build_convolver;
 use super::strip::{StripSettings, StripSpec};
 
 // ---------------------------------------------------------------------------------------------
@@ -193,6 +195,28 @@ enum Cmd {
         on: bool,
         params: Option<FxParams>,
     },
+    /// Neue Impulsantwort für einen Hall
+    Ir {
+        key: u32,
+        unit: u64,
+        conv: Box<Convolver>,
+    },
+}
+
+/// So lange nach der letzten Änderung von TYPE/DECAY wird die Impulsantwort gerechnet (reverb.ts)
+const IR_DEBOUNCE: Duration = Duration::from_millis(90);
+
+struct IrJob {
+    key: u32,
+    unit: u64,
+    kind: f64,
+    decay: f64,
+    due: Instant,
+}
+
+/// TYPE und DECAY eines Halls (Reihenfolge wie FxKind::keys)
+fn reverb_ir(p: &FxParams) -> (f64, f64) {
+    (p.v[5].round(), p.v[0])
 }
 
 /// Was der Audio-Thread zum Freigeben an den Steuer-Thread zurückgibt
@@ -202,6 +226,8 @@ enum Garbage {
     Mix(Box<Mix>),
     #[allow(dead_code)]
     Rack(Box<Rack>),
+    #[allow(dead_code)]
+    Conv(Box<Convolver>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -263,10 +289,18 @@ impl OutState {
                     }
                 }
                 Cmd::Unit { key, unit, on, params } => self.mix.set_unit(key, unit, on, params),
+                Cmd::Ir { key, unit, conv } => {
+                    if let Some(c) = self.mix.load_ir(key, unit, conv) {
+                        self.dispose(Garbage::Conv(c));
+                    }
+                }
             }
         }
         while let Some(r) = self.mix.take_retired() {
             self.dispose(Garbage::Rack(r));
+        }
+        while let Some(c) = self.mix.take_spent() {
+            self.dispose(Garbage::Conv(c));
         }
     }
 
@@ -569,6 +603,8 @@ pub struct Engine {
     next_key: u32,
     /// Meter der Rack-Module je Spur (Schlüssel aus unit_key)
     fx_meters: HashMap<String, HashMap<u64, Arc<SlotMeter>>>,
+    /// Neue Impulsantworten für Hall-Module, erst nach einer Pause im Drehen (wie IR_DEBOUNCE)
+    ir_jobs: Vec<IrJob>,
     last_mix: Option<MixSpec>,
     metro: Metro,
     host_name: String,
@@ -709,6 +745,7 @@ impl Engine {
             params: HashMap::new(),
             next_key: 0,
             fx_meters: HashMap::new(),
+            ir_jobs: Vec::new(),
             last_mix: None,
             metro: Metro::default(),
             host_name: String::new(),
@@ -1055,6 +1092,19 @@ impl Engine {
         let units = t.fx.clone();
         if same {
             for (u, o) in units.iter().zip(&old) {
+                if let (Some(p), Some(q)) = (u.params(), o.params()) {
+                    if p.kind == FxKind::Reverb && reverb_ir(&p) != reverb_ir(&q) {
+                        let (kind, decay) = reverb_ir(&p);
+                        self.ir_jobs.retain(|j| !(j.key == key && j.unit == u.key()));
+                        self.ir_jobs.push(IrJob {
+                            key,
+                            unit: u.key(),
+                            kind,
+                            decay,
+                            due: Instant::now() + IR_DEBOUNCE,
+                        });
+                    }
+                }
                 if u.on != o.on || u.params != o.params {
                     self.send(Cmd::Unit {
                         key,
@@ -1118,7 +1168,24 @@ impl Engine {
         self.send(Cmd::Metronome(m));
     }
 
+    /// Fällige Impulsantworten rechnen und an den Audio-Thread geben
+    fn run_ir_jobs(&mut self) {
+        let now = Instant::now();
+        let sr = self.sr();
+        let (due, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.ir_jobs).into_iter().partition(|j| j.due <= now);
+        self.ir_jobs = rest;
+        for j in due {
+            let conv = build_convolver(j.kind, j.decay, sr);
+            self.send(Cmd::Ir {
+                key: j.key,
+                unit: j.unit,
+                conv,
+            });
+        }
+    }
+
     pub fn poll(&mut self) -> Poll {
+        self.run_ir_jobs();
         self.collect_garbage();
         let s = &self.shared;
         let sr = self.sr();
@@ -1286,7 +1353,7 @@ mod tests {
     fn track_spec_from_ui_json() {
         let json = r#"{"id":"t1","gain":1,"pan":0,"stereo":false,"clips":[],
             "strip":{"model":"brit","eqOn":true,"filters":[],"comp":{"on":true,"preEq":false,"threshold":-20,"ratio":4,"attack":3,"release":300,"makeup":0}},
-            "fx":[{"id":"u1","type":"opto","on":true,"params":{"gain":6,"peak":40,"mode":0}},{"id":"u2","type":"chorus","on":false,"params":{"rate":3}}]}"#;
+            "fx":[{"id":"u1","type":"opto","on":true,"params":{"gain":6,"peak":40,"mode":0}},{"id":"u2","type":"future","on":false,"params":{"rate":3}}]}"#;
         let t: TrackSpec = serde_json::from_str(json).unwrap();
         assert_eq!(t.fx.len(), 2);
         let p = t.fx[0].params().unwrap();

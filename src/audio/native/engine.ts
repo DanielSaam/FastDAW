@@ -226,7 +226,8 @@ export class NativeEngine extends AudioEngine {
           stereo: t.stereo,
           ...this.levels(p, t, pos),
           strip: nativeStrip(t.eq, t.comp),
-          fx: t.fx,
+          // TAPE ECHO braucht das Tempo für SYNC (im Browser setTempo)
+          fx: t.fx.map((u) => (u.type === 'echo' ? { ...u, params: { ...u.params, bpm: p.bpm } } : u)),
           clips: clips.map((c) => {
             const f = fades.get(c.id)!;
             return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };

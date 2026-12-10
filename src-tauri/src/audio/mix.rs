@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
 use super::color::Delay;
+use super::conv::Convolver;
 use super::fxdsp::FxParams;
 use super::rack::Rack;
 use super::strip::{StripDsp, StripSettings};
@@ -279,6 +280,19 @@ impl Mix {
         }
     }
 
+    /// Neue Faltung (Hall) für ein Modul; gibt zurück, was freizugeben ist
+    pub fn load_ir(&mut self, key: u32, unit: u64, conv: Box<Convolver>) -> Option<Box<Convolver>> {
+        match self.tracks.iter_mut().find(|t| t.params.key == key).and_then(|t| t.rack.as_mut()) {
+            Some(r) => r.load_ir(unit, conv),
+            None => Some(conv),
+        }
+    }
+
+    /// Ausgeblendete Faltungen einsammeln
+    pub fn take_spent(&mut self) -> Option<Box<Convolver>> {
+        self.tracks.iter_mut().find_map(|t| t.rack.as_mut().and_then(|r| r.take_spent()))
+    }
+
     /// Abgelöste Racks einsammeln, damit der Steuer-Thread sie freigibt
     pub fn take_retired(&mut self) -> Option<Box<Rack>> {
         self.tracks.iter_mut().find_map(|t| t.rack.as_mut().and_then(|r| r.take_retired()))
@@ -325,8 +339,10 @@ impl Mix {
                 t.strip.process(sl, None, n);
             }
             t.params.gr.fetch_max(t.strip.reduction.max(0.0).to_bits(), Ordering::Relaxed);
+            // Mono-Spur mit CHORUS oder Hall im Rack: ab da stereo
+            let mut wide = t.stereo;
             if let Some(r) = t.rack.as_mut().filter(|r| !r.is_empty()) {
-                r.process(sl, if t.stereo { Some(&mut *sr) } else { None }, n);
+                wide = r.process(sl, sr, t.stereo, n);
             }
             if let Some(d) = &mut t.pdc {
                 for i in 0..n {
@@ -338,6 +354,7 @@ impl Mix {
             // Pegel über den Block rampen (kein Zippern beim Fader-Ziehen)
             let inv = 1.0 / n as f32;
             if t.stereo {
+                debug_assert!(wide);
                 for i in 0..n {
                     let k = (i + 1) as f32 * inv;
                     sl[i] *= from[0] + (target[0] - from[0]) * k;
@@ -349,6 +366,19 @@ impl Mix {
                     out_l[i] += sl[i];
                     out_r[i] += sr[i];
                 }
+            } else if wide {
+                // Mono-Spur, durch das Rack stereo geworden: Pan wirkt wie Balance mit der
+                // Kurve der Mono-Spur (panner.ts), Meter = Mitte beider Seiten nach dem Fader
+                for i in 0..n {
+                    let k = (i + 1) as f32 * inv;
+                    out_l[i] += sl[i] * (from[0] + (target[0] - from[0]) * k);
+                    out_r[i] += sr[i] * (from[1] + (target[1] - from[1]) * k);
+                }
+                let fader = t.params.gain.load();
+                for i in 0..n {
+                    sl[i] = 0.5 * (sl[i] + sr[i]) * fader;
+                }
+                t.params.meter.l.add(sl);
             } else {
                 // Mono-Spur: Meter hinter dem Fader, vor dem Pan (wie im Browser)
                 for i in 0..n {
