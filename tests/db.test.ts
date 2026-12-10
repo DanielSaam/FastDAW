@@ -94,6 +94,7 @@ describe('IndexedDB mit mehreren Sessions', () => {
     await db.pruneAudio();
     expect(await audioIds()).toEqual(['shared']);
     const [info] = await db.listSessions();
-    expect(info.bytes).toBe(80);
+    // 2 Kanäle × 10 Samples × 3 Bytes (24 Bit)
+    expect(info.bytes).toBe(60);
   });
 });

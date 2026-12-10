@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { MAX_TRACKS, TRACK_COLORS, TRACK_WARN, createProject, createTrack, nextTrackIndex, normalizeProject } from '../src/model';
 import { decodeBackup, encodeBackup } from '../src/storage/backup';
 import { createEq, eqFilters } from '../src/eq';
-import { filterActive } from '../src/audio/eqchain';
+import { filterActive } from '../src/eq';
 
 describe('Spuren ohne festes 8er-Limit', () => {
   it('Warnschwelle liegt über 8, die technische Grenze weit darüber', () => {

@@ -151,6 +151,10 @@ export class App {
         if (start !== null) this.takeSaver.setStart(start);
       }
     };
+    this.engine.onDropout = (total) => {
+      const what = this.engine.recording ? 'Aufnahme' : 'Wiedergabe';
+      this.setStatus(`⚠ ${total} Audio-Aussetzer bei der ${what}. Abhilfe: Session-Menü → Audio-Puffer größer stellen`);
+    };
     navigator.mediaDevices?.addEventListener?.('devicechange', () => {
       if (this.engine.micOpen || this.engine.playing) this.setStatus('Audiogerät gewechselt: vor der nächsten Aufnahme die Latenz neu messen');
     });
@@ -803,7 +807,10 @@ export class App {
     const clip = await this.placeTake(armed, res.buffer, res.start, this.recordFrom, this.recordTo);
     // Erst wenn der Take sicher gespeichert ist, die Sicherung verwerfen
     await this.takeSaver.finish();
-    if (clip) this.setStatus(`Aufgenommen: ${clip.name} (${clip.duration.toFixed(1)} s, Latenzausgleich ${this.latencyMs()} ms)`);
+    this.engine.dropouts.check();
+    const drops = this.engine.dropouts.total;
+    const warn = drops > 0 ? `. ⚠ ${drops} Aussetzer während der Aufnahme: Take anhören, ggf. Audio-Puffer größer stellen` : '';
+    if (clip) this.setStatus(`Aufgenommen: ${clip.name} (${clip.duration.toFixed(1)} s, Latenzausgleich ${this.latencyMs()} ms)${warn}`);
   }
 
   /**

@@ -7,14 +7,15 @@ import { type Project, type Track, dbToGain, isBus, nestDepth, outputOf } from '
 import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
-import { CompChain, wireDynamics } from './compchain';
-import { EqChain } from './eqchain';
+import { ChannelStrip } from './strip';
+import { type BufferSize, DropoutWatch, latencyHintFor, loadBufferSize, readUnderruns } from './buffer';
 import { FxRack } from './fxrack';
 import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain';
 import { TrackPanner, channelInput } from './panner';
 import { masterLatency, planPdc } from './pdc';
 import { calibrateShaperLatency } from '../fx/shaper';
 import { Ticker } from './ticker';
+import { METER_FFT } from './meter';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
 
@@ -25,6 +26,12 @@ const LOOP_LOOKAHEAD = 1;
  * Oberfläche keinen Klick verschluckt; Stop und Metronom-Aus sagen geplante Klicks wieder ab.
  */
 const CLICK_LOOKAHEAD = 0.3;
+/**
+ * So weit im Voraus (s) werden Clips geplant. Früher legte play() für jeden Clip der Session sofort
+ * Quelle und Hüllkurve an: bei großen Sessions Hunderte Knoten auf einmal (Ruckler beim Start,
+ * Speicher). Jetzt nur, was in den nächsten Sekunden beginnt; den Rest plant der Takt nach.
+ */
+const CLIP_LOOKAHEAD = 2;
 /** Takt des Schedulers (ms) */
 const TICK_MS = 25;
 /** So lange wartet stopRecording höchstens auf den Recorder (ms), z. B. bei angehaltenem Kontext */
@@ -32,10 +39,8 @@ const REC_STOP_TIMEOUT = 1500;
 
 interface Channel {
   input: GainNode;
-  eq: EqChain;
-  comp: CompChain;
-  /** Aktuelle Reihenfolge: Kompressor vor dem EQ */
-  preEq: boolean;
+  /** EQ und Kompressor in einem Worklet */
+  strip: ChannelStrip;
   /** Insert-Effekte hinter EQ/Kompressor, vor dem Fader */
   fx: FxRack;
   /** Laufzeitausgleich (PDC) zwischen FX-Rack und Fader, erst angelegt, wenn die Spur einen braucht */
@@ -144,12 +149,21 @@ export class AudioEngine {
   onInterrupt: ((reason: string) => void) | null = null;
   /** Neue Blöcke der laufenden Aufnahme (je Kanal), für die Sicherung während der Aufnahme */
   onRecData: ((data: Float32Array[]) => void) | null = null;
+  /** Neue Aussetzer (Puffer leergelaufen) während Wiedergabe oder Aufnahme; total = seit Start */
+  onDropout: ((total: number) => void) | null = null;
+  /** Zählt Aussetzer ab dem letzten Start (playbackStats, wo der Browser es kann) */
+  readonly dropouts: DropoutWatch;
+  /** Puffergröße, mit der der Kontext angelegt wurde */
+  readonly bufferSize: BufferSize;
+  private dropoutCheck = 0;
 
   // Metronom
   private clickGain: GainNode;
   private metronomeOn = false;
   /** Pro Segment (Index in segments) die bereits geplanten Klicks */
   private clicked = new Map<Segment, number>();
+  /** Pro Segment die Clips (IDs), die schon eine Quelle haben */
+  private planned = new Map<Segment, Set<string>>();
 
   // Aufnahme
   private micStream: MediaStream | null = null;
@@ -170,7 +184,10 @@ export class AudioEngine {
   private _recording = false;
 
   constructor() {
-    this.ctx = new AudioContext({ latencyHint: 'interactive' });
+    // Puffergröße aus dem Session-Menü (wirkt nach Neuladen, siehe buffer.ts)
+    this.bufferSize = loadBufferSize();
+    this.ctx = new AudioContext({ latencyHint: latencyHintFor(this.bufferSize) });
+    this.dropouts = new DropoutWatch(() => readUnderruns(this.ctx));
     this.bus = new MasterChain(this.ctx, createMaster(), 0);
     this.monoCheck = new Insert(this.ctx);
     this.monoCheck.setProc(new StereoMatrix(this.ctx, 0));
@@ -204,7 +221,8 @@ export class AudioEngine {
 
   private makeAnalyser(): AnalyserNode {
     const a = this.ctx.createAnalyser();
-    a.fftSize = 1024;
+    // Langes Fenster, damit readPeak (audio/meter.ts) auch bei niedriger Bildrate keine Spitze verpasst
+    a.fftSize = METER_FFT;
     a.smoothingTimeConstant = 0;
     return a;
   }
@@ -262,7 +280,7 @@ export class AudioEngine {
 
   /** Pegelreduktion des Kanal-Kompressors in dB (positiv). */
   gainReduction(trackId: string): number {
-    return this.channels.get(trackId)?.comp.reduction ?? 0;
+    return this.channels.get(trackId)?.strip.reduction ?? 0;
   }
 
   /**
@@ -311,13 +329,7 @@ export class AudioEngine {
     for (const t of live.values()) {
       const ch = this.channels.get(t.id) ?? this.createChannel(t);
       this.route(ch, outputOf(p, t));
-      if (ch.eq.model !== t.eq.model) this.rebuildEq(ch, t);
-      else ch.eq.apply(t.eq);
-      ch.comp.apply(t.comp);
-      if (ch.preEq !== t.comp.preEq) {
-        ch.preEq = t.comp.preEq;
-        wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fx.input);
-      }
+      ch.strip.apply(t.eq, t.comp);
       ch.fx.apply(t.fx);
       const now = this.ctx.currentTime;
       for (const param of AUTO_PARAMS) this.syncParam(ch, t, param, now);
@@ -480,14 +492,13 @@ export class AudioEngine {
   private createChannel(t: Track): Channel {
     const stereo = t.stereo;
     const input = channelInput(this.ctx, stereo);
-    const eq = new EqChain(this.ctx, t.eq);
-    const comp = new CompChain(this.ctx, t.comp, stereo ? 2 : 1);
+    const strip = new ChannelStrip(this.ctx, t.eq, t.comp, stereo ? 2 : 1);
     const fader = this.ctx.createGain();
     const mute = this.ctx.createGain();
     const pan = new TrackPanner(this.ctx, stereo);
     const fx = new FxRack(this.ctx, t.fx);
-    const preEq = t.comp.preEq;
-    wireDynamics(input, eq, comp, preEq, fx.input);
+    input.connect(strip.input);
+    strip.output.connect(fx.input);
     const amute = this.ctx.createGain();
     fx.output.connect(amute).connect(fader);
     fader.connect(mute).connect(pan.input);
@@ -508,7 +519,7 @@ export class AudioEngine {
     amute.connect(preTap);
     const sends = new ChannelSends(this.ctx, preTap, pan.output, this.returns.map((r) => r.input));
     const auto: AutoTargets = { volume: fader.gain, pan: pan.param, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
-    const ch: Channel = { input, eq, comp, preEq, fx, pdc: null, pdcFrames: 0, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
+    const ch: Channel = { input, strip, fx, pdc: null, pdcFrames: 0, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
     this.channels.set(t.id, ch);
     return ch;
   }
@@ -518,8 +529,7 @@ export class AudioEngine {
     ch.pdc?.disconnect();
     ch.pan.dispose();
     ch.mute.disconnect();
-    ch.eq.disconnect();
-    ch.comp.dispose();
+    ch.strip.dispose();
     ch.fx.dispose();
     ch.sends.dispose();
   }
@@ -538,13 +548,6 @@ export class AudioEngine {
       v.blend?.disconnect();
       return false;
     });
-  }
-
-  /** Anderes EQ-Modell gewählt: Kette mit den neuen Bändern einsetzen. */
-  private rebuildEq(ch: Channel, t: Track): void {
-    ch.eq.disconnect();
-    ch.eq = new EqChain(this.ctx, t.eq);
-    wireDynamics(ch.input, ch.eq, ch.comp, ch.preEq, ch.fx.input);
   }
 
   /** Aktuelle (hörbare) Wiedergabeposition in Sekunden. */
@@ -571,9 +574,12 @@ export class AudioEngine {
     const first = firstSegment(from, t0, this.loop);
     this.segments = [first];
     this.clicked.clear();
+    this.planned.clear();
     this.startCtxTime = t0;
     this.startPos = from;
     this._playing = true;
+    this.dropouts.start();
+    this.dropoutCheck = this.ctx.currentTime;
     this.metronomeOn = p.metronome;
     for (const t of p.tracks) {
       const ch = this.channels.get(t.id);
@@ -595,6 +601,11 @@ export class AudioEngine {
   /** Plant den nächsten Loop-Durchlauf und anstehende Metronom-Klicks. */
   private pump(): void {
     const now = this.ctx.currentTime;
+    // Etwa einmal pro Sekunde nach Aussetzern sehen
+    if (now - this.dropoutCheck > 1) {
+      this.dropoutCheck = now;
+      if (this.dropouts.check() > 0) this.onDropout?.(this.dropouts.total);
+    }
     if (this.loop) {
       let last = this.segments[this.segments.length - 1];
       while (last.at + (last.to - last.from) < now + LOOP_LOOKAHEAD) {
@@ -604,11 +615,38 @@ export class AudioEngine {
       }
       // Alte Durchläufe vergessen (der aktuelle und die geplanten bleiben)
       while (this.segments.length > 3 && this.segments[1].at + (this.segments[1].to - this.segments[1].from) < now - 1) {
-        this.clicked.delete(this.segments.shift()!);
+        const old = this.segments.shift()!;
+        this.clicked.delete(old);
+        this.planned.delete(old);
       }
-      this.sources = this.sources.filter((s) => s.end > now - 1);
+    }
+    this.planClips(now + CLIP_LOOKAHEAD);
+    // Verklungene Quellen vergessen (sie trennen sich beim Ende selbst nicht von der Kette)
+    if (this.sources.some((v) => v.end < now - 1)) {
+      const keep: Voice[] = [];
+      for (const v of this.sources) {
+        if (v.end > now - 1) keep.push(v);
+        else {
+          v.src.disconnect();
+          v.gain.disconnect();
+          v.blend?.disconnect();
+        }
+      }
+      this.sources = keep;
     }
     if (this.metronomeOn && this.project) this.scheduleClicks(this.project, now + CLICK_LOOKAHEAD);
+  }
+
+  /** Clips aller Spuren planen, die bis `horizon` (Kontextzeit) beginnen. */
+  private planClips(horizon: number): void {
+    if (!this.project) return;
+    for (const seg of this.segments) {
+      if (seg.at >= horizon) break;
+      for (const track of this.project.tracks) {
+        const ch = this.channels.get(track.id);
+        if (ch && track.clips.length) this.scheduleClips(track, ch, seg, undefined, horizon);
+      }
+    }
   }
 
   private scheduleSegment(seg: Segment, auto = true): void {
@@ -625,34 +663,49 @@ export class AudioEngine {
         scheduleLane(ch.auto[param], track.auto[param], param, seg.at, seg.from, seg.to);
       }
     }
-    this.scheduleClips(track, ch, seg);
+    this.scheduleClips(track, ch, seg, undefined, this.ctx.currentTime + CLIP_LOOKAHEAD);
   }
 
   /**
-   * Plant die Clips einer Spur für ein Segment. Mit `from` (Kontextzeit) erst ab dort, mit
-   * kurzer Einblende: so setzt replanClips mitten in der Wiedergabe neu an.
+   * Plant die Clips einer Spur für ein Segment, soweit sie vor `horizon` (Kontextzeit) beginnen und
+   * noch keine Quelle haben. Mit `from` (Kontextzeit) erst ab dort, mit kurzer Einblende: so setzt
+   * replanClips mitten in der Wiedergabe neu an.
    */
-  private scheduleClips(track: Track, ch: Channel, seg: Segment, from?: number): void {
+  private scheduleClips(track: Track, ch: Channel, seg: Segment, from: number | undefined, horizon: number): void {
     let at = seg.at, pos = seg.from;
     if (from !== undefined && from > seg.at) {
       pos = seg.from + (from - seg.at);
       at = from;
     }
     if (pos >= seg.to) return;
-    const fades = trackFades(track.clips);
+    let done = this.planned.get(seg);
+    if (!done) this.planned.set(seg, (done = new Set()));
+    let fades: ReturnType<typeof trackFades> | null = null;
     for (const c of track.clips) {
+      if (done.has(c.id)) continue;
       const buf = this.buffers.get(c.bufferId);
       const end = Math.min(c.start + c.duration, seg.to);
       if (!buf || end <= pos || c.start >= seg.to) continue;
-      const skip = Math.max(0, pos - c.start);
-      const when = at + Math.max(0, c.start - pos);
-      const dur = end - Math.max(c.start, pos);
+      let when = at + Math.max(0, c.start - pos);
+      if (when >= horizon) continue;
+      done.add(c.id);
+      fades ??= trackFades(track.clips);
+      let skip = Math.max(0, pos - c.start);
+      let dur = end - Math.max(c.start, pos);
+      // Takt kam zu spät (Gerät stand): nicht verspätet von vorn, sondern an der richtigen Stelle einsetzen
+      const late = this.ctx.currentTime + 0.01 - when;
+      if (late > 0) {
+        if (late >= dur) continue;
+        when += late;
+        skip += late;
+        dur -= late;
+      }
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
       const voice = clipVoice(this.ctx, ch.input, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, dur);
       // Mitten im Clip neu angesetzt: kurz einblenden, die alte Quelle blendet gleichzeitig aus
       let blend: GainNode | null = null;
-      if (from !== undefined && skip > 0) {
+      if ((from !== undefined || late > 0) && skip > 0) {
         blend = this.ctx.createGain();
         blend.gain.setValueAtTime(0, when);
         blend.gain.linearRampToValueAtTime(1, when + REPLAN_BLEND);
@@ -695,9 +748,15 @@ export class AudioEngine {
       };
     }
     this.sources = keep;
+    const ids = new Set(track.clips.map((c) => c.id));
+    for (const v of keep) if (v.trackId === track.id) ids.delete(v.clipId);
+    const horizon = this.ctx.currentTime + CLIP_LOOKAHEAD;
     for (const seg of this.segments) {
+      // Abgesagte Clips der Spur dürfen neu geplant werden (verklungene bleiben erledigt)
+      const done = this.planned.get(seg);
+      if (done) for (const id of ids) done.delete(id);
       if (seg.at + (seg.to - seg.from) <= at) continue;
-      this.scheduleClips(track, ch, seg, at);
+      this.scheduleClips(track, ch, seg, at, horizon);
     }
   }
 
@@ -709,6 +768,7 @@ export class AudioEngine {
     this.loop = null;
     this.segments = [];
     this.clicked.clear();
+    this.planned.clear();
     // Geplante Automation verwerfen, Regler wieder auf ihre Werte an der Stop-Position
     const now = this.ctx.currentTime;
     for (const ch of this.channels.values()) {

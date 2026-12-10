@@ -32,11 +32,14 @@ class RecorderProcessor extends AudioWorkletProcessor {
     };
   }
 
+  // Volle Blöcke werden übergeben statt kopiert (transfer): kein zweiter Puffer, weniger
+  // Speicherbereinigung im Main-Thread bei langen Aufnahmen. Danach bekommt der Recorder neue Puffer.
   flush() {
-    if (this.fill > 0) {
-      this.port.postMessage({ type: 'chunk', data: this.buffers.map((b) => b.slice(0, this.fill)) });
-      this.fill = 0;
-    }
+    if (this.fill === 0) return;
+    const data = this.fill === BLOCK ? this.buffers : this.buffers.map((b) => b.slice(0, this.fill));
+    this.port.postMessage({ type: 'chunk', data }, data.map((d) => d.buffer));
+    this.buffers = Array.from({ length: this.channels }, () => new Float32Array(BLOCK));
+    this.fill = 0;
   }
 
   process(inputs) {
@@ -47,12 +50,16 @@ class RecorderProcessor extends AudioWorkletProcessor {
         this.sentStart = true;
       }
       const n = input[0].length;
-      for (let i = 0; i < n; i++) {
+      let done = 0;
+      while (done < n) {
+        const take = Math.min(n - done, BLOCK - this.fill);
         for (let c = 0; c < this.channels; c++) {
           // Liefert der Eingang weniger Kanäle, wird der erste verdoppelt
-          this.buffers[c][this.fill] = (input[c] ?? input[0])[i];
+          this.buffers[c].set((input[c] ?? input[0]).subarray(done, done + take), this.fill);
         }
-        if (++this.fill === BLOCK) this.flush();
+        this.fill += take;
+        done += take;
+        if (this.fill === BLOCK) this.flush();
       }
     }
     return this.alive;

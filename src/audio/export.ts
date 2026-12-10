@@ -2,8 +2,7 @@
 // (16 Bit mit Dither, 24 Bit oder 32 Bit Float).
 import { AUX_COUNT, mixTail, returnActive, sendLive } from '../aux';
 import { ChannelSends, ReturnChain } from './auxbus';
-import { CompChain, wireDynamics } from './compchain';
-import { EqChain } from './eqchain';
+import { ChannelStrip } from './strip';
 import { FxRack } from './fxrack';
 import { MasterChain, loadMasterDsp } from './masterchain';
 import { AUTO_PARAMS, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue } from '../automation';
@@ -79,10 +78,10 @@ function trackSource(ctx: BaseAudioContext, p: Project, t: Track, buffers: Map<s
  */
 function channelChain(ctx: BaseAudioContext, p: Project, t: Track, out: AudioNode, pdc = 0): AudioNode {
   const input = channelInput(ctx, t.stereo);
-  const eq = new EqChain(ctx, t.eq);
-  const comp = new CompChain(ctx, t.comp, t.stereo ? 2 : 1);
+  const strip = new ChannelStrip(ctx, t.eq, t.comp, t.stereo ? 2 : 1);
   const fx = new FxRack(ctx, t.fx);
-  wireDynamics(input, eq, comp, t.comp.preEq, fx.input);
+  input.connect(strip.input);
+  strip.output.connect(fx.input);
   fx.setTempo(p.bpm);
   if (pdc > 0) {
     const d = ctx.createDelay(Math.max(1, pdc / ctx.sampleRate + 0.01));
