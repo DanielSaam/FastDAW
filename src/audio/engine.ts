@@ -287,8 +287,14 @@ export class AudioEngine {
         if (q.length > 600) q.splice(0, q.length - 600);
       };
       src.connect(n).connect(sink);
+      if (this._playing) n.port.postMessage('run');
       this.loudNodes.push(n);
     }
+  }
+
+  /** Lautheit nur bei laufendem Transport messen (App.tickLoudness wertet sonst nichts aus) */
+  private loudnessRunning(on: boolean): void {
+    for (const n of this.loudNodes) n.port.postMessage(on ? 'run' : 'pause');
   }
 
   /** Neue Messblöcke abholen (je LOUD_FIELDS Werte) */
@@ -662,6 +668,7 @@ export class AudioEngine {
     this.startCtxTime = t0;
     this.startPos = from;
     this._playing = true;
+    this.loudnessRunning(true);
     this.dropouts.start();
     this.dropoutCheck = this.ctx.currentTime;
     this.metronomeOn = p.metronome;
@@ -849,6 +856,7 @@ export class AudioEngine {
     if (this._playing) this.startPos = this.position();
     this.stopSources();
     this.stopScheduler();
+    if (this._playing) this.loudnessRunning(false);
     this._playing = false;
     this.loop = null;
     this.segments = [];

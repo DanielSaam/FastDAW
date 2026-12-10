@@ -99,12 +99,15 @@ registerProcessor('master-eq', makeProcessor(() => new MasterEqDsp(sampleRate)))
 registerProcessor('master-stereo', makeProcessor(() => new StereoDsp(sampleRate)));
 
 /**
- * Lautheitsmessung: reicht das Signal unverändert durch und schickt fertige 100-ms-Blöcke
- * (Float64Array, je LOUD_FIELDS Werte) an die Oberfläche. Nachricht 'reset' = neu anfangen.
+ * Lautheitsmessung: misst, ohne etwas auszugeben, und schickt fertige 100-ms-Blöcke
+ * (Float64Array, je LOUD_FIELDS Werte) an die Oberfläche. Nachrichten: 'reset' = neu anfangen,
+ * 'run' / 'pause' = messen bzw. ruhen (gemessen wird nur bei laufendem Transport, die Oberfläche
+ * wertet sonst nichts aus; spart auf dem Handy dauerhaft Rechenzeit).
  */
 class LoudnessProcessor extends AudioWorkletProcessor {
   private dsp = new LoudnessDsp(sampleRate);
   private alive = true;
+  private running = false;
   private silence = new Float32Array(128);
 
   constructor(options?: unknown) {
@@ -112,11 +115,14 @@ class LoudnessProcessor extends AudioWorkletProcessor {
     this.port.onmessage = (e: MessageEvent<string | null>) => {
       if (e.data === null) this.alive = false;
       else if (e.data === 'reset') this.dsp.reset();
+      else if (e.data === 'run') this.running = true;
+      else if (e.data === 'pause') this.running = false;
     };
   }
 
   process(inputs: Float32Array[][]): boolean {
     if (!this.alive) return false;
+    if (!this.running) return true;
     const inp = inputs[0];
     let l: Float32Array;
     let r: Float32Array;
