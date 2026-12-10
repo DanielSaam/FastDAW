@@ -64,6 +64,10 @@ jobs:
           if (-not $h) { Get-ChildItem -Path $dest -Recurse | Select-Object -First 50 FullName; throw 'common/asio.h nicht gefunden' }
           $dir = $h.Directory.Parent.FullName
           Write-Host "ASIO-SDK: $dir"
+          # Neuere SDKs binden "host/pc/asiolist.h" ein, asio-sys setzt aber nur host/, common/ und
+          # host/pc/ als Suchpfad. Eine Kopie unter host/host/pc/ macht den Pfad relativ auffindbar.
+          New-Item -ItemType Directory -Force -Path (Join-Path $dir 'host\host\pc') | Out-Null
+          Copy-Item -Path (Join-Path $dir 'host\pc\*') -Destination (Join-Path $dir 'host\host\pc') -Recurse -Force
           "CPAL_ASIO_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
