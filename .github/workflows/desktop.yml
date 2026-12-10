@@ -50,6 +50,23 @@ jobs:
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
             libasound2-dev libpipewire-0.3-dev libjack-jackd2-dev libclang-dev patchelf
 
+      - name: ASIO-SDK (Windows)
+        # asio-sys lädt das SDK sonst selbst, entpackt es aber nicht mehr richtig. Darum hier laden
+        # und den Ordner mit common/asio.h als CPAL_ASIO_DIR setzen.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'asiosdk.zip'
+          $dest = Join-Path $env:RUNNER_TEMP 'asiosdk'
+          Invoke-WebRequest -Uri 'https://www.steinberg.net/asiosdk' -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $dest -Force
+          $h = Get-ChildItem -Path $dest -Recurse -Filter asio.h | Where-Object { $_.Directory.Name -eq 'common' } | Select-Object -First 1
+          if (-not $h) { Get-ChildItem -Path $dest -Recurse | Select-Object -First 50 FullName; throw 'common/asio.h nicht gefunden' }
+          $dir = $h.Directory.Parent.FullName
+          Write-Host "ASIO-SDK: $dir"
+          "CPAL_ASIO_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -67,9 +84,6 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Desktop-App bauen
-        # Unter Windows lädt cpal (asio-sys) das ASIO-SDK von Steinberg und braucht libclang
-        env:
-          LIBCLANG_PATH: ${{ runner.os == 'Windows' && 'C:\Program Files\LLVM\bin' || '' }}
         run: npx tauri build
 
       - name: Installer einsammeln
