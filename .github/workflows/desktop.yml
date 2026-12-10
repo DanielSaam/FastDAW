@@ -115,7 +115,8 @@ jobs:
         shell: bash
         run: |
           mkdir -p out
-          find src-tauri/target/release/bundle \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          # Nur die App selbst (im AppImage-Ordner liegen auch die Werkzeuge linuxdeploy*.AppImage)
+          find src-tauri/target/release/bundle -name 'FastDAW*' \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
           ls -la out
 
       - uses: actions/upload-artifact@v4
