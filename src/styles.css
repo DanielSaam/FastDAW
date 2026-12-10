@@ -668,12 +668,6 @@ button {
   background: #ef8f1a;
 }
 
-.mini.del {
-  margin-left: auto;
-  color: #555;
-  font-size: 11px;
-}
-
 .lane {
   position: relative;
   flex: 1;
@@ -3670,13 +3664,6 @@ textarea {
   min-width: 0;
 }
 
-.th-top .mini.del {
-  width: 22px;
-  height: 20px;
-  flex-shrink: 0;
-  margin-left: 0;
-}
-
 .th-view,
 .th-auto {
   flex-shrink: 0;
@@ -4529,16 +4516,26 @@ button.th-name {
   cursor: pointer;
 }
 
+.th-meter {
+  width: 11px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 6px 6px 6px 0;
+}
+
+.th-meter .led-meter {
+  flex: 1;
+  margin: 0;
+}
+
+/* Aufgedrucktes ST unter dem Stereo-Meter, wie die Beschriftung an einer Konsole */
 .th-st {
-  display: inline-block;
-  margin-right: 1px;
-  padding: 0 3px;
-  font: bold 9px var(--font-ui);
+  margin-top: 2px;
+  font: bold 8px/8px var(--font-ui);
   font-style: normal;
-  color: #e8e2cf;
-  background: #3b4f7a;
-  border-radius: 2px;
-  vertical-align: 1px;
+  letter-spacing: 0.5px;
+  color: #2c3f66;
 }
 
 .hidden-tracks {
