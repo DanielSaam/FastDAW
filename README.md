@@ -30,6 +30,7 @@ Frequenz, Hall-Ausklang, kein Clipping, kein NaN). Das Mikrofon ist der Fake-Ein
 | `mix.spec.ts` | Solo, Fader (Pegel = Fader-Wert), EQ-Hochpass, Kompressor, Rack (TUBE), Send auf PLATE (Ausklang), Mute |
 | `automation-routing.spec.ts` | Automation WRITE/READ, Gruppen, Routing-Ordner, Bounce in Place, Loop/Marker, reproduzierbarer Export |
 | `sessions.spec.ts` | Speichern unter, Session-Browser, Reload, Backup speichern/laden, Löschen mit geteilten Aufnahmen |
+| `takes.spec.ts` | Loop-Aufnahme mit drei Takes, Comp per Wischen und Antippen, Undo, Take löschen, Reload |
 | `big-session.spec.ts` | 24 Spuren, alle 10 Rack-Effekte über die Auswahlliste, Limiter, Wiedergabe und Export |
 
 Hilfen in `e2e/fixtures.ts` (`daw.drag`, `daw.fader`, `daw.turn`, `daw.bounceToDisk` …), WAV-Erzeugung und
@@ -99,6 +100,14 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
     Blau = Auswahl, grün = Loop Playback, rot = Punch. Play zeigt bei aktivem Loop den Loop-Pfeil
   - **Loop Playback** wiederholt den Bereich nahtlos (jeder Durchlauf wird sample-genau geplant), Metronom läuft mit
   - **Punch-In**: Aufnahme nur im Loop-Bereich, mit einem Takt Vorlauf, stoppt am Bereichsende von selbst
+  - **Loop-Aufnahme mit Takes**: Aufnahme bei aktivem Loop Playback läuft den Loop-Bereich immer wieder durch
+    (ein Takt Vorlauf, die aufnehmende Spur schweigt im Bereich). Jeder Durchlauf wird ein Take (T1, T2 …), der
+    letzte vollständige liegt danach auf der Spur. Ein letzter Durchlauf unter 1 s fällt weg
+  - **Comping**: Die Takes liegen als Take-Spuren unter der Spur (Spurmenü „Takes zeigen“). Antippen einer
+    Take-Spur tauscht den Comp-Abschnitt an dieser Stelle gegen diesen Take, waagerecht Wischen legt genau den
+    überstrichenen Bereich (im Grid-Modus auf das Raster) in den Comp, ▲ nimmt den ganzen Take. An jedem Schnitt
+    entsteht ein 10-ms-Crossfade. Die Lampe T1/T2 … zeigt, ob ein Take ganz oder teilweise im Comp liegt; was
+    davon im Comp liegt, ist gelb umrandet. Der Comp sind normale Clips (Fades, Clip-Gain, Undo, Export wie immer)
   - **Marker** (Memory Locations): an der aktuellen Position setzen, antippen springt hin, ziehen verschiebt,
     lange drücken benennt um oder löscht; lange drücken auf eine leere Stelle setzt dort einen Marker
   - **Abschnitte** (Intro, Strophe, Refrain …) als farbige Bereiche: lange auf den Loop-Bereich drücken oder in den

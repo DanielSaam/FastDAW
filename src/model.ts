@@ -12,6 +12,7 @@ import { type TrackGroup, normalizeGroups } from './groups';
 import { ancestors, folderOf, insideFolder, monitorAudible } from './monitor';
 export { type MonitorSource, ancestors, folderOf, insideFolder, monitorAudible, soloActive, soloed } from './monitor';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
+import { type Take, normalizeTakes } from './takes';
 
 export interface Clip {
   id: string;
@@ -70,6 +71,11 @@ export interface Track {
   /** Automation von Lautstärke, Pan, Mute und den Sends A/B samt Modus (READ, TOUCH, …) */
   auto: TrackAuto;
   clips: Clip[];
+  /**
+   * Takes der Loop-Aufnahme (Take-Spuren unter der Spur). Die Clips oben sind der Comp, der aus
+   * ihnen zusammengesetzt wird. Ordner haben keine.
+   */
+  takes: Take[];
   /** Ordner, in dem die Spur liegt. Auch Ordner können in Ordnern liegen (bis MAX_NEST Ebenen). */
   folderId: string | null;
   /** Mix/Edit-Gruppe (project.groups), höchstens eine je Spur */
@@ -179,6 +185,7 @@ export function createTrack(index: number, stereo = false): Track {
     sends: createSends(),
     auto: createAuto(),
     clips: [],
+    takes: [],
     folderId: null,
     groupId: null,
     collapsed: false,
@@ -233,6 +240,11 @@ export function shiftVolume(t: Track, db: number): void {
   const shift = (v: number) => (v <= VOL_MIN ? v : Math.max(VOL_MIN, Math.min(VOL_MAX, v + db)));
   t.volumeDb = shift(t.volumeDb);
   t.auto.volume = t.auto.volume.map((pt) => ({ ...pt, v: shift(pt.v) }));
+}
+
+/** Alle Aufnahmen, auf die eine Spur verweist: Clips und Takes */
+export function trackBufferIds(t: Pick<Track, 'clips' | 'takes'>): string[] {
+  return [...(t.clips ?? []).map((c) => c.bufferId), ...(t.takes ?? []).map((c) => c.bufferId)];
 }
 
 export function dbToGain(db: number): number {
@@ -301,6 +313,7 @@ export function normalizeProject(saved: Project): Project {
       sends: normalizeSends(t.sends),
       auto: normalizeAuto(t.auto),
       clips: folder ? [] : (t.clips ?? []).map(normalizeClipFades),
+      takes: folder ? [] : normalizeTakes(t.takes),
       folderId: typeof t.folderId === 'string' && t.folderId !== t.id ? t.folderId : null,
       groupId: typeof t.groupId === 'string' ? t.groupId : null,
       collapsed: folder && t.collapsed === true,

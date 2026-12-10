@@ -256,6 +256,8 @@ export interface TakeInfo {
   channels: number;
   /** Date.now() beim Start */
   startedAt: number;
+  /** Loop-Aufnahme: Loop-Bereich (jeder Durchlauf wird ein Take); fehlt bei normaler Aufnahme */
+  loop?: { start: number; end: number } | null;
 }
 
 export async function takeBegin(info: TakeInfo): Promise<void> {
