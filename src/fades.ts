@@ -220,6 +220,15 @@ export function setCrossfade(a: Clip, b: Clip, len: number, aMax: number, shape?
   return total;
 }
 
+/**
+ * Wie lang ein Crossfade zwischen a und b höchstens werden kann (0 = kein Material dafür):
+ * a braucht Material hinter seinem Ende oder b welches vor seinem Anfang. Typisch 0 bei
+ * Loops, die per DUP ohne Überhang direkt aneinandergesetzt wurden.
+ */
+export function crossfadeRoom(a: Clip, b: Clip, aMax: number): number {
+  return setCrossfade({ ...a }, { ...b }, Infinity, aMax);
+}
+
 /** Länge der Überlappung zweier Clips (0, wenn sie sich nicht überlappen). */
 export function overlap(a: Clip, b: Clip): number {
   return Math.max(0, Math.min(a.start + a.duration, b.start + b.duration) - Math.max(a.start, b.start));
