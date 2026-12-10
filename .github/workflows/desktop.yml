@@ -1,6 +1,9 @@
 # Baut die Desktop-App (Tauri + native Audio-Engine in Rust) für Windows und Linux.
 #
 # - Release veröffentlicht: Installer (.msi, .exe, .deb, .AppImage) kommen an das Release.
+# - Merge nach main, der Desktop-Teile ändert: Installer kommen an die Vorabversion "desktop-latest"
+#   (immer derselbe Link: Releases → desktop-latest). Versionsnummer 0.1.<Laufnummer>, damit der
+#   Windows-Installer die alte Version sauber ersetzt.
 # - Pull Request, der Desktop-Teile ändert, oder "Run workflow" von Hand: Installer liegen als
 #   Artefakt am Workflow-Lauf (Actions → Lauf → Artifacts), zum Testen vor einem Release.
 #
@@ -11,6 +14,14 @@ on:
   release:
     types: [published]
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src-tauri/**'
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/desktop.yml'
   pull_request:
     paths:
       - 'src-tauri/**'
@@ -92,7 +103,13 @@ jobs:
         run: cargo test --manifest-path src-tauri/Cargo.toml --lib
 
       - name: Desktop-App bauen
-        run: npx tauri build
+        shell: bash
+        run: |
+          if [ "${{ github.event_name }}" = push ]; then
+            npx tauri build --config '{"version":"0.1.${{ github.run_number }}"}'
+          else
+            npx tauri build
+          fi
 
       - name: Installer einsammeln
         shell: bash
@@ -113,3 +130,24 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release upload "${{ github.event.release.tag_name }}" out/* --clobber
+
+  # Nach einem Merge: Vorabversion "desktop-latest" mit den neuen Installern ersetzen
+  latest:
+    if: github.event_name == 'push'
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
+      - name: Vorabversion desktop-latest erneuern
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          ls -la out
+          gh release delete desktop-latest --yes --cleanup-tag || true
+          gh release create desktop-latest out/* --prerelease --target "${{ github.sha }}" \
+            --title "Desktop-App (aktuelle Testversion 0.1.${{ github.run_number }})" \
+            --notes "Automatisch gebaut aus main (${{ github.sha }}). Windows: .msi oder -setup.exe einfach über die alte Version installieren, Einstellungen und Sessions bleiben. Linux: .deb oder .AppImage."
