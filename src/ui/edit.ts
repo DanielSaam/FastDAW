@@ -47,6 +47,8 @@ export class EditWindow {
   private playhead: HTMLElement;
   private cursorLine: HTMLElement;
   private loopShade: HTMLElement;
+  /** Höhe aller angezeigten Spuren zusammen (px) */
+  private tracksH = 0;
   /** Rasterlinien über den Spuren (nur der sichtbare Ausschnitt, wie das Lineal) */
   private gridCanvas: HTMLCanvasElement;
   /** Beim Ziehen eines Clips im Grid-Modus: Rasterlinie, auf der der Clip landet */
@@ -147,6 +149,9 @@ export class EditWindow {
     this.linkedSel = new Set(this.app.linkedClips(ui.selectedClipId).map((x) => x.clip.id));
     this.trackH = Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, shown.length))));
     this.lanes.innerHTML = '';
+    // Loop-Bereich, Cursor und Playhead enden an der letzten Spur, nicht über „+ Neue Spur“
+    this.tracksH = shown.length * this.trackH;
+    this.content.style.setProperty('--tracks-h', `${this.tracksH}px`);
     // Spurnummern zählen wie im Mixer alle sichtbaren Spuren, auch die eingeklappter Ordner
     const numbered = project.tracks.filter((t) => !t.hidden && t.kind !== 'folder');
     shown.forEach((t) => this.lanes.append(this.renderTrack(t, numbered.indexOf(t))));
@@ -849,8 +854,8 @@ export class EditWindow {
     const cv = this.gridCanvas;
     const sc = this.scroller;
     const w = sc.clientWidth - HEADER_W;
-    const add = this.lanes.lastElementChild as HTMLElement | null;
-    const tracksBottom = add ? add.offsetTop : 0;
+    // Unterkante der letzten Spur (darunter liegen „+ Neue Spur“ und „n ausgeblendet“)
+    const tracksBottom = RULER_H + this.tracksH;
     const top = sc.scrollTop + RULER_H;
     const h = Math.min(sc.clientHeight - RULER_H, tracksBottom - top);
     if (w <= 0 || h <= 0) {

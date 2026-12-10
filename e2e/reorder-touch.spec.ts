@@ -74,3 +74,42 @@ test('Edit: Umsortieren am Griff übersteht pointercancel mitten im Ziehen', asy
   await f.release();
   expect((await daw.tracks()).map((t) => t.name)).toEqual(['drei', 'eins', 'zwei', 'Audio 4']);
 });
+
+test('Spurmenü: Nach oben / Nach unten (Edit und Mixer)', async ({ daw, page }) => {
+  await three(daw);
+  const names = async () => (await daw.tracks()).map((t) => t.name);
+  await daw.head('drei').locator('.th-name').tap();
+  await daw.menuPick(/Nach oben/);
+  expect(await names()).toEqual(['eins', 'drei', 'zwei', 'Audio 4']);
+  await daw.head('eins').locator('.th-name').tap();
+  await daw.menuPick(/Nach unten/);
+  expect(await names()).toEqual(['drei', 'eins', 'zwei', 'Audio 4']);
+  // Ganz oben: „Nach oben“ ist gesperrt
+  await daw.head('drei').locator('.th-name').tap();
+  await expect(page.locator('.popup-menu .menu-item', { hasText: /Nach oben/ })).toBeDisabled();
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.popup-menu')).toHaveCount(0);
+
+  await daw.view('mix');
+  await daw.strip(3).locator('.scribble').tap();
+  await daw.menuPick(/Nach oben/);
+  expect(await names()).toEqual(['drei', 'eins', 'Audio 4', 'zwei']);
+});
+
+test('Edit: Loop-Bereich und Cursor enden an der letzten Spur, „+ Neue Spur“ bleibt frei', async ({ daw, page }) => {
+  await three(daw);
+  await page.evaluate(() => {
+    const app = window.fastdaw;
+    app.setLoop({ start: 0, end: 4 });
+    app.locate(0.5);
+  });
+  const add = page.locator('.add-track').first();
+  const ab = (await add.boundingBox())!;
+  for (const sel of ['.loop-shade', '.edit-cursor', '.grid-lines']) {
+    const b = (await page.locator(sel).boundingBox())!;
+    expect(b.y + b.height, sel).toBeLessThanOrEqual(ab.y + 1);
+  }
+  // Ganz oben liegt an der Taste die Taste selbst
+  const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.add-track') !== null, { x: ab.x + ab.width - 8, y: ab.y + ab.height / 2 });
+  expect(hit).toBe(true);
+});

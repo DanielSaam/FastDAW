@@ -8,8 +8,9 @@ import { DELETE, renameDialog } from './rename';
 import { folderDialog, groupDialog } from './groups';
 import { colorDialog } from './color';
 import { canNest, insideFolder } from '../model';
+import { stepDrop } from '../order';
 
-type TrackAct = 'rename' | 'color' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'into' | 'collapse';
+type TrackAct = 'up' | 'down' | 'rename' | 'color' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'into' | 'collapse';
 
 /** Neue Spur: erst fragen, ob mono oder stereo (wie "New Track" in Pro Tools). */
 export async function chooseNewTrack(app: App, anchor: HTMLElement): Promise<boolean> {
@@ -40,6 +41,13 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
   const busy = app.engine.recording;
   const folder = t.kind === 'folder';
   const group = app.group(t.groupId);
+  // Verschieben ohne Ziehen: auf Android greift das Ziehen nicht überall zuverlässig
+  const up = stepDrop(app.project.tracks, trackId, -1);
+  const down = stepDrop(app.project.tracks, trackId, 1);
+  const move = [
+    { label: '▲ Nach oben', value: 'up' as const, disabled: busy || !up },
+    { label: '▼ Nach unten', value: 'down' as const, disabled: busy || !down },
+  ];
   const items = folder
     ? [
         { label: 'Umbenennen…', value: 'rename' as const },
@@ -48,6 +56,8 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
         { label: 'Ordner bearbeiten…', value: 'folder' as const, sep: true },
         { label: t.folderId ? `In Ordner: ${app.track(t.folderId)?.name ?? ''}…` : 'In Ordner…', value: 'into' as const },
         { label: group ? `Gruppe ${app.groupLetter(t)}: ${group.name}…` : 'Gruppe…', value: 'group' as const },
+        { ...move[0], sep: true },
+        move[1],
         { label: 'Ordner löschen…', value: 'delete' as const, sep: true, cls: 'danger', disabled: busy },
       ]
     : [
@@ -59,10 +69,14 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
         { label: t.folderId ? `Ordner: ${app.track(t.folderId)?.name ?? ''}…` : 'In Ordner…', value: 'folder' as const },
         { label: 'Bounce in Place…', value: 'bounce' as const, sep: true, disabled: busy || !t.clips.length || app.bouncing },
         { label: 'Ausblenden (inaktiv)', value: 'hide' as const, disabled: busy },
+        { ...move[0], sep: true },
+        move[1],
         { label: 'Spur löschen…', value: 'delete' as const, sep: true, cls: 'danger', disabled: busy },
       ];
   const v = await popupMenu<TrackAct>(anchor, items, t.name);
-  if (v === 'rename') {
+  if (v === 'up' && up) app.moveTrack(trackId, up);
+  else if (v === 'down' && down) app.moveTrack(trackId, down);
+  else if (v === 'rename') {
     const name = await renameDialog(folder ? 'Ordner umbenennen' : 'Spur umbenennen', t.name, { maxLength: 12, deletable: !folder });
     if (name === DELETE) await confirmRemoveTrack(app, trackId);
     else if (name) {
