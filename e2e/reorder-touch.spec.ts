@@ -113,3 +113,20 @@ test('Edit: Loop-Bereich und Cursor enden an der letzten Spur, „+ Neue Spur“
   const hit = await page.evaluate(({ x, y }) => document.elementFromPoint(x, y)?.closest('.add-track') !== null, { x: ab.x + ab.width - 8, y: ab.y + ab.height / 2 });
   expect(hit).toBe(true);
 });
+
+test('Touch-Protokoll (?touchlog) zeigt Events und das Umsortieren', async ({ daw, page }) => {
+  await page.goto('./?touchlog');
+  await daw.ready();
+  await three(daw);
+  const log = page.locator('.touch-log');
+  await expect(log).toBeVisible();
+  const grip = await daw.center(daw.head('drei').locator('.th-grip'));
+  const top = (await daw.head('eins').boundingBox())!;
+  await daw.drag(grip, { x: grip.x, y: top.y + 4 }, { steps: 10, stepMs: 16 });
+  await expect(log).toContainText('reorder begin drei');
+  await expect(log).toContainText('moveTrack → true');
+  // Bleibt beim nächsten Laden an, bis ?touchlog=0
+  await page.goto('./?touchlog=0');
+  await daw.ready();
+  await expect(log).toHaveCount(0);
+});
