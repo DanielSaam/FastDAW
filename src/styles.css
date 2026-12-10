@@ -1471,11 +1471,16 @@ button {
   box-shadow: inset 0 1px 2px #000, 0 1px 0 rgba(255, 255, 255, 0.15);
 }
 
-.scribble input,
+.scribble-name,
 .master-plate {
   display: block;
   width: 100%;
   height: 24px;
+  line-height: 24px;
+  padding: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: clip;
   border: none;
   outline: none;
   border-radius: 1px;
@@ -1498,9 +1503,11 @@ button {
   letter-spacing: 3px;
 }
 
-.scribble input {
+.scribble-name {
   cursor: pointer;
-  /* Langes Drücken = Kanalzug umsortieren; Android darf dabei keinen Text markieren */
+  /* Langes Drücken = Kanalzug umsortieren; dabei darf kein Text markiert werden. Früher ein
+     schreibgeschütztes <input>: Firefox auf Android markierte darin trotz user-select den Namen
+     und brach die Geste ab (touchcancel). */
   user-select: none;
   -webkit-user-select: none;
   -webkit-touch-callout: none;
@@ -2283,7 +2290,7 @@ textarea {
     font-size: 8px;
   }
 
-  .scribble input,
+  .scribble-name,
   .master-plate {
     height: 20px;
     line-height: 20px;
@@ -2398,7 +2405,7 @@ textarea {
     padding: 2px;
   }
 
-  .scribble input,
+  .scribble-name,
   .master-plate {
     height: 18px;
     line-height: 18px;
@@ -5194,7 +5201,7 @@ body.reordering * {
   padding: 2px;
 }
 
-.mv-narrow .strip:not(.strip-master) .scribble input {
+.mv-narrow .strip:not(.strip-master) .scribble-name {
   font-size: 10px;
   letter-spacing: 0;
 }

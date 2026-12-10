@@ -58,9 +58,11 @@ test('Mixer: Umsortieren übersteht pointercancel beim langen Drücken (Android)
   await expect(page.locator('.reorder-ghost')).toHaveCount(0);
 });
 
-test('Mixer: Scribble-Strip lässt sich nicht markieren (langes Drücken = Umsortieren)', async ({ daw }) => {
+test('Mixer: Scribble-Strip lässt sich nicht markieren (langes Drücken = Umsortieren)', async ({ daw, page }) => {
   await daw.view('mix');
-  await expect(daw.strip(0).locator('.scribble input')).toHaveCSS('user-select', 'none');
+  await expect(daw.strip(0).locator('.scribble-name')).toHaveCSS('user-select', 'none');
+  // Kein Eingabefeld: Firefox (Android) markiert darin trotz user-select den Text
+  await expect(page.locator('.scribble input')).toHaveCount(0);
 });
 
 test('Edit: Umsortieren am Griff übersteht pointercancel mitten im Ziehen', async ({ daw, page }) => {
