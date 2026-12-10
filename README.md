@@ -77,7 +77,8 @@ Abweichung unter -69 dB). Der Hall faltet ohne Laufzeit (direkter Kopf plus zwei
 einen Block verteilt).
 Sends A/B (PRE/POST, mit Automation) laufen in die beiden AUX-Returns samt Rack, Fader und Meter. Hall und Echo klingen
 nach dem Stoppen aus wie im Browser.
-Noch nicht zu hören: Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter über Web Audio rechnet).
+Die Master-Sektion (Bus-Kompressor, Master-Rack, WIDTH, Limiter, MONO) rechnet ebenfalls nativ; Bus-Kompressor und
+Limiter sind bitgleich mit dem Browser (`scripts/master-fixture.ts`). Der WAV-Export rechnet weiter über Web Audio.
 
 ![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
 

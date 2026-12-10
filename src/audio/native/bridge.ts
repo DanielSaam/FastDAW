@@ -3,6 +3,7 @@
 import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { NativeStrip } from './strip';
 import type { FxUnit } from '../../fx/types';
+import type { MasterBus } from '../../master';
 
 /** Läuft die Oberfläche in der Desktop-App (Tauri)? */
 export function isDesktop(): boolean {
@@ -67,6 +68,8 @@ export interface PollResult {
   /** Pegelreduktion der Rack-Module (dB), Schlüssel "Spur-ID/Modul-ID" */
   fx: Record<string, number>;
   master: MeterValues;
+  /** Pegelreduktion (dB) von Bus-Kompressor und Limiter seit der letzten Abfrage */
+  masterGr: [number, number];
   input: MeterValues;
   xruns: number;
   recording: boolean;
@@ -123,6 +126,12 @@ export interface ParamSpec extends Levels {
   id: string;
 }
 
+/** Master-Sektion (MasterBus) samt MONO-Abhörschalter */
+export interface MasterSpec extends Omit<MasterBus, 'fx'> {
+  fx: FxUnit[];
+  mono: boolean;
+}
+
 export const native = {
   hosts: () => invoke<HostInfo[]>('audio_hosts'),
   status: () => invoke<AudioStatus>('audio_status'),
@@ -140,6 +149,7 @@ export const native = {
   params: (params: ParamSpec[], masterGain: number) => invoke<void>('engine_params', { params, masterGain }),
   strips: (strips: { id: string; strip: NativeStrip }[]) => invoke<void>('engine_strips', { strips }),
   fx: (id: string, units: FxUnit[]) => invoke<void>('engine_fx', { id, units }),
+  master: (master: MasterSpec) => invoke<void>('engine_master', { master }),
   play: (from: number, loop: { start: number; end: number } | null) => invoke<void>('engine_play', { from, loopStart: loop?.start ?? null, loopEnd: loop?.end ?? null }),
   stop: () => invoke<void>('engine_stop'),
   metronome: (on: boolean, bpm: number, beats: number, countInUntil: number | null) => invoke<void>('engine_metronome', { on, bpm, beats, countInUntil }),

@@ -117,6 +117,8 @@ struct Slot {
 
 pub struct Rack {
     slots: Vec<Slot>,
+    /// Laufzeit (Samples), wie rack_latency
+    pub latency: usize,
     sr: f64,
     /// Ausgangspegel beim Umstecken
     gain: f64,
@@ -164,6 +166,7 @@ impl Rack {
             .collect();
         Self {
             slots,
+            latency: rack_latency(units),
             sr,
             gain: 1.0,
             pending: None,

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::conv::Convolver;
 use super::fxdsp::{FxKind, FxParams};
+use super::master::{Master, MasterGr, MasterSettings};
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, AUX_COUNT, MAX_BLOCK};
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::space::build_convolver;
@@ -108,6 +109,8 @@ pub struct Shared {
     pub block: AtomicU32,
     pub master_gain: AtomicF32,
     pub master: Meter,
+    /// Pegelreduktion von Bus-Kompressor und Limiter
+    pub master_gr: MasterGr,
     pub input: Meter,
     pub xruns: AtomicU32,
     pub recording: AtomicBool,
@@ -130,6 +133,7 @@ impl Shared {
             in_latency_ns: AtomicU64::new(0),
             block: AtomicU32::new(0),
             master_gain: AtomicF32::new(1.0),
+            master_gr: MasterGr::default(),
             master: Meter::default(),
             input: Meter::default(),
             xruns: AtomicU32::new(0),
@@ -195,12 +199,28 @@ enum Cmd {
         on: bool,
         params: Option<FxParams>,
     },
+    /// Master-Sektion ohne Rack (das kommt über Rack/Unit mit MASTER_KEY)
+    Master(MasterSettings),
     /// Neue Impulsantwort für einen Hall
     Ir {
         key: u32,
         unit: u64,
         conv: Box<Convolver>,
     },
+}
+
+/// Schlüssel des Master-Racks in Befehlen an den Audio-Thread (Spuren zählen von 1 an hoch)
+const MASTER_KEY: u32 = u32::MAX;
+/// ID des Master-Racks wie in der Oberfläche (FxPanel.open('master'))
+const MASTER_ID: &str = "master";
+
+/// Master-Sektion aus der Oberfläche (MasterBus + MONO)
+#[derive(Deserialize, Debug, Clone)]
+pub struct MasterSpec {
+    #[serde(flatten)]
+    pub settings: MasterSettings,
+    #[serde(default)]
+    pub fx: Vec<FxUnitSpec>,
 }
 
 /// So lange nach der letzten Änderung von TYPE/DECAY wird die Impulsantwort gerechnet (reverb.ts)
@@ -251,6 +271,7 @@ struct OutState {
     cmds: rtrb::Consumer<Cmd>,
     garbage: rtrb::Producer<Garbage>,
     mix: Box<Mix>,
+    master: Box<Master>,
     shared: Arc<Shared>,
     pos: i64,
     playing: bool,
@@ -283,14 +304,27 @@ impl OutState {
                 }
                 Cmd::Metronome(m) => self.metro = m,
                 Cmd::Strip { key, settings } => self.mix.set_strip(key, &settings),
+                Cmd::Rack { key: MASTER_KEY, rack } => self.master.rack.replace(rack),
                 Cmd::Rack { key, rack } => {
                     if let Some(r) = self.mix.set_rack(key, rack) {
                         self.dispose(Garbage::Rack(r));
                     }
                 }
+                Cmd::Unit {
+                    key: MASTER_KEY,
+                    unit,
+                    on,
+                    params,
+                } => self.master.rack.set_unit(unit, on, params),
                 Cmd::Unit { key, unit, on, params } => self.mix.set_unit(key, unit, on, params),
+                Cmd::Master(m) => self.master.set(&m),
                 Cmd::Ir { key, unit, conv } => {
-                    if let Some(c) = self.mix.load_ir(key, unit, conv) {
+                    let spare = if key == MASTER_KEY {
+                        self.master.rack.load_ir(unit, conv)
+                    } else {
+                        self.mix.load_ir(key, unit, conv)
+                    };
+                    if let Some(c) = spare {
                         self.dispose(Garbage::Conv(c));
                     }
                 }
@@ -302,6 +336,17 @@ impl OutState {
         while let Some(c) = self.mix.take_spent() {
             self.dispose(Garbage::Conv(c));
         }
+        if let Some(r) = self.master.rack.take_retired() {
+            self.dispose(Garbage::Rack(r));
+        }
+        if let Some(c) = self.master.rack.take_spent() {
+            self.dispose(Garbage::Conv(c));
+        }
+    }
+
+    /// Laufzeit von Spuren (Ausgleich) und Master-Sektion: um so viel ist alles später zu hören
+    fn latency(&self) -> i64 {
+        self.mix.latency + self.master.latency() as i64
     }
 
     /// Freigeben darf nur der Steuer-Thread; ist sein Ring voll, lieber ein Leck
@@ -321,7 +366,7 @@ impl OutState {
         self.shared.block.store(frames as u32, Ordering::Relaxed);
         self.shared.playing.store(self.playing, Ordering::Relaxed);
         // Zu hören ist, was vor der Laufzeit der Effekte gerechnet wurde (Laufzeitausgleich)
-        let lat = self.mix.latency;
+        let lat = self.latency();
         self.shared.write_snapshot(self.pos - lat, nanos(ts.playback), self.playing);
         let master = self.shared.master_gain.load();
         let mut done = 0;
@@ -338,14 +383,11 @@ impl OutState {
             l.fill(0.0);
             r.fill(0.0);
             self.mix.render(self.pos, n, self.playing, l, r);
-            for v in l.iter_mut() {
-                *v *= master;
-            }
-            for v in r.iter_mut() {
-                *v *= master;
-            }
+            // Master-Sektion, Meter hinter dem Limiter, dann MONO (nur Abhöre)
+            self.master.process(l, r, master, &self.shared.master_gr);
             self.shared.master.l.add(l);
             self.shared.master.r.add(r);
+            self.master.monitor(l, r);
             // Metronom am Master vorbei (wie im Browser)
             self.metronome(n);
             let out = &mut data[done * ch..(done + n) * ch];
@@ -373,16 +415,17 @@ impl OutState {
             }
             done += n;
         }
-        self.shared.render_pos.store(self.pos - self.mix.latency, Ordering::Relaxed);
+        self.shared.render_pos.store(self.pos - self.latency(), Ordering::Relaxed);
     }
 
     /// Klicks im aktuellen Block auslösen und dazumischen
     fn metronome(&mut self, n: usize) {
         let m = self.metro;
-        let active = self.playing && m.bpm > 0.0 && (m.on || m.count_in_until.is_some_and(|u| self.pos - self.mix.latency < u));
+        let lat = self.latency();
+        let active = self.playing && m.bpm > 0.0 && (m.on || m.count_in_until.is_some_and(|u| self.pos - lat < u));
         let mut hits = [(usize::MAX, false); 4];
         // Klicks so spät wie die Musik (Laufzeitausgleich der Effekte)
-        let pos = self.pos - self.mix.latency;
+        let pos = self.pos - lat;
         if active {
             let beat = self.sr * 60.0 / m.bpm;
             let mut k = (pos as f64 / beat).ceil() as i64;
@@ -631,6 +674,8 @@ pub struct Poll {
     /// Pegelreduktion der Rack-Module (dB), Schlüssel "Spur-ID/Modul-ID", nur rechnende Module
     pub fx: HashMap<String, f32>,
     pub master: [f32; 4],
+    /// Pegelreduktion (dB) von Bus-Kompressor und Limiter seit dem letzten Abruf
+    pub master_gr: [f32; 2],
     pub input: [f32; 4],
     pub xruns: u32,
     pub recording: bool,
@@ -650,6 +695,8 @@ pub struct Engine {
     fx_meters: HashMap<String, HashMap<u64, Arc<SlotMeter>>>,
     /// Neue Impulsantworten für Hall-Module, erst nach einer Pause im Drehen (wie IR_DEBOUNCE)
     ir_jobs: Vec<IrJob>,
+    /// Zuletzt geschickte Master-Sektion (wird nach einem Neustart der Streams wieder eingespielt)
+    master: Option<MasterSpec>,
     last_mix: Option<MixSpec>,
     metro: Metro,
     host_name: String,
@@ -791,6 +838,7 @@ impl Engine {
             next_key: 0,
             fx_meters: HashMap::new(),
             ir_jobs: Vec::new(),
+            master: None,
             last_mix: None,
             metro: Metro::default(),
             host_name: String::new(),
@@ -815,9 +863,12 @@ impl Engine {
             Ok(rig) => self.out = Some(rig),
             Err(e) => self.error = Some(e),
         }
-        // Mix und Metronom wieder einspielen
+        // Mix, Master und Metronom wieder einspielen
         if let Some(spec) = self.last_mix.take() {
             self.set_mix(spec);
+        }
+        if let Some(m) = self.master.take() {
+            self.set_master(m);
         }
         let m = self.metro;
         self.send(Cmd::Metronome(m));
@@ -847,6 +898,10 @@ impl Engine {
             cmds: cmd_rx,
             garbage: gb_tx,
             mix: Box::new(Mix::new(vec![])),
+            master: Box::new(Master::new(
+                config.sample_rate as f64,
+                Box::new(Rack::new(&[], config.sample_rate as f64, &mut HashMap::new())),
+            )),
             shared: self.shared.clone(),
             pos: 0,
             playing: false,
@@ -1122,7 +1177,13 @@ impl Engine {
 
     /// FX-Rack einer Spur: nur Werte/IN → einzelne Befehle, sonst neues Rack
     pub fn set_fx(&mut self, id: String, units: Vec<FxUnitSpec>) {
-        let sr = self.sr();
+        if id == MASTER_ID {
+            if let Some(m) = &mut self.master {
+                let old = std::mem::replace(&mut m.fx, units.clone());
+                self.update_rack(MASTER_KEY, id, &old, units);
+            }
+            return;
+        }
         let Some(key) = self.params.get(&id).map(|p| p.key) else {
             return;
         };
@@ -1130,7 +1191,6 @@ impl Engine {
         let Some(t) = self.last_mix.as_mut().and_then(|m| m.find_mut(&id)) else {
             return;
         };
-        let same = t.fx.len() == units.len() && t.fx.iter().zip(&units).all(|(a, b)| a.id == b.id && a.kind == b.kind);
         if !is_return && rack_latency(&t.fx) != rack_latency(&units) {
             // Andere Laufzeit: Ausgleich aller Spuren ändert sich, also den ganzen Mix neu bauen
             t.fx = units;
@@ -1141,8 +1201,30 @@ impl Engine {
         }
         let old = std::mem::replace(&mut t.fx, units);
         let units = t.fx.clone();
+        self.update_rack(key, id, &old, units);
+    }
+
+    /// Master-Sektion: Einstellungen als Befehl, Rack wie bei einer Spur
+    pub fn set_master(&mut self, spec: MasterSpec) {
+        self.send(Cmd::Master(spec.settings));
+        let old = self.master.take().map(|m| m.fx);
+        let units = spec.fx.clone();
+        self.master = Some(spec);
+        match old {
+            Some(old) => self.update_rack(MASTER_KEY, MASTER_ID.into(), &old, units),
+            None => {
+                let rack = Box::new(Rack::new(&units, self.sr(), self.fx_meters.entry(MASTER_ID.into()).or_default()));
+                self.send(Cmd::Rack { key: MASTER_KEY, rack });
+            }
+        }
+    }
+
+    /// Gleiche Module in gleicher Reihenfolge: nur Werte/IN schicken, sonst neues Rack
+    fn update_rack(&mut self, key: u32, id: String, old: &[FxUnitSpec], units: Vec<FxUnitSpec>) {
+        let sr = self.sr();
+        let same = old.len() == units.len() && old.iter().zip(&units).all(|(a, b)| a.id == b.id && a.kind == b.kind);
         if same {
-            for (u, o) in units.iter().zip(&old) {
+            for (u, o) in units.iter().zip(old) {
                 if let (Some(p), Some(q)) = (u.params(), o.params()) {
                     if p.kind == FxKind::Reverb && reverb_ir(&p) != reverb_ir(&q) {
                         let (kind, decay) = reverb_ir(&p);
@@ -1252,10 +1334,13 @@ impl Engine {
             .fx_meters
             .iter()
             .filter_map(|(id, m)| {
+                if id == MASTER_ID {
+                    return self.master.as_ref().map(|s| (id.as_str(), &s.fx, m));
+                }
                 let spec = self.last_mix.as_ref()?;
-                spec.tracks.iter().chain(&spec.returns).find(|t| &t.id == id).map(|t| (t, m))
+                spec.tracks.iter().chain(&spec.returns).find(|t| &t.id == id).map(|t| (t.id.as_str(), &t.fx, m))
             })
-            .flat_map(|(t, m)| t.fx.iter().filter_map(move |u| Some((format!("{}/{}", t.id, u.id), m.get(&u.key())?.take()))))
+            .flat_map(|(id, fx, m)| fx.iter().filter_map(move |u| Some((format!("{id}/{}", u.id), m.get(&u.key())?.take()))))
             .collect();
         let lat = s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e9;
         let rec_seconds = self
@@ -1268,6 +1353,7 @@ impl Engine {
             meters,
             gr,
             fx,
+            master_gr: s.master_gr.take(),
             master: side(&s.master),
             input: side(&s.input),
             xruns: s.xruns.load(Ordering::Relaxed),
@@ -1429,6 +1515,17 @@ mod tests {
         assert!(m.tracks[0].pre[0] && m.returns[0].active);
         assert_eq!(m.tracks[0].bus, 0.5);
         assert_eq!(m.returns[0].fx[0].params().unwrap().kind, FxKind::Reverb);
+    }
+
+    /// Master-Sektion, wie NativeEngine.pushMaster sie schickt
+    #[test]
+    fn master_spec_from_ui_json() {
+        let json = r#"{"comp":{"on":true,"threshold":-12,"ratio":4,"attack":10,"release":0,"makeup":2},"width":{"on":false,"amount":120},
+            "limiter":{"on":true,"gain":3,"ceiling":-0.3},"fx":[{"id":"m1","type":"tape","on":true,"params":{}}],"mono":false}"#;
+        let m: MasterSpec = serde_json::from_str(json).unwrap();
+        assert!(m.settings.comp.on && m.settings.limiter.on && !m.settings.mono);
+        assert_eq!(m.settings.width.amount, 120.0);
+        assert_eq!(m.fx.len(), 1);
     }
 
     /// Schleife über JACK (Ausgang → Eingang): liegt der aufgenommene Klick an der richtigen
