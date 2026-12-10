@@ -1265,6 +1265,20 @@ impl EngineHandle {
 mod tests {
     use super::*;
 
+    /// So schickt die Oberfläche eine Spur (NativeEngine.buildSpec): Rack und Kanalzug kommen an
+    #[test]
+    fn track_spec_from_ui_json() {
+        let json = r#"{"id":"t1","gain":1,"pan":0,"stereo":false,"clips":[],
+            "strip":{"model":"brit","eqOn":true,"filters":[],"comp":{"on":true,"preEq":false,"threshold":-20,"ratio":4,"attack":3,"release":300,"makeup":0}},
+            "fx":[{"id":"u1","type":"opto","on":true,"params":{"gain":6,"peak":40,"mode":0}},{"id":"u2","type":"tape","on":false,"params":{"drive":3}}]}"#;
+        let t: TrackSpec = serde_json::from_str(json).unwrap();
+        assert_eq!(t.fx.len(), 2);
+        let p = t.fx[0].params().unwrap();
+        assert_eq!(&p.v[..3], &[6.0, 40.0, 0.0]);
+        assert!(t.fx[1].params().is_none());
+        assert!(t.strip.settings().comp.on);
+    }
+
     /// Schleife über JACK (Ausgang → Eingang): liegt der aufgenommene Klick an der richtigen
     /// Stelle der Zeitleiste? Braucht einen laufenden JACK-Server, z. B. `jackd -d dummy`.
     /// Start: `cargo test -- --ignored --nocapture loopback`
