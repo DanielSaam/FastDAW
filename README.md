@@ -66,9 +66,11 @@ Audio-Engine in Rust** statt Web Audio: kleinere Puffer und damit deutlich wenig
 - Aufnahmen werden über die Zeitstempel des Treibers ausgerichtet (Ein- plus Ausgangslatenz), Feinabgleich im selben Menü.
 
 Was der Prototyp nativ kann: Clips abspielen (mit Fades, Crossfades, Clip-Gain), Loop, eine Spur aufnehmen
-(auch Punch und Loop-Aufnahme), Metronom und Vorzähler, Fader/Pan/Mute/Solo samt Automation, Meter.
-Noch nicht zu hören: EQ, Kompressor, FX-Rack, Sends und Master-Sektion (die Regler sind da, wirken aber
-erst im Bounce, der weiter über Web Audio rechnet).
+(auch Punch und Loop-Aufnahme), Metronom und Vorzähler, Fader/Pan/Mute/Solo samt Automation, Meter,
+Kanal-EQ (BRIT und NASH 32) und Kanal-Kompressor samt GR-Anzeige. Der Rust-Kanalzug rechnet dieselben Formeln wie
+der Browser (Test gegen eine Referenz aus dem Web-Code, `scripts/strip-fixture.ts`).
+Noch nicht zu hören: FX-Rack, Sends und Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter
+über Web Audio rechnet).
 
 ![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
 

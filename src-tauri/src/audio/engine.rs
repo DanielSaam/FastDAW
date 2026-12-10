@@ -23,6 +23,7 @@ use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, Supporte
 use serde::{Deserialize, Serialize};
 
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, MAX_BLOCK};
+use super::strip::{StripSettings, StripSpec};
 
 // ---------------------------------------------------------------------------------------------
 // Einstellungen und Beschreibung für die Oberfläche
@@ -163,11 +164,21 @@ impl Shared {
     }
 }
 
+// Strip ist groß, aber Copy: so geht es ohne Allokation durch den Ring zum Audio-Thread
+#[allow(clippy::large_enum_variant)]
 enum Cmd {
     SetMix(Box<Mix>),
-    Play { from: i64, lp: Option<(i64, i64)> },
+    Play {
+        from: i64,
+        lp: Option<(i64, i64)>,
+    },
     Stop,
     Metronome(Metro),
+    /// Kanalzug einer Spur neu einstellen, ohne den Mix neu zu bauen
+    Strip {
+        key: u32,
+        settings: StripSettings,
+    },
 }
 
 #[derive(Clone, Copy, Default)]
@@ -208,7 +219,7 @@ impl OutState {
         while let Ok(cmd) = self.cmds.pop() {
             match cmd {
                 Cmd::SetMix(mut m) => {
-                    m.inherit(&self.mix);
+                    m.inherit(&mut self.mix);
                     let old = std::mem::replace(&mut self.mix, m);
                     // Freigeben darf nur der Steuer-Thread; ist sein Ring voll, lieber ein Leck
                     if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {
@@ -225,6 +236,7 @@ impl OutState {
                     self.lp = None;
                 }
                 Cmd::Metronome(m) => self.metro = m,
+                Cmd::Strip { key, settings } => self.mix.set_strip(key, &settings),
             }
         }
     }
@@ -457,6 +469,9 @@ pub struct TrackSpec {
     pub pan: f32,
     pub stereo: bool,
     pub clips: Vec<ClipSpec>,
+    /// EQ und Kanal-Kompressor
+    #[serde(default)]
+    pub strip: StripSpec,
 }
 
 #[derive(Deserialize, Debug)]
@@ -464,6 +479,13 @@ pub struct TrackSpec {
 pub struct MixSpec {
     pub tracks: Vec<TrackSpec>,
     pub master_gain: f32,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct StripUpdate {
+    pub id: String,
+    pub strip: StripSpec,
 }
 
 #[derive(Deserialize, Debug)]
@@ -482,6 +504,8 @@ pub struct Poll {
     pub pos: f64,
     /// Je Spur [Spitze L, RMS L, Spitze R, RMS R]
     pub meters: HashMap<String, [f32; 4]>,
+    /// Je Spur größte Pegelreduktion des Kanal-Kompressors (dB) seit dem letzten Abruf
+    pub gr: HashMap<String, f32>,
     pub master: [f32; 4],
     pub input: [f32; 4],
     pub xruns: u32,
@@ -497,6 +521,7 @@ pub struct Engine {
     input: Option<InputRig>,
     buffers: HashMap<String, Arc<AudioBuf>>,
     params: HashMap<String, Arc<TrackParams>>,
+    next_key: u32,
     last_mix: Option<MixSpec>,
     metro: Metro,
     host_name: String,
@@ -635,6 +660,7 @@ impl Engine {
             input: None,
             buffers: HashMap::new(),
             params: HashMap::new(),
+            next_key: 0,
             last_mix: None,
             metro: Metro::default(),
             host_name: String::new(),
@@ -897,10 +923,14 @@ impl Engine {
         let mut ids = std::collections::HashSet::new();
         for t in &spec.tracks {
             ids.insert(t.id.clone());
+            let key = &mut self.next_key;
             let p = self
                 .params
                 .entry(t.id.clone())
-                .or_insert_with(|| Arc::new(TrackParams::new(t.gain, t.pan)))
+                .or_insert_with(|| {
+                    *key += 1;
+                    Arc::new(TrackParams::new(t.gain, t.pan, *key))
+                })
                 .clone();
             p.gain.store(t.gain);
             p.pan.store(t.pan);
@@ -922,12 +952,29 @@ impl Engine {
                     })
                 })
                 .collect();
-            tracks.push(TrackMix::new(p, t.stereo, clips));
+            tracks.push(TrackMix::new(p, t.stereo, clips, sr, t.strip.settings()));
         }
         self.params.retain(|k, _| ids.contains(k));
         self.shared.master_gain.store(spec.master_gain);
         self.last_mix = Some(spec);
         self.send(Cmd::SetMix(Box::new(Mix::new(tracks))));
+    }
+
+    /// EQ/Kompressor-Regler: nur die Einstellungen schicken, der Mix bleibt
+    pub fn set_strips(&mut self, strips: Vec<StripUpdate>) {
+        for u in strips {
+            if let Some(p) = self.params.get(&u.id) {
+                self.send(Cmd::Strip {
+                    key: p.key,
+                    settings: u.strip.settings(),
+                });
+            }
+            if let Some(spec) = &mut self.last_mix {
+                if let Some(t) = spec.tracks.iter_mut().find(|t| t.id == u.id) {
+                    t.strip = u.strip;
+                }
+            }
+        }
     }
 
     pub fn set_params(&mut self, params: Vec<ParamSpec>, master_gain: f32) {
@@ -986,6 +1033,7 @@ impl Engine {
             [pl, rl, pr, rr]
         };
         let meters = self.params.iter().map(|(id, p)| (id.clone(), side(&p.meter))).collect();
+        let gr = self.params.iter().map(|(id, p)| (id.clone(), p.take_reduction())).collect();
         let lat = s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e9;
         let rec_seconds = self
             .input
@@ -995,6 +1043,7 @@ impl Engine {
             playing: s.playing.load(Ordering::Relaxed),
             pos: s.render_pos.load(Ordering::Relaxed) as f64 / sr - lat,
             meters,
+            gr,
             master: side(&s.master),
             input: side(&s.input),
             xruns: s.xruns.load(Ordering::Relaxed),
@@ -1165,6 +1214,7 @@ mod tests {
                     in_shape: String::new(),
                     out_shape: String::new(),
                 }],
+                strip: Default::default(),
             }],
             master_gain: 1.0,
         });

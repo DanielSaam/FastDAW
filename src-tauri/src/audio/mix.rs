@@ -4,6 +4,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use super::strip::{StripDsp, StripSettings};
+
 /// Größter Block, den der Mischer am Stück rechnet (größere Puffer werden zerlegt)
 pub const MAX_BLOCK: usize = 2048;
 
@@ -73,15 +75,26 @@ pub struct TrackParams {
     /// Pan (Mono-Spur) bzw. Balance (Stereo-Spur), -1 … +1
     pub pan: AtomicF32,
     pub meter: Meter,
+    /// Größte Pegelreduktion des Kanal-Kompressors (dB) seit dem letzten Auslesen
+    gr: AtomicU32,
+    /// Fester Schlüssel der Spur für Befehle an den Audio-Thread (Kanalzug-Einstellungen)
+    pub key: u32,
 }
 
 impl TrackParams {
-    pub fn new(gain: f32, pan: f32) -> Self {
+    pub fn new(gain: f32, pan: f32, key: u32) -> Self {
         Self {
             gain: AtomicF32::new(gain),
             pan: AtomicF32::new(pan),
             meter: Meter::default(),
+            gr: AtomicU32::new(0),
+            key,
         }
+    }
+
+    /// Pegelreduktion seit dem letzten Aufruf (dB)
+    pub fn take_reduction(&self) -> f32 {
+        f32::from_bits(self.gr.swap(0, Ordering::Relaxed))
     }
 }
 
@@ -140,13 +153,31 @@ pub struct TrackMix {
     pub clips: Vec<ClipPlay>,
     /// Geglättete Pegel links/rechts (Fader × Pan) am Ende des letzten Blocks
     cur: [f32; 2],
+    /// EQ und Kompressor (vor dem Fader, wie im Browser)
+    strip: Box<StripDsp>,
+    strip_settings: StripSettings,
 }
 
 impl TrackMix {
-    pub fn new(params: Arc<TrackParams>, stereo: bool, mut clips: Vec<ClipPlay>) -> Self {
+    pub fn new(params: Arc<TrackParams>, stereo: bool, mut clips: Vec<ClipPlay>, sr: f64, strip: StripSettings) -> Self {
         clips.sort_by_key(|c| c.start);
         let cur = side_gains(params.gain.load(), params.pan.load(), stereo);
-        Self { params, stereo, clips, cur }
+        let mut dsp = Box::new(StripDsp::new(sr));
+        dsp.set(&strip);
+        Self {
+            params,
+            stereo,
+            clips,
+            cur,
+            strip: dsp,
+            strip_settings: strip,
+        }
+    }
+
+    /// Neue Kanalzug-Einstellungen (Regler bewegt): gleitet wie im Browser
+    pub fn set_strip(&mut self, s: &StripSettings) {
+        self.strip_settings = *s;
+        self.strip.set(s);
     }
 }
 
@@ -185,11 +216,22 @@ impl Mix {
 
     /// Übernimmt die geglätteten Pegel der Vorgänger-Mischung (gleiche Spur = gleiche Parameter),
     /// damit ein neuer Mix nicht mit einem Pegelsprung beginnt.
-    pub fn inherit(&mut self, old: &Mix) {
+    /// Auch der Kanalzug wird übernommen (Filter- und Kompressor-Zustand), sonst knackt es.
+    pub fn inherit(&mut self, old: &mut Mix) {
         for t in &mut self.tracks {
-            if let Some(o) = old.tracks.iter().find(|o| Arc::ptr_eq(&o.params, &t.params) && o.stereo == t.stereo) {
+            if let Some(o) = old.tracks.iter_mut().find(|o| Arc::ptr_eq(&o.params, &t.params) && o.stereo == t.stereo) {
                 t.cur = o.cur;
+                std::mem::swap(&mut t.strip, &mut o.strip);
+                let s = t.strip_settings;
+                t.strip.set(&s);
             }
+        }
+    }
+
+    /// Kanalzug einer Spur einstellen (Schlüssel aus TrackParams)
+    pub fn set_strip(&mut self, key: u32, s: &StripSettings) {
+        if let Some(t) = self.tracks.iter_mut().find(|t| t.params.key == key) {
+            t.set_strip(s);
         }
     }
 
@@ -205,28 +247,32 @@ impl Mix {
             let from = t.cur;
             t.cur = target;
             let silent = from == [0.0, 0.0] && target == [0.0, 0.0];
-            let mut any = false;
-            if playing && !silent {
-                sl.fill(0.0);
-                sr.fill(0.0);
-                for c in &t.clips {
-                    if c.start >= pos + n as i64 {
-                        break;
-                    }
-                    if c.start + c.len <= pos {
-                        continue;
-                    }
-                    render_clip(c, pos, n, t.stereo, sl, sr);
-                    any = true;
-                }
-            }
-            if !any {
+            if !playing || silent {
                 t.params.meter.l.add(&[0.0]);
                 if t.stereo {
                     t.params.meter.r.add(&[0.0]);
                 }
                 continue;
             }
+            sl.fill(0.0);
+            sr.fill(0.0);
+            for c in &t.clips {
+                if c.start >= pos + n as i64 {
+                    break;
+                }
+                if c.start + c.len <= pos {
+                    continue;
+                }
+                render_clip(c, pos, n, t.stereo, sl, sr);
+            }
+            // EQ und Kompressor vor dem Fader (rechnen nur, wenn sie wirken oder überblenden)
+            t.strip.reduction = 0.0;
+            if t.stereo {
+                t.strip.process(sl, Some(sr), n);
+            } else {
+                t.strip.process(sl, None, n);
+            }
+            t.params.gr.fetch_max(t.strip.reduction.max(0.0).to_bits(), Ordering::Relaxed);
             // Pegel über den Block rampen (kein Zippern beim Fader-Ziehen)
             let inv = 1.0 / n as f32;
             if t.stereo {
@@ -376,8 +422,8 @@ mod tests {
 
     #[test]
     fn plays_clip_at_its_position() {
-        let p = Arc::new(TrackParams::new(1.0, 1.0));
-        let t = TrackMix::new(p, false, vec![clip(buf(vec![1.0; 100]), 10, 100)]);
+        let p = Arc::new(TrackParams::new(1.0, 1.0, 1));
+        let t = TrackMix::new(p, false, vec![clip(buf(vec![1.0; 100]), 10, 100)], 48_000.0, StripSettings::default());
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 64];
         let mut r = vec![0.0; 64];
@@ -389,11 +435,11 @@ mod tests {
 
     #[test]
     fn fades_follow_shape() {
-        let p = Arc::new(TrackParams::new(1.0, 1.0));
+        let p = Arc::new(TrackParams::new(1.0, 1.0, 1));
         let mut c = clip(buf(vec![1.0; 100]), 0, 100);
         c.fade_in = 10;
         c.fade_out = 10;
-        let t = TrackMix::new(p, false, vec![c]);
+        let t = TrackMix::new(p, false, vec![c], 48_000.0, StripSettings::default());
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 100];
         let mut r = vec![0.0; 100];
@@ -406,14 +452,60 @@ mod tests {
 
     #[test]
     fn stopped_mix_is_silent_and_meters_reset() {
-        let p = Arc::new(TrackParams::new(1.0, 0.0));
-        let t = TrackMix::new(p.clone(), false, vec![clip(buf(vec![1.0; 100]), 0, 100)]);
+        let p = Arc::new(TrackParams::new(1.0, 0.0, 1));
+        let t = TrackMix::new(p.clone(), false, vec![clip(buf(vec![1.0; 100]), 0, 100)], 48_000.0, StripSettings::default());
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 32];
         let mut r = vec![0.0; 32];
         m.render(0, 32, false, &mut l, &mut r);
         assert!(l.iter().all(|&x| x == 0.0));
         assert_eq!(p.meter.l.take().0, 0.0);
+    }
+
+    #[test]
+    fn channel_compressor_reduces_and_survives_new_mix() {
+        let sine: Vec<f32> = (0..48_000).map(|i| (i as f32 * 0.06).sin()).collect();
+        let comp = |on| StripSettings {
+            comp: super::super::strip::CompSettings {
+                on,
+                threshold: -30.0,
+                ratio: 8.0,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let p = Arc::new(TrackParams::new(1.0, 0.0, 7));
+        let track = |p: &Arc<TrackParams>, s| TrackMix::new(p.clone(), false, vec![clip(buf(sine.clone()), 0, 48_000)], 48_000.0, s);
+        let mut m = Mix::new(vec![track(&p, comp(true))]);
+        let mut l = vec![0.0; 128];
+        let mut r = vec![0.0; 128];
+        for b in 0..100 {
+            l.fill(0.0);
+            r.fill(0.0);
+            m.render(b * 128, 128, true, &mut l, &mut r);
+        }
+        let gr = p.take_reduction();
+        assert!(gr > 10.0, "GR {gr}");
+        let peak = l.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak < 0.5, "peak {peak}");
+        // Neuer Mix (z. B. Clip verschoben): Kompressor-Zustand bleibt, kein Sprung auf volle Lautstärke
+        let mut m2 = Mix::new(vec![track(&p, comp(true))]);
+        m2.inherit(&mut m);
+        l.fill(0.0);
+        m2.render(100 * 128, 128, true, &mut l, &mut r);
+        let peak2 = l.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        assert!(peak2 < 0.5, "peak nach neuem Mix {peak2}");
+        // DYN aus per Befehl: nach dem Überblenden wieder der volle Pegel
+        m2.set_strip(7, &comp(false));
+        for b in 101..120 {
+            l.fill(0.0);
+            m2.render(b * 128, 128, true, &mut l, &mut r);
+        }
+        l.fill(0.0);
+        m2.render(120 * 128, 128, true, &mut l, &mut r);
+        let peak3 = l.iter().fold(0.0f32, |a, v| a.max(v.abs()));
+        // Mono-Spur in der Mitte: -3 dB Pan-Gesetz
+        assert!(peak3 > 0.69, "peak ohne DYN {peak3}");
     }
 
     #[test]
