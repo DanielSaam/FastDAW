@@ -84,7 +84,7 @@ export class NativeAudioSection {
         <button class="hw-flat" data-act="n-scan">Geräte suchen</button>
       </div>
       <p class="hint n-status"></p>
-      <p class="hint">Aufnahmen werden über die Zeitstempel des Treibers ausgerichtet (Ein- plus Ausgangslatenz). Liegt ein Take trotzdem daneben, hier nachjustieren: positiv = Take weiter nach vorn. EQ und Kanal-Kompressor rechnet die native Engine; FX-Rack, Sends und Master-Sektion sind im Desktop-Prototyp noch nicht zu hören.</p>`;
+      <p class="hint">Aufnahmen werden über die Zeitstempel des Treibers ausgerichtet (Ein- plus Ausgangslatenz). Liegt ein Take trotzdem daneben, hier nachjustieren: positiv = Take weiter nach vorn. EQ, Kanal-Kompressor und die Dynamik-Module im FX-Rack (OPTO, FET, DE-ESSER, GATE) rechnet die native Engine; die übrigen Rack-Effekte, Sends und Master-Sektion sind im Desktop-Prototyp noch nicht zu hören.</p>`;
     const q = <T extends HTMLElement>(n: string) => this.el.querySelector<T>(`[name=${n}]`)!;
     q<HTMLSelectElement>('n-host').onchange = (e) => {
       this.cfg.host = (e.target as HTMLSelectElement).value || null;

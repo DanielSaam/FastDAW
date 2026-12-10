@@ -4,6 +4,8 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 
+use super::fxdsp::FxParams;
+use super::rack::Rack;
 use super::strip::{StripDsp, StripSettings};
 
 /// Größter Block, den der Mischer am Stück rechnet (größere Puffer werden zerlegt)
@@ -156,10 +158,12 @@ pub struct TrackMix {
     /// EQ und Kompressor (vor dem Fader, wie im Browser)
     strip: Box<StripDsp>,
     strip_settings: StripSettings,
+    /// FX-Rack hinter EQ/Kompressor, vor dem Fader (None nur kurz beim Übernehmen)
+    rack: Option<Box<Rack>>,
 }
 
 impl TrackMix {
-    pub fn new(params: Arc<TrackParams>, stereo: bool, mut clips: Vec<ClipPlay>, sr: f64, strip: StripSettings) -> Self {
+    pub fn new(params: Arc<TrackParams>, stereo: bool, mut clips: Vec<ClipPlay>, sr: f64, strip: StripSettings, rack: Box<Rack>) -> Self {
         clips.sort_by_key(|c| c.start);
         let cur = side_gains(params.gain.load(), params.pan.load(), stereo);
         let mut dsp = Box::new(StripDsp::new(sr));
@@ -171,6 +175,7 @@ impl TrackMix {
             cur,
             strip: dsp,
             strip_settings: strip,
+            rack: Some(rack),
         }
     }
 
@@ -224,6 +229,11 @@ impl Mix {
                 std::mem::swap(&mut t.strip, &mut o.strip);
                 let s = t.strip_settings;
                 t.strip.set(&s);
+                // Laufendes Rack behalten, das neu gebaute wie eine Rack-Änderung übernehmen
+                std::mem::swap(&mut t.rack, &mut o.rack);
+                if let (Some(live), Some(fresh)) = (&mut t.rack, o.rack.take()) {
+                    live.replace(fresh);
+                }
             }
         }
     }
@@ -233,6 +243,29 @@ impl Mix {
         if let Some(t) = self.tracks.iter_mut().find(|t| t.params.key == key) {
             t.set_strip(s);
         }
+    }
+
+    /// Neues Rack einer Spur (andere Module oder Reihenfolge). Gibt es zurück, wenn die Spur fehlt.
+    pub fn set_rack(&mut self, key: u32, rack: Box<Rack>) -> Option<Box<Rack>> {
+        match self.tracks.iter_mut().find(|t| t.params.key == key).and_then(|t| t.rack.as_mut()) {
+            Some(live) => {
+                live.replace(rack);
+                None
+            }
+            None => Some(rack),
+        }
+    }
+
+    /// IN und Reglerwerte eines Moduls
+    pub fn set_unit(&mut self, key: u32, unit: u64, on: bool, params: Option<FxParams>) {
+        if let Some(r) = self.tracks.iter_mut().find(|t| t.params.key == key).and_then(|t| t.rack.as_mut()) {
+            r.set_unit(unit, on, params);
+        }
+    }
+
+    /// Abgelöste Racks einsammeln, damit der Steuer-Thread sie freigibt
+    pub fn take_retired(&mut self) -> Option<Box<Rack>> {
+        self.tracks.iter_mut().find_map(|t| t.rack.as_mut().and_then(|r| r.take_retired()))
     }
 
     /// Mischt alle Spuren für die Zeitleisten-Samples [pos, pos + n) in out_l/out_r (addierend).
@@ -248,6 +281,9 @@ impl Mix {
             t.cur = target;
             let silent = from == [0.0, 0.0] && target == [0.0, 0.0];
             if !playing || silent {
+                if let Some(r) = &mut t.rack {
+                    r.settle();
+                }
                 t.params.meter.l.add(&[0.0]);
                 if t.stereo {
                     t.params.meter.r.add(&[0.0]);
@@ -273,6 +309,9 @@ impl Mix {
                 t.strip.process(sl, None, n);
             }
             t.params.gr.fetch_max(t.strip.reduction.max(0.0).to_bits(), Ordering::Relaxed);
+            if let Some(r) = t.rack.as_mut().filter(|r| !r.is_empty()) {
+                r.process(sl, if t.stereo { Some(&mut *sr) } else { None }, n);
+            }
             // Pegel über den Block rampen (kein Zippern beim Fader-Ziehen)
             let inv = 1.0 / n as f32;
             if t.stereo {
@@ -390,6 +429,11 @@ impl Click {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
+
+    fn no_rack() -> Box<Rack> {
+        Box::new(Rack::new(&[], 48_000.0, &mut HashMap::new()))
+    }
 
     fn buf(v: Vec<f32>) -> Arc<AudioBuf> {
         let frames = v.len();
@@ -423,7 +467,14 @@ mod tests {
     #[test]
     fn plays_clip_at_its_position() {
         let p = Arc::new(TrackParams::new(1.0, 1.0, 1));
-        let t = TrackMix::new(p, false, vec![clip(buf(vec![1.0; 100]), 10, 100)], 48_000.0, StripSettings::default());
+        let t = TrackMix::new(
+            p,
+            false,
+            vec![clip(buf(vec![1.0; 100]), 10, 100)],
+            48_000.0,
+            StripSettings::default(),
+            no_rack(),
+        );
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 64];
         let mut r = vec![0.0; 64];
@@ -439,7 +490,7 @@ mod tests {
         let mut c = clip(buf(vec![1.0; 100]), 0, 100);
         c.fade_in = 10;
         c.fade_out = 10;
-        let t = TrackMix::new(p, false, vec![c], 48_000.0, StripSettings::default());
+        let t = TrackMix::new(p, false, vec![c], 48_000.0, StripSettings::default(), no_rack());
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 100];
         let mut r = vec![0.0; 100];
@@ -453,7 +504,14 @@ mod tests {
     #[test]
     fn stopped_mix_is_silent_and_meters_reset() {
         let p = Arc::new(TrackParams::new(1.0, 0.0, 1));
-        let t = TrackMix::new(p.clone(), false, vec![clip(buf(vec![1.0; 100]), 0, 100)], 48_000.0, StripSettings::default());
+        let t = TrackMix::new(
+            p.clone(),
+            false,
+            vec![clip(buf(vec![1.0; 100]), 0, 100)],
+            48_000.0,
+            StripSettings::default(),
+            no_rack(),
+        );
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 32];
         let mut r = vec![0.0; 32];
@@ -475,7 +533,7 @@ mod tests {
             ..Default::default()
         };
         let p = Arc::new(TrackParams::new(1.0, 0.0, 7));
-        let track = |p: &Arc<TrackParams>, s| TrackMix::new(p.clone(), false, vec![clip(buf(sine.clone()), 0, 48_000)], 48_000.0, s);
+        let track = |p: &Arc<TrackParams>, s| TrackMix::new(p.clone(), false, vec![clip(buf(sine.clone()), 0, 48_000)], 48_000.0, s, no_rack());
         let mut m = Mix::new(vec![track(&p, comp(true))]);
         let mut l = vec![0.0; 128];
         let mut r = vec![0.0; 128];

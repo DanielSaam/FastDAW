@@ -85,6 +85,10 @@ export class NativeEngine extends AudioEngine {
   private lastStrips = new Map<string, string>();
   /** Pegelreduktion je Spur aus der letzten Abfrage (dB) */
   private reductions = new Map<string, number>();
+  /** Zuletzt gesendetes FX-Rack je Spur (JSON) */
+  private lastFx = new Map<string, string>();
+  /** Pegelreduktion der Rack-Module aus der letzten Abfrage, Schlüssel "Spur-ID/Modul-ID" */
+  private fxReductions: Record<string, number> = {};
   private spec: MixSpec | null = null;
   private syncQueued = false;
 
@@ -222,6 +226,7 @@ export class NativeEngine extends AudioEngine {
           stereo: t.stereo,
           ...this.levels(p, t, pos),
           strip: nativeStrip(t.eq, t.comp),
+          fx: t.fx,
           clips: clips.map((c) => {
             const f = fades.get(c.id)!;
             return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
@@ -281,10 +286,12 @@ export class NativeEngine extends AudioEngine {
     const params: ParamSpec[] = spec.tracks.map((t) => ({ id: t.id, gain: t.gain, pan: t.pan }));
     const paramKey = JSON.stringify([params, spec.masterGain]);
     const strips = new Map(spec.tracks.map((t) => [t.id, JSON.stringify(t.strip)]));
+    const racks = new Map(spec.tracks.map((t) => [t.id, JSON.stringify(t.fx)]));
     if (key !== this.lastClipKey) {
       this.lastClipKey = key;
       this.lastParams = paramKey;
       this.lastStrips = strips;
+      this.lastFx = racks;
       const ids = new Set(spec.tracks.flatMap((t) => t.clips.map((c) => c.buffer)));
       return this.queue(async () => {
         await this.ensureUploaded(ids);
@@ -298,6 +305,12 @@ export class NativeEngine extends AudioEngine {
       this.lastStrips = strips;
       jobs.push(this.queue(() => native.strips(changed.map((t) => ({ id: t.id, strip: t.strip })))));
     }
+    // FX-Rack: Werte und IN gehen einzeln, neue Module/Reihenfolge baut die Engine selbst um
+    for (const t of spec.tracks) {
+      if (this.lastFx.get(t.id) === racks.get(t.id)) continue;
+      jobs.push(this.queue(() => native.fx(t.id, t.fx)));
+    }
+    this.lastFx = racks;
     if (paramKey !== this.lastParams) {
       this.lastParams = paramKey;
       jobs.push(this.queue(() => native.params(params, spec.masterGain)));
@@ -424,6 +437,7 @@ export class NativeEngine extends AudioEngine {
       if (t) set(this.fake(id, t.stereo ? 2 : 1), v);
     }
     this.reductions = new Map(Object.entries(r.gr));
+    this.fxReductions = r.fx;
     set(this.masterFake, r.master);
     set(this.inputFake, r.input);
     if (this._nplaying && r.playing) {
@@ -442,6 +456,11 @@ export class NativeEngine extends AudioEngine {
   override gainReduction(trackId: string): number {
     const t = this.project_?.tracks.find((x) => x.id === trackId);
     return t?.comp.on ? (this.reductions.get(trackId) ?? 0) : 0;
+  }
+
+  /** Pegelreduktion eines Rack-Moduls (dB). Rack von Master und Returns rechnet noch Web Audio. */
+  override fxReduction(host: string, unitId: string): number {
+    return this.fxReductions[`${host}/${unitId}`] ?? 0;
   }
 
   private pollLoop(): void {
