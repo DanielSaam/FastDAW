@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use super::color::{ProgEqDsp, TapeDsp, TubeDsp, SHAPER_LATENCY};
 use super::strip::knee_reduction;
+use super::tune::{TuneDsp, TUNE_LATENCY};
 
 /// Höchstzahl der Regler eines Moduls
 pub const MAX_PARAMS: usize = 8;
@@ -41,6 +42,7 @@ pub enum FxKind {
     Tube,
     Tape,
     ProgEq,
+    Tune,
 }
 
 impl FxKind {
@@ -53,6 +55,7 @@ impl FxKind {
             "tube" => Self::Tube,
             "tape" => Self::Tape,
             "progeq" => Self::ProgEq,
+            "tune" => Self::Tune,
             _ => return None,
         })
     }
@@ -90,6 +93,7 @@ impl FxKind {
                 ("highFreq", 2.0),
                 ("attenSel", 1.0),
             ],
+            Self::Tune => &[("speed", 40.0), ("key", 0.0), ("scale", 0.0)],
         }
     }
 
@@ -97,8 +101,14 @@ impl FxKind {
     pub fn latency(self) -> usize {
         match self {
             Self::Tube | Self::Tape => SHAPER_LATENCY,
+            Self::Tune => TUNE_LATENCY,
             _ => 0,
         }
+    }
+
+    /// Meter zeigt den letzten Wert statt des größten (Notenanzeige von PITCH TUNE)
+    pub fn meter_last(self) -> bool {
+        self == Self::Tune
     }
 }
 
@@ -621,6 +631,7 @@ pub enum FxDsp {
     Tube(TubeDsp),
     Tape(TapeDsp),
     ProgEq(ProgEqDsp),
+    Tune(Box<TuneDsp>),
 }
 
 impl FxDsp {
@@ -633,6 +644,7 @@ impl FxDsp {
             FxKind::Tube => Self::Tube(TubeDsp::new(sr)),
             FxKind::Tape => Self::Tape(TapeDsp::new(sr)),
             FxKind::ProgEq => Self::ProgEq(ProgEqDsp::new(sr)),
+            FxKind::Tune => Self::Tune(Box::new(TuneDsp::new(sr))),
         }
     }
 
@@ -645,6 +657,7 @@ impl FxDsp {
             Self::Tube(_) => FxKind::Tube,
             Self::Tape(_) => FxKind::Tape,
             Self::ProgEq(_) => FxKind::ProgEq,
+            Self::Tune(_) => FxKind::Tune,
         }
     }
 
@@ -662,6 +675,7 @@ impl FxDsp {
             Self::Tube(d) => d.set(v),
             Self::Tape(d) => d.set(v),
             Self::ProgEq(d) => d.set(v),
+            Self::Tune(d) => d.set(v),
         }
     }
 
@@ -674,6 +688,7 @@ impl FxDsp {
             Self::Tube(d) => d.reset(),
             Self::Tape(d) => d.reset(),
             Self::ProgEq(d) => d.reset(),
+            Self::Tune(d) => d.reset(),
         }
     }
 
@@ -696,6 +711,7 @@ impl FxDsp {
                 d.process(l, r, n);
                 0.0
             }
+            Self::Tune(d) => d.process(l, r, n),
         }
     }
 }
@@ -780,7 +796,7 @@ mod tests {
     fn matches_web_version() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fx.json");
         let fx: Fixture = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(fx.cases.len(), 4);
+        assert_eq!(fx.cases.len(), 5);
         for c in &fx.cases {
             let kind = FxKind::parse(&c.kind).unwrap();
             for (run, stereo) in [(&c.stereo, true), (&c.mono, false)] {

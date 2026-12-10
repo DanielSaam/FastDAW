@@ -71,15 +71,32 @@ pub fn unit_key(id: &str) -> u64 {
 /// Pegelreduktion eines Moduls für das Meter auf der Frontplatte (dB als f32-Bits, größter Wert seit
 /// dem letzten Auslesen)
 #[derive(Default)]
-pub struct SlotMeter(AtomicU32);
+pub struct SlotMeter {
+    bits: AtomicU32,
+    /// Letzten Wert zeigen statt des größten (Notenanzeige von PITCH TUNE)
+    last: bool,
+}
 
 impl SlotMeter {
     pub fn take(&self) -> f32 {
-        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
+        if self.last {
+            return f32::from_bits(self.bits.load(Ordering::Relaxed));
+        }
+        f32::from_bits(self.bits.swap(0, Ordering::Relaxed))
     }
 
     fn report(&self, gr: f64) {
-        self.0.fetch_max((gr.max(0.0) as f32).to_bits(), Ordering::Relaxed);
+        let v = (gr.max(0.0) as f32).to_bits();
+        if self.last {
+            self.bits.store(v, Ordering::Relaxed);
+        } else {
+            self.bits.fetch_max(v, Ordering::Relaxed);
+        }
+    }
+
+    /// Ganz aus: Anzeige leeren
+    fn clear(&self) {
+        self.bits.store(0, Ordering::Relaxed);
     }
 }
 
@@ -131,7 +148,15 @@ impl Rack {
                     dsp,
                     params,
                     align: Some(u.latency()).filter(|&l| l > 0).map(|l| Box::new(Delay::new(l))),
-                    meter: meters.entry(key).or_default().clone(),
+                    meter: meters
+                        .entry(key)
+                        .or_insert_with(|| {
+                            Arc::new(SlotMeter {
+                                bits: AtomicU32::new(0),
+                                last: FxKind::parse(&u.kind).is_some_and(|k| k.meter_last()),
+                            })
+                        })
+                        .clone(),
                 }
             })
             .collect();
@@ -284,6 +309,7 @@ impl Rack {
                 // Ganz aus: nicht mehr rechnen, Zustand vergessen (wie der Worklet ohne Eingang)
                 s.active = false;
                 dsp.reset();
+                s.meter.clear();
             }
         }
         self.rewire(l, r, n);

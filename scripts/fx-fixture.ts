@@ -1,5 +1,5 @@
 // Referenz für die Rust-Dynamikmodule des FX-Racks: rechnet ein Testsignal durch die Web-Version
-// (OPTO, FET, DE-ESSER, GATE aus src/audio/fxdsp.ts) und schreibt Einstellungen, Eingang und
+// (OPTO, FET, DE-ESSER, GATE aus src/audio/fxdsp.ts, PITCH TUNE aus tunedsp.ts) und schreibt Einstellungen, Eingang und
 // Ausgang nach src-tauri/tests/fixtures/fx.json. Der Rust-Test (fxdsp::tests::matches_web_version)
 // vergleicht damit. Ablauf wie im Worklet (dsp-worklet.ts): set, reset, dann Blöcke zu 128.
 //
@@ -7,6 +7,7 @@
 //   node /tmp/fx-fixture.mjs   (im Repo-Hauptordner)
 import { writeFileSync } from 'node:fs';
 import { DeEsserDsp, FetDsp, GateDsp, OptoDsp } from '../src/audio/fxdsp';
+import { PitchTuneDsp } from '../src/audio/tunedsp';
 import { defaultParams, fxDef } from '../src/fx/registry';
 
 const SR = 48000;
@@ -72,6 +73,15 @@ const cases: { type: string; make: () => Dsp; changes: { block: number; params: 
       { block: 0, params: { thresh: -30, range: 60, hold: 20, release: 80 } },
       { block: 45, params: { key: 400, attack: 5, range: 80 } },
       { block: 85, params: { thresh: -50, hold: 200, release: 500 } },
+    ],
+  },
+  {
+    type: 'tune',
+    make: () => new PitchTuneDsp(SR),
+    changes: [
+      { block: 0, params: { speed: 0, key: 2, scale: 1 } },
+      { block: 50, params: { speed: 80 } },
+      { block: 90, params: { speed: 300, key: 9, scale: 2 } },
     ],
   },
 ];
