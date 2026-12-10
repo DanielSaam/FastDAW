@@ -82,9 +82,10 @@ export interface FxDef {
   /**
    * Meter auf der Frontplatte, gespeist aus FxProcessor.reduction:
    * 'vu' = Zeigerinstrument für die Pegelreduktion, 'leds' = GR-LED-Kette,
-   * 'gate' = Lampen OPEN/SHUT plus LED-Kette.
+   * 'gate' = Lampen OPEN/SHUT plus LED-Kette, 'tune' = Notenanzeige plus Cent-Kette
+   * (reduction ist dann ein Wert aus audio/tunedsp.ts encodeTune).
    */
-  meter?: 'vu' | 'leds' | 'gate';
+  meter?: 'vu' | 'leds' | 'gate' | 'tune';
   /**
    * Eigene Frontplatten-Gestaltung: CSS-Klasse fx-skin-<skin>. Jeder Regler steckt in einem
    * Element mit Klasse fx-p-<param-id>, das Meter in .fx-meter; so kann das CSS die Anordnung

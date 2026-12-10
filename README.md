@@ -137,8 +137,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - Signalweg: Kanaleingang → EQ/DYN (Reihenfolge per PRE EQ) → **FX-Rack (links nach rechts)** → Fader → Pan
   - FX-Taste neben dem DYN-Modul im Kanalzug bzw. im Spurkopf des Edit-Fensters; die LED leuchtet, wenn
     mindestens ein Modul eingeschaltet ist, die Zahl zeigt die Bestückung
-  - **+ EFFEKT** öffnet die Auswahl als bildschirmfüllendes Raster in drei Spalten (Dynamik, EQ & Sättigung,
-    Modulation & Raum); das Rack-Fenster hat auch leer seine volle Höhe
+  - **+ EFFEKT** öffnet die Auswahl als bildschirmfüllendes Raster in drei Spalten (Dynamik, EQ, Sättigung &
+    Tune, Modulation & Raum); das Rack-Fenster hat auch leer seine volle Höhe
   - bis zu sechs Module, je mit IN-Taste, Grundstellung, Verschieben (◀ ▶) und Entfernen
   - **TAPE 24**: Bandsättigung mit Kopfresonanz und Höhenverlust je nach Bandgeschwindigkeit (7,5 / 15 / 30 ips),
     automatischer Pegelausgleich, die Spulen laufen bei Wiedergabe
@@ -153,6 +153,12 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
     ganze Signal; LISTEN gibt das Sidechain-Band aus, um die S-Laute zu finden
   - **NOISE GATE**: THRESH, RANGE (80 dB = ganz zu), ATTACK, HOLD, RELEASE und KEY HPF für den Schlüssel; 4 dB
     Hysterese gegen Flattern, Lampen OPEN/SHUT
+  - **PITCH TUNE**: automatische Tonhöhenkorrektur für Gesang und Rap. KEY als kleine Klaviatur (C … H), SCALE
+    CHROM (alle Töne, Tonart egal), DUR, MOLL, HARM (harmonisch Moll), PENTA (Moll-Pentatonik). RETUNE von 0 ms
+    (harter Roboter-Effekt, die Stimme springt von Note zu Note) bis 400 ms (dezent, Vibrato bleibt). Grünes LCD
+    zeigt die Zielnote, die LED-Kette die Korrektur in Cent. Erkennung per YIN (65–1100 Hz), Verschiebung über
+    eine Verzögerungsleitung mit Sprüngen um ganze Perioden (Formanten bleiben). Konsonanten und Atmer laufen
+    unverändert durch. Feste Laufzeit 576 Samples (12 ms), die der Laufzeitausgleich übernimmt
   - **CHORUS ENSEMBLE**: Eimerketten-Chorus, links/rechts gegenphasig; MODE I (eine Stimme), II (zwei), ENS (drei
     Stimmen um 120° versetzt plus Flimmern), AGE macht ihn dunkler und etwas gesättigt; die Lampe pulsiert mit RATE
   - Dynamik-Module haben ein **Meter auf der Frontplatte**, das live die Pegelreduktion zeigt (Zeigerinstrument bei
@@ -165,6 +171,8 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   ![OPTO, FET, CHORUS](docs/fx-dynamics-phone.png)
 
   ![DE-ESSER, GATE](docs/fx-deess-gate-phone.png)
+
+  ![PITCH TUNE](docs/fx-tune-phone.png)
 - **Master-Sektion** im Master-Kanalzug, Stufen in Signalfluss-Reihenfolge:
   Summe → **BUS COMP** → **FX-Rack** → **WIDTH** → Master-Fader → **LIMIT** → Meter/Export → MONO → Lautsprecher
   - **Bus-Kompressor** im Stil der klassischen Konsolen-Bus-Kompressoren: Ratio 2/4/10, Attack 0,1–30 ms,
@@ -351,6 +359,7 @@ src/
   audio/masterchain.ts Master-Sektion als Web-Audio-Kette, Inserts mit Bypass, Stereo-Matrix
   audio/masterdsp.ts  Bus-Kompressor und Limiter (Sample für Sample, testbar)
   audio/fxdsp.ts      OPTO, FET, DE-ESSER, GATE (Sample für Sample, testbar)
+  audio/tunedsp.ts    PITCH TUNE: Tonhöhenerkennung (YIN), Skalen, Verschiebung (testbar)
   audio/dspstate.ts   Merkt sich, wo der DSP-Worklet geladen ist; FX-Module warten darauf
   audio/dsp-worklet.ts   AudioWorklet um masterdsp.ts und fxdsp.ts (Vite bündelt ihn als eigenes Skript)
   aux.ts              AUX-Sends und Returns: Datenmodell, Knopfweg, wann ein Return rechnet, Ausklang
@@ -369,6 +378,7 @@ src/
   fx/deesser.ts       DE-ESSER
   fx/gate.ts          NOISE GATE
   fx/chorus.ts        CHORUS ENSEMBLE
+  fx/tune.ts          PITCH TUNE
   fx/workletfx.ts     Audio-Kette für Effekte, die im DSP-Worklet rechnen (mit GR-Rückmeldung)
   fx/shaper.ts        Sättigungskennlinien
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
@@ -430,6 +440,7 @@ eines Desktop-Kerns (Chromium 158, Median aus 5 Läufen, leeres Rack abgezogen).
 | CHORUS ENSEMBLE (I bis ENS) | 0,8–0,9 % |
 | TAPE 24 / TUBE DRIVE | 0,8 % |
 | PROGRAM EQ | 0,3 % |
+| PITCH TUNE | 1,1 % |
 | TAPE ECHO | 0,4 % |
 | PLATE · SPRING | 2,7–2,9 % |
 

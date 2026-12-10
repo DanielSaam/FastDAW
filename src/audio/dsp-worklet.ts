@@ -1,5 +1,5 @@
 // AudioWorklet mit Bus-Kompressor und Limiter der Master-Sektion, den Dynamik-Modulen des
-// FX-Racks (OPTO, FET, DE-ESSER, GATE) und dem Kanalzug der Spuren (EQ + Kompressor, stripdsp.ts).
+// FX-Racks (OPTO, FET, DE-ESSER, GATE, PITCH TUNE) und dem Kanalzug der Spuren (EQ + Kompressor, stripdsp.ts).
 // Vite bündelt diese Datei samt masterdsp.ts, fxdsp.ts und stripdsp.ts zu einem eigenen Skript
 // (siehe masterchain.ts, Import mit ?worker&url).
 //
@@ -9,6 +9,7 @@
 import { BusCompDsp, LimiterDsp } from './masterdsp';
 import { ChannelStripDsp } from './stripdsp';
 import { DeEsserDsp, FetDsp, GateDsp, OptoDsp } from './fxdsp';
+import { PitchTuneDsp } from './tunedsp';
 
 declare const sampleRate: number;
 declare function registerProcessor(name: string, ctor: unknown): void;
@@ -18,7 +19,7 @@ declare class AudioWorkletProcessor {
 }
 
 interface Options<P> {
-  processorOptions: { params: P; report: boolean };
+  processorOptions: { params: P; report: boolean; readout?: 'max' | 'last' };
 }
 
 interface Dsp<P> {
@@ -31,6 +32,7 @@ function makeProcessor<P>(create: () => Dsp<P>) {
   return class extends AudioWorkletProcessor {
     private dsp: Dsp<P>;
     private report: boolean;
+    private last: boolean;
     private idle = true;
     private gr = 0;
     private count = 0;
@@ -44,6 +46,7 @@ function makeProcessor<P>(create: () => Dsp<P>) {
       this.dsp.set(options.processorOptions.params);
       this.dsp.reset();
       this.report = options.processorOptions.report;
+      this.last = options.processorOptions.readout === 'last';
       this.port.onmessage = (e: MessageEvent<P | null>) => {
         if (e.data === null) this.alive = false;
         else this.dsp.set(e.data);
@@ -70,7 +73,7 @@ function makeProcessor<P>(create: () => Dsp<P>) {
       if (r !== l) r.set(inp[1] ?? inp[0]);
       const gr = this.dsp.process(l, r, l.length);
       if (this.report) {
-        if (gr > this.gr) this.gr = gr;
+        if (this.last || gr > this.gr) this.gr = gr;
         this.count += l.length;
         if (this.count >= this.every) {
           this.port.postMessage(this.gr);
@@ -88,5 +91,6 @@ registerProcessor('bus-limiter', makeProcessor(() => new LimiterDsp(sampleRate))
 registerProcessor('fx-opto', makeProcessor(() => new OptoDsp(sampleRate)));
 registerProcessor('fx-fet', makeProcessor(() => new FetDsp(sampleRate)));
 registerProcessor('fx-deess', makeProcessor(() => new DeEsserDsp(sampleRate)));
+registerProcessor('fx-tune', makeProcessor(() => new PitchTuneDsp(sampleRate)));
 registerProcessor('fx-gate', makeProcessor(() => new GateDsp(sampleRate)));
 registerProcessor('ch-strip', makeProcessor(() => new ChannelStripDsp(sampleRate)));

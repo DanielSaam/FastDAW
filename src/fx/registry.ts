@@ -13,15 +13,16 @@ import { FET } from './fet';
 import { DEESSER } from './deesser';
 import { CHORUS } from './chorus';
 import { GATE } from './gate';
+import { TUNE } from './tune';
 
 export type { FxCategory, FxDef, FxParamDef, FxUnit } from './types';
 
-export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, TAPE, TUBE, PROGEQ, CHORUS, REVERB, ECHO];
+export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, TAPE, TUBE, PROGEQ, TUNE, CHORUS, REVERB, ECHO];
 
 /** Spalten der Auswahlliste, in dieser Reihenfolge */
 export const FX_CATEGORIES: readonly { id: FxCategory; label: string }[] = [
   { id: 'dyn', label: 'DYNAMIK' },
-  { id: 'color', label: 'EQ & SÄTTIGUNG' },
+  { id: 'color', label: 'EQ, SÄTTIGUNG & TUNE' },
   { id: 'space', label: 'MODULATION & RAUM' },
 ];
 
