@@ -13,6 +13,7 @@ import { replaceRange } from '../../clips';
 import { type Clip, type Project, type Track, busChain, dbToGain } from '../../model';
 import type { Range } from '../../timeline';
 import { type AudioStatus, type MeterValues, type MixSpec, type ParamSpec, type PollResult, native, parseTake } from './bridge';
+import { nativeStrip } from './strip';
 
 /** Ersetzt einen AnalyserNode für die Meter der Oberfläche (readPeak, VU-RMS) */
 class NativeMeter {
@@ -80,6 +81,10 @@ export class NativeEngine extends AudioEngine {
   private chain: Promise<unknown> = Promise.resolve();
   private lastClipKey = '';
   private lastParams = '';
+  /** Zuletzt gesendeter Kanalzug je Spur (JSON) */
+  private lastStrips = new Map<string, string>();
+  /** Pegelreduktion je Spur aus der letzten Abfrage (dB) */
+  private reductions = new Map<string, number>();
   private spec: MixSpec | null = null;
   private syncQueued = false;
 
@@ -216,6 +221,7 @@ export class NativeEngine extends AudioEngine {
           id: t.id,
           stereo: t.stereo,
           ...this.levels(p, t, pos),
+          strip: nativeStrip(t.eq, t.comp),
           clips: clips.map((c) => {
             const f = fades.get(c.id)!;
             return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
@@ -274,20 +280,29 @@ export class NativeEngine extends AudioEngine {
     const key = clipKey(spec);
     const params: ParamSpec[] = spec.tracks.map((t) => ({ id: t.id, gain: t.gain, pan: t.pan }));
     const paramKey = JSON.stringify([params, spec.masterGain]);
+    const strips = new Map(spec.tracks.map((t) => [t.id, JSON.stringify(t.strip)]));
     if (key !== this.lastClipKey) {
       this.lastClipKey = key;
       this.lastParams = paramKey;
+      this.lastStrips = strips;
       const ids = new Set(spec.tracks.flatMap((t) => t.clips.map((c) => c.buffer)));
       return this.queue(async () => {
         await this.ensureUploaded(ids);
         await native.mix(spec);
       });
     }
+    const jobs: Promise<void>[] = [];
+    // EQ/Kompressor-Regler: nur die geänderten Kanalzüge, der Mix (und der Filterzustand) bleibt
+    const changed = spec.tracks.filter((t) => this.lastStrips.get(t.id) !== strips.get(t.id));
+    if (changed.length) {
+      this.lastStrips = strips;
+      jobs.push(this.queue(() => native.strips(changed.map((t) => ({ id: t.id, strip: t.strip })))));
+    }
     if (paramKey !== this.lastParams) {
       this.lastParams = paramKey;
-      return this.queue(() => native.params(params, spec.masterGain));
+      jobs.push(this.queue(() => native.params(params, spec.masterGain)));
     }
-    return Promise.resolve();
+    return Promise.all(jobs).then(() => {});
   }
 
   // ---------- Transport ----------
@@ -408,6 +423,7 @@ export class NativeEngine extends AudioEngine {
       const t = this.spec?.tracks.find((x) => x.id === id);
       if (t) set(this.fake(id, t.stereo ? 2 : 1), v);
     }
+    this.reductions = new Map(Object.entries(r.gr));
     set(this.masterFake, r.master);
     set(this.inputFake, r.input);
     if (this._nplaying && r.playing) {
@@ -420,6 +436,12 @@ export class NativeEngine extends AudioEngine {
     }
     if (r.error && r.error !== this.lastError && (this._nplaying || this._nrecording)) this.onInterrupt?.(`Audiotreiber: ${r.error}`);
     this.lastError = r.error;
+  }
+
+  /** Pegelreduktion des Kanal-Kompressors (dB), gemessen in der nativen Engine */
+  override gainReduction(trackId: string): number {
+    const t = this.project_?.tracks.find((x) => x.id === trackId);
+    return t?.comp.on ? (this.reductions.get(trackId) ?? 0) : 0;
   }
 
   private pollLoop(): void {

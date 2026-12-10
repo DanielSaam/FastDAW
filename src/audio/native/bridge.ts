@@ -1,6 +1,7 @@
 // Verbindung zur nativen Audio-Engine der Desktop-App (src-tauri/). Im Browser gibt es sie nicht:
 // isDesktop() ist dann false und keiner der Befehle wird aufgerufen.
 import { invoke, isTauri } from '@tauri-apps/api/core';
+import type { NativeStrip } from './strip';
 
 /** Läuft die Oberfläche in der Desktop-App (Tauri)? */
 export function isDesktop(): boolean {
@@ -60,6 +61,8 @@ export interface PollResult {
   playing: boolean;
   pos: number;
   meters: Record<string, MeterValues>;
+  /** Größte Pegelreduktion des Kanal-Kompressors je Spur (dB) seit der letzten Abfrage */
+  gr: Record<string, number>;
   master: MeterValues;
   input: MeterValues;
   xruns: number;
@@ -86,6 +89,7 @@ export interface TrackSpec {
   pan: number;
   stereo: boolean;
   clips: ClipSpec[];
+  strip: NativeStrip;
 }
 
 export interface MixSpec {
@@ -114,6 +118,7 @@ export const native = {
   dropBuffers: (keep: string[]) => invoke<void>('engine_drop_buffers', { keep }),
   mix: (spec: MixSpec) => invoke<void>('engine_mix', { spec }),
   params: (params: ParamSpec[], masterGain: number) => invoke<void>('engine_params', { params, masterGain }),
+  strips: (strips: { id: string; strip: NativeStrip }[]) => invoke<void>('engine_strips', { strips }),
   play: (from: number, loop: { start: number; end: number } | null) => invoke<void>('engine_play', { from, loopStart: loop?.start ?? null, loopEnd: loop?.end ?? null }),
   stop: () => invoke<void>('engine_stop'),
   metronome: (on: boolean, bpm: number, beats: number, countInUntil: number | null) => invoke<void>('engine_metronome', { on, bpm, beats, countInUntil }),

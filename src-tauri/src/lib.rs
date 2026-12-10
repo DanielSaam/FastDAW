@@ -5,7 +5,7 @@ mod audio;
 
 use std::path::PathBuf;
 
-use audio::engine::{AudioConfig, AudioStatus, EngineHandle, HostInfo, MixSpec, ParamSpec, Poll};
+use audio::engine::{AudioConfig, AudioStatus, EngineHandle, HostInfo, MixSpec, ParamSpec, Poll, StripUpdate};
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{Manager, State};
 
@@ -68,6 +68,11 @@ fn engine_drop_buffers(app: State<'_, App>, keep: Vec<String>) -> Result<(), Str
 #[tauri::command(async)]
 fn engine_mix(app: State<'_, App>, spec: MixSpec) -> Result<(), String> {
     app.engine.call(move |e| e.set_mix(spec))
+}
+
+#[tauri::command(async)]
+fn engine_strips(app: State<'_, App>, strips: Vec<StripUpdate>) -> Result<(), String> {
+    app.engine.call(move |e| e.set_strips(strips))
 }
 
 #[tauri::command(async)]
@@ -137,6 +142,7 @@ pub fn run() {
             engine_drop_buffers,
             engine_mix,
             engine_params,
+            engine_strips,
             engine_play,
             engine_stop,
             engine_metronome,
