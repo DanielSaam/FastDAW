@@ -1408,6 +1408,27 @@ export class App {
     } else this.ui.selectedTrackId = track.id;
   }
 
+  /**
+   * Abgebrochener Clip-Drag (z. B. ein zweiter Finger kommt dazu und es wird gezoomt): Clip samt
+   * Edit-Gruppe dorthin zurück, wo er beim Anfassen lag, auch an dieselbe Stelle der Clip-Liste.
+   * moveClip verändert das Modell schon während des Ziehens; ohne dieses Zurücksetzen bliebe der
+   * Clip auf der fremden Spur über einem anderen Clip liegen, ohne Undo-Schritt.
+   */
+  cancelMove(clipId: string, origin: { trackId: string; index: number; start: number }, link?: ClipLink): void {
+    const found = this.findClip(clipId);
+    if (!found) return;
+    const { track, clip } = found;
+    clip.start = origin.start;
+    for (const l of link?.clips ?? []) l.clip.start = l.from;
+    const home = this.track(origin.trackId);
+    if (home && home !== track) {
+      track.clips = track.clips.filter((c) => c !== clip);
+      home.clips.splice(Math.min(origin.index, home.clips.length), 0, clip);
+    }
+    this.ui.selectedTrackId = home?.id ?? track.id;
+    this.emit(true);
+  }
+
   /** Nach dem Loslassen: andere Clips überschreiben, die vom verschobenen Clip verdeckt werden. */
   commitMove(clipId: string, link?: ClipLink): void {
     const found = this.findClip(clipId);
