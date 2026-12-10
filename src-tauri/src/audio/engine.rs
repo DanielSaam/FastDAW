@@ -1,0 +1,1208 @@
+//! Native Audio-Engine: Geräte, Streams und die Verbindung zwischen Steuer-Thread und Audio-Thread.
+//!
+//! Aufbau:
+//! - Ein eigener Steuer-Thread besitzt alle cpal-Streams (nicht jeder Stream ist `Send`) und
+//!   bekommt Aufträge über einen Kanal (`EngineHandle::call`).
+//! - Der Ausgabe-Callback (Echtzeit) besitzt den Mix. Neuer Mix, Start, Stop und Metronom kommen
+//!   über einen sperrfreien Ring (rtrb); den alten Mix schickt er zum Abräumen zurück.
+//! - Fader, Pan und Mute sind Atomics in `TrackParams`: Regler wirken ohne neuen Mix.
+//! - Der Eingangs-Callback schreibt Pegel und bei Aufnahme die Samples in einen zweiten Ring,
+//!   den ein Hilfs-Thread leert.
+
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::Duration;
+
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+#[cfg(target_os = "windows")]
+use cpal::HostId;
+use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
+use serde::{Deserialize, Serialize};
+
+use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, MAX_BLOCK};
+
+// ---------------------------------------------------------------------------------------------
+// Einstellungen und Beschreibung für die Oberfläche
+// ---------------------------------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AudioConfig {
+    /// Treiber-Schnittstelle ("ASIO", "WASAPI", "PipeWire", "JACK", "ALSA"), None = automatisch
+    pub host: Option<String>,
+    pub output: Option<String>,
+    pub input: Option<String>,
+    pub sample_rate: Option<u32>,
+    /// Puffer in Samples, None = Treiber-Standard
+    pub buffer: Option<u32>,
+    /// Erster Ausgangskanal (0 = Ausgang 1/2)
+    pub out_channel: u16,
+    /// Erster Eingangskanal (0 = Eingang 1)
+    pub in_channel: u16,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    pub id: String,
+    pub name: String,
+    pub channels: u16,
+    pub rates: Vec<u32>,
+    pub buffer_min: Option<u32>,
+    pub buffer_max: Option<u32>,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct HostInfo {
+    pub name: String,
+    pub outputs: Vec<DeviceInfo>,
+    pub inputs: Vec<DeviceInfo>,
+}
+
+#[derive(Serialize, Clone, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct AudioStatus {
+    pub running: bool,
+    pub host: String,
+    pub output: String,
+    pub input: String,
+    pub sample_rate: u32,
+    /// Eingestellte Puffergröße (None = vom Treiber bestimmt)
+    pub buffer: Option<u32>,
+    /// Tatsächlich gemeldete Blockgröße im Callback
+    pub block: u32,
+    pub out_channels: u16,
+    pub in_channels: u16,
+    pub out_latency_ms: f64,
+    pub in_latency_ms: f64,
+    pub xruns: u32,
+    pub error: Option<String>,
+    pub config: AudioConfig,
+}
+
+// ---------------------------------------------------------------------------------------------
+// Gemeinsamer Zustand Steuer-Thread <-> Audio-Threads
+// ---------------------------------------------------------------------------------------------
+
+pub struct Shared {
+    pub playing: AtomicBool,
+    /// Nächstes zu rechnendes Sample der Zeitleiste
+    pub render_pos: AtomicI64,
+    // Schnappschuss des letzten Ausgabeblocks (Seqlock): Zeitleisten-Sample, das zum Zeitpunkt
+    // play_ns aus dem Wandler kommt
+    seq: AtomicU32,
+    snap_pos: AtomicI64,
+    snap_ns: AtomicU64,
+    snap_playing: AtomicBool,
+    pub out_latency_ns: AtomicU64,
+    pub in_latency_ns: AtomicU64,
+    pub block: AtomicU32,
+    pub master_gain: AtomicF32,
+    pub master: Meter,
+    pub input: Meter,
+    pub xruns: AtomicU32,
+    pub recording: AtomicBool,
+    /// Zeitleisten-Sample des ersten aufgenommenen Samples (i64::MIN = noch keins)
+    pub rec_first: AtomicI64,
+    pub rec_overflow: AtomicU32,
+    pub error: Mutex<Option<String>>,
+}
+
+impl Shared {
+    fn new() -> Self {
+        Self {
+            playing: AtomicBool::new(false),
+            render_pos: AtomicI64::new(0),
+            seq: AtomicU32::new(0),
+            snap_pos: AtomicI64::new(0),
+            snap_ns: AtomicU64::new(0),
+            snap_playing: AtomicBool::new(false),
+            out_latency_ns: AtomicU64::new(0),
+            in_latency_ns: AtomicU64::new(0),
+            block: AtomicU32::new(0),
+            master_gain: AtomicF32::new(1.0),
+            master: Meter::default(),
+            input: Meter::default(),
+            xruns: AtomicU32::new(0),
+            recording: AtomicBool::new(false),
+            rec_first: AtomicI64::new(i64::MIN),
+            rec_overflow: AtomicU32::new(0),
+            error: Mutex::new(None),
+        }
+    }
+
+    fn write_snapshot(&self, pos: i64, ns: u64, playing: bool) {
+        let s = self.seq.load(Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(1), Ordering::Release);
+        self.snap_pos.store(pos, Ordering::Relaxed);
+        self.snap_ns.store(ns, Ordering::Relaxed);
+        self.snap_playing.store(playing, Ordering::Relaxed);
+        self.seq.store(s.wrapping_add(2), Ordering::Release);
+    }
+
+    fn read_snapshot(&self) -> Option<(i64, u64, bool)> {
+        for _ in 0..4 {
+            let a = self.seq.load(Ordering::Acquire);
+            if a & 1 == 1 {
+                continue;
+            }
+            let v = (
+                self.snap_pos.load(Ordering::Relaxed),
+                self.snap_ns.load(Ordering::Relaxed),
+                self.snap_playing.load(Ordering::Relaxed),
+            );
+            if self.seq.load(Ordering::Acquire) == a {
+                return Some(v);
+            }
+        }
+        None
+    }
+}
+
+enum Cmd {
+    SetMix(Box<Mix>),
+    Play { from: i64, lp: Option<(i64, i64)> },
+    Stop,
+    Metronome(Metro),
+}
+
+#[derive(Clone, Copy, Default)]
+struct Metro {
+    on: bool,
+    bpm: f64,
+    beats: u32,
+    /// Vorzähler: bis zu diesem Sample klicken, auch wenn das Metronom aus ist
+    count_in_until: Option<i64>,
+}
+
+fn nanos(i: cpal::StreamInstant) -> u64 {
+    i.as_nanos() as u64
+}
+
+// ---------------------------------------------------------------------------------------------
+// Ausgabe-Callback
+// ---------------------------------------------------------------------------------------------
+
+struct OutState {
+    cmds: rtrb::Consumer<Cmd>,
+    garbage: rtrb::Producer<Box<Mix>>,
+    mix: Box<Mix>,
+    shared: Arc<Shared>,
+    pos: i64,
+    playing: bool,
+    lp: Option<(i64, i64)>,
+    metro: Metro,
+    click: Click,
+    bus: [Vec<f32>; 2],
+    channels: usize,
+    first_out: usize,
+    sr: f64,
+}
+
+impl OutState {
+    fn commands(&mut self) {
+        while let Ok(cmd) = self.cmds.pop() {
+            match cmd {
+                Cmd::SetMix(mut m) => {
+                    m.inherit(&self.mix);
+                    let old = std::mem::replace(&mut self.mix, m);
+                    // Freigeben darf nur der Steuer-Thread; ist sein Ring voll, lieber ein Leck
+                    if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {
+                        std::mem::forget(old);
+                    }
+                }
+                Cmd::Play { from, lp } => {
+                    self.pos = from;
+                    self.lp = lp.filter(|(s, e)| e > s && from < *e);
+                    self.playing = true;
+                }
+                Cmd::Stop => {
+                    self.playing = false;
+                    self.lp = None;
+                }
+                Cmd::Metronome(m) => self.metro = m,
+            }
+        }
+    }
+
+    fn process<T: SizedSample + FromSample<f32>>(&mut self, data: &mut [T], info: &cpal::OutputCallbackInfo) {
+        self.commands();
+        let ts = info.timestamp();
+        let lat = nanos(ts.playback).saturating_sub(nanos(ts.callback));
+        self.shared.out_latency_ns.store(lat, Ordering::Relaxed);
+        let ch = self.channels.max(1);
+        let frames = data.len() / ch;
+        self.shared.block.store(frames as u32, Ordering::Relaxed);
+        self.shared.playing.store(self.playing, Ordering::Relaxed);
+        self.shared.write_snapshot(self.pos, nanos(ts.playback), self.playing);
+        let master = self.shared.master_gain.load();
+        let mut done = 0;
+        while done < frames {
+            let mut n = (frames - done).min(MAX_BLOCK);
+            if let (true, Some((_, end))) = (self.playing, self.lp) {
+                if self.pos < end {
+                    n = n.min((end - self.pos) as usize);
+                }
+            }
+            let [l, r] = &mut self.bus;
+            let l = &mut l[..n];
+            let r = &mut r[..n];
+            l.fill(0.0);
+            r.fill(0.0);
+            self.mix.render(self.pos, n, self.playing, l, r);
+            for v in l.iter_mut() {
+                *v *= master;
+            }
+            for v in r.iter_mut() {
+                *v *= master;
+            }
+            self.shared.master.l.add(l);
+            self.shared.master.r.add(r);
+            // Metronom am Master vorbei (wie im Browser)
+            self.metronome(n);
+            let out = &mut data[done * ch..(done + n) * ch];
+            let first = self.first_out.min(ch.saturating_sub(1));
+            for (i, frame) in out.chunks_mut(ch).enumerate() {
+                for s in frame.iter_mut() {
+                    *s = T::from_sample(0.0f32);
+                }
+                let (a, b) = (self.bus[0][i], self.bus[1][i]);
+                if ch == 1 {
+                    frame[0] = T::from_sample(0.5 * (a + b));
+                } else {
+                    let f = first.min(ch - 2);
+                    frame[f] = T::from_sample(a);
+                    frame[f + 1] = T::from_sample(b);
+                }
+            }
+            if self.playing {
+                self.pos += n as i64;
+                if let Some((start, end)) = self.lp {
+                    if self.pos >= end {
+                        self.pos = start;
+                    }
+                }
+            }
+            done += n;
+        }
+        self.shared.render_pos.store(self.pos, Ordering::Relaxed);
+    }
+
+    /// Klicks im aktuellen Block auslösen und dazumischen
+    fn metronome(&mut self, n: usize) {
+        let m = self.metro;
+        let active = self.playing && m.bpm > 0.0 && (m.on || m.count_in_until.is_some_and(|u| self.pos < u));
+        let mut hits = [(usize::MAX, false); 4];
+        if active {
+            let beat = self.sr * 60.0 / m.bpm;
+            let mut k = (self.pos as f64 / beat).ceil() as i64;
+            let mut h = 0;
+            while h < hits.len() {
+                let at = (k as f64 * beat).round() as i64;
+                if at >= self.pos + n as i64 {
+                    break;
+                }
+                if at >= self.pos && (m.on || m.count_in_until.is_some_and(|u| at < u)) {
+                    hits[h] = ((at - self.pos) as usize, k.rem_euclid(m.beats.max(1) as i64) == 0);
+                    h += 1;
+                }
+                k += 1;
+            }
+        }
+        let sr = self.sr as f32;
+        let mut next = 0;
+        for i in 0..n {
+            if next < hits.len() && hits[next].0 == i {
+                self.click.trigger(hits[next].1, sr);
+                next += 1;
+            }
+            let c = self.click.next();
+            if c != 0.0 {
+                self.bus[0][i] += c;
+                self.bus[1][i] += c;
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Eingangs-Callback
+// ---------------------------------------------------------------------------------------------
+
+struct InState {
+    ring: rtrb::Producer<f32>,
+    shared: Arc<Shared>,
+    channels: usize,
+    first: usize,
+    count: usize,
+    sr: f64,
+    started: bool,
+    scratch: Vec<f32>,
+}
+
+impl InState {
+    fn process<T: SizedSample>(&mut self, data: &[T], info: &cpal::InputCallbackInfo)
+    where
+        f32: FromSample<T>,
+    {
+        let ts = info.timestamp();
+        self.shared
+            .in_latency_ns
+            .store(nanos(ts.callback).saturating_sub(nanos(ts.capture)), Ordering::Relaxed);
+        let ch = self.channels.max(1);
+        let frames = data.len() / ch;
+        let first = self.first.min(ch - 1);
+        let count = self.count.min(ch - first).max(1);
+        // Pegel der gewählten Eingänge
+        for c in 0..count {
+            let mut done = 0;
+            while done < frames {
+                let n = (frames - done).min(self.scratch.len());
+                for i in 0..n {
+                    self.scratch[i] = f32::from_sample(data[(done + i) * ch + first + c]);
+                }
+                let side = if c == 0 { &self.shared.input.l } else { &self.shared.input.r };
+                side.add(&self.scratch[..n]);
+                done += n;
+            }
+        }
+        if !self.shared.recording.load(Ordering::Acquire) {
+            self.started = false;
+            return;
+        }
+        if !self.started {
+            // Erst aufnehmen, wenn die Wiedergabe wirklich läuft: dann ist bekannt, welches Sample
+            // der Zeitleiste gerade zu hören ist, als dieser Block aufgenommen wurde
+            let Some((pos, play_ns, playing)) = self.shared.read_snapshot() else { return };
+            if !playing {
+                return;
+            }
+            let dt = nanos(ts.capture) as i128 - play_ns as i128;
+            let mut first_pos = pos + (dt * self.sr as i128 / 1_000_000_000) as i64;
+            // Uhren passen nicht zusammen (sollte nicht vorkommen): grob über die Blockposition
+            if dt.abs() > 2_000_000_000 {
+                first_pos = self.shared.render_pos.load(Ordering::Relaxed);
+            }
+            self.shared.rec_first.store(first_pos, Ordering::Release);
+            self.started = true;
+        }
+        for f in 0..frames {
+            if self.ring.slots() < count {
+                self.shared.rec_overflow.fetch_add(1, Ordering::Relaxed);
+                break;
+            }
+            for c in 0..count {
+                let _ = self.ring.push(f32::from_sample(data[f * ch + first + c]));
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Steuer-Thread
+// ---------------------------------------------------------------------------------------------
+
+struct OutputRig {
+    _stream: cpal::Stream,
+    cmds: rtrb::Producer<Cmd>,
+    garbage: rtrb::Consumer<Box<Mix>>,
+    sr: u32,
+    channels: u16,
+    device: cpal::Device,
+}
+
+struct InputRig {
+    _stream: cpal::Stream,
+    channels: u16,
+    /// Kanäle, die aufgenommen werden (1 oder 2)
+    count: u16,
+    ring: Arc<Mutex<rtrb::Consumer<f32>>>,
+    take: Arc<Mutex<Vec<f32>>>,
+    stop: Arc<AtomicBool>,
+    name: String,
+}
+
+fn unity() -> f32 {
+    1.0
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipSpec {
+    pub buffer: String,
+    pub start: f64,
+    pub offset: f64,
+    pub duration: f64,
+    #[serde(default = "unity")]
+    pub gain: f32,
+    #[serde(default)]
+    pub fade_in: f64,
+    #[serde(default)]
+    pub fade_out: f64,
+    #[serde(default)]
+    pub in_shape: String,
+    #[serde(default)]
+    pub out_shape: String,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct TrackSpec {
+    pub id: String,
+    pub gain: f32,
+    pub pan: f32,
+    pub stereo: bool,
+    pub clips: Vec<ClipSpec>,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct MixSpec {
+    pub tracks: Vec<TrackSpec>,
+    pub master_gain: f32,
+}
+
+#[derive(Deserialize, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct ParamSpec {
+    pub id: String,
+    pub gain: f32,
+    pub pan: f32,
+}
+
+#[derive(Serialize, Debug, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct Poll {
+    pub playing: bool,
+    /// Hörbare Position (s): gerechnete Position minus Ausgangslatenz
+    pub pos: f64,
+    /// Je Spur [Spitze L, RMS L, Spitze R, RMS R]
+    pub meters: HashMap<String, [f32; 4]>,
+    pub master: [f32; 4],
+    pub input: [f32; 4],
+    pub xruns: u32,
+    pub recording: bool,
+    pub rec_seconds: f64,
+    pub error: Option<String>,
+}
+
+pub struct Engine {
+    cfg: AudioConfig,
+    shared: Arc<Shared>,
+    out: Option<OutputRig>,
+    input: Option<InputRig>,
+    buffers: HashMap<String, Arc<AudioBuf>>,
+    params: HashMap<String, Arc<TrackParams>>,
+    last_mix: Option<MixSpec>,
+    metro: Metro,
+    host_name: String,
+    error: Option<String>,
+}
+
+fn host_by_name(name: &str) -> Option<cpal::Host> {
+    let id = cpal::available_hosts().into_iter().find(|h| h.name().eq_ignore_ascii_case(name))?;
+    cpal::host_from_id(id).ok()
+}
+
+/// Bevorzugte Schnittstelle: ASIO unter Windows (falls ein Treiber installiert ist), sonst die
+/// Vorgabe des Systems (Linux: PipeWire, sonst ALSA)
+fn default_host() -> cpal::Host {
+    #[cfg(target_os = "windows")]
+    {
+        if let Ok(h) = cpal::host_from_id(HostId::Asio) {
+            if h.output_devices().map(|mut d| d.next().is_some()).unwrap_or(false) {
+                return h;
+            }
+        }
+    }
+    cpal::default_host()
+}
+
+fn device_info(d: &cpal::Device, input: bool) -> Option<DeviceInfo> {
+    let configs: Vec<_> = if input {
+        d.supported_input_configs().ok()?.collect()
+    } else {
+        d.supported_output_configs().ok()?.collect()
+    };
+    if configs.is_empty() {
+        return None;
+    }
+    let channels = configs.iter().map(|c| c.channels()).max().unwrap_or(0);
+    let mut rates: Vec<u32> = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000]
+        .into_iter()
+        .filter(|r| configs.iter().any(|c| c.contains_rate(*r)))
+        .collect();
+    rates.dedup();
+    let (mut bmin, mut bmax) = (None, None);
+    for c in &configs {
+        if let SupportedBufferSize::Range { min, max } = c.buffer_size() {
+            bmin = Some(bmin.map_or(*min, |m: u32| m.min(*min)));
+            bmax = Some(bmax.map_or(*max, |m: u32| m.max(*max)));
+        }
+    }
+    Some(DeviceInfo {
+        id: d.id().map(|i| i.to_string()).unwrap_or_default(),
+        name: d.to_string(),
+        channels,
+        rates,
+        buffer_min: bmin,
+        buffer_max: bmax,
+    })
+}
+
+pub fn list_hosts() -> Vec<HostInfo> {
+    let mut out = vec![];
+    for id in cpal::available_hosts() {
+        let Ok(host) = cpal::host_from_id(id) else { continue };
+        let outputs = host
+            .output_devices()
+            .map(|ds| ds.filter_map(|d| device_info(&d, false)).collect())
+            .unwrap_or_default();
+        let inputs = host
+            .input_devices()
+            .map(|ds| ds.filter_map(|d| device_info(&d, true)).collect())
+            .unwrap_or_default();
+        out.push(HostInfo {
+            name: id.name().to_string(),
+            outputs,
+            inputs,
+        });
+    }
+    out
+}
+
+fn find_device(host: &cpal::Host, id: Option<&str>, input: bool) -> Option<cpal::Device> {
+    if let Some(id) = id {
+        if let Ok(did) = id.parse::<cpal::DeviceId>() {
+            if let Some(d) = host.device_by_id(&did) {
+                return Some(d);
+            }
+        }
+    }
+    if input {
+        host.default_input_device()
+    } else {
+        host.default_output_device()
+    }
+}
+
+/// Unterstützte Konfiguration mit Wunsch-Samplerate wählen; Formate nach Güte (f32 zuerst)
+fn pick_config(
+    configs: Vec<cpal::SupportedStreamConfigRange>,
+    default: Option<cpal::SupportedStreamConfig>,
+    rate: Option<u32>,
+) -> Option<(cpal::SupportedStreamConfig, SupportedBufferSize)> {
+    let rate = rate.or(default.as_ref().map(|d| d.sample_rate()))?;
+    let rank = |f: SampleFormat| match f {
+        SampleFormat::F32 => 0,
+        SampleFormat::I32 => 1,
+        SampleFormat::I24 => 2,
+        SampleFormat::I16 => 3,
+        _ => 9,
+    };
+    let want_ch = default.as_ref().map(|d| d.channels());
+    let mut cands: Vec<_> = configs.into_iter().filter(|c| c.contains_rate(rate) && rank(c.sample_format()) < 9).collect();
+    cands.sort_by_key(|c| {
+        (
+            rank(c.sample_format()),
+            if Some(c.channels()) == want_ch { 0 } else { 1 },
+            std::cmp::Reverse(c.channels()),
+        )
+    });
+    let c = cands.into_iter().next()?;
+    let bs = *c.buffer_size();
+    Some((c.with_sample_rate(rate), bs))
+}
+
+fn buffer_for(want: Option<u32>, range: SupportedBufferSize) -> cpal::BufferSize {
+    match (want, range) {
+        (Some(n), SupportedBufferSize::Range { min, max }) => cpal::BufferSize::Fixed(n.clamp(min, max)),
+        (Some(n), SupportedBufferSize::Unknown) => cpal::BufferSize::Fixed(n),
+        _ => cpal::BufferSize::Default,
+    }
+}
+
+impl Engine {
+    fn new(cfg: AudioConfig) -> Self {
+        let mut e = Self {
+            cfg,
+            shared: Arc::new(Shared::new()),
+            out: None,
+            input: None,
+            buffers: HashMap::new(),
+            params: HashMap::new(),
+            last_mix: None,
+            metro: Metro::default(),
+            host_name: String::new(),
+            error: None,
+        };
+        e.restart();
+        e
+    }
+
+    fn host(&self) -> cpal::Host {
+        self.cfg.host.as_deref().and_then(host_by_name).unwrap_or_else(default_host)
+    }
+
+    /// Streams nach den Einstellungen (neu) aufbauen
+    fn restart(&mut self) {
+        let was_input = self.input.as_ref().map(|i| i.count);
+        self.close_input();
+        self.out = None;
+        self.shared = Arc::new(Shared::new());
+        self.error = None;
+        match self.open_output() {
+            Ok(rig) => self.out = Some(rig),
+            Err(e) => self.error = Some(e),
+        }
+        // Mix und Metronom wieder einspielen
+        if let Some(spec) = self.last_mix.take() {
+            self.set_mix(spec);
+        }
+        let m = self.metro;
+        self.send(Cmd::Metronome(m));
+        if let Some(n) = was_input {
+            if let Err(e) = self.open_input(n) {
+                self.error = Some(e);
+            }
+        }
+    }
+
+    fn open_output(&mut self) -> Result<OutputRig, String> {
+        let host = self.host();
+        self.host_name = host.id().name().to_string();
+        let device = find_device(&host, self.cfg.output.as_deref(), false).ok_or("Kein Ausgabegerät gefunden")?;
+        let configs = device.supported_output_configs().map_err(|e| e.to_string())?.collect();
+        let (sc, range) = pick_config(configs, device.default_output_config().ok(), self.cfg.sample_rate)
+            .or_else(|| pick_config(device.supported_output_configs().ok()?.collect(), device.default_output_config().ok(), None))
+            .ok_or("Keine passende Ausgabe-Konfiguration")?;
+        let config = StreamConfig {
+            channels: sc.channels(),
+            sample_rate: sc.sample_rate(),
+            buffer_size: buffer_for(self.cfg.buffer, range),
+        };
+        let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(256);
+        let (gb_tx, gb_rx) = rtrb::RingBuffer::new(256);
+        let state = OutState {
+            cmds: cmd_rx,
+            garbage: gb_tx,
+            mix: Box::new(Mix::new(vec![])),
+            shared: self.shared.clone(),
+            pos: 0,
+            playing: false,
+            lp: None,
+            metro: Metro::default(),
+            click: Click::idle(),
+            bus: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
+            channels: config.channels as usize,
+            first_out: self.cfg.out_channel as usize,
+            sr: config.sample_rate as f64,
+        };
+        let shared = self.shared.clone();
+        let err = move |e: cpal::Error| {
+            if e.kind() == cpal::ErrorKind::Xrun {
+                shared.xruns.fetch_add(1, Ordering::Relaxed);
+            } else if let Ok(mut g) = shared.error.lock() {
+                *g = Some(e.to_string());
+            }
+        };
+        macro_rules! build {
+            ($t:ty) => {{
+                let mut st = state;
+                device.build_output_stream::<$t, _, _>(config, move |d: &mut [$t], info| st.process(d, info), err, Some(Duration::from_secs(5)))
+            }};
+        }
+        let stream = match sc.sample_format() {
+            SampleFormat::F32 => build!(f32),
+            SampleFormat::I32 => build!(i32),
+            SampleFormat::I24 => build!(cpal::I24),
+            SampleFormat::I16 => build!(i16),
+            f => return Err(format!("Sample-Format {f} wird nicht unterstützt")),
+        }
+        .map_err(|e| format!("Ausgabe lässt sich nicht öffnen: {e}"))?;
+        stream.play().map_err(|e| e.to_string())?;
+        Ok(OutputRig {
+            _stream: stream,
+            cmds: cmd_tx,
+            garbage: gb_rx,
+            sr: config.sample_rate,
+            channels: config.channels,
+            device,
+        })
+    }
+
+    fn open_input(&mut self, count: u16) -> Result<(), String> {
+        let Some(out) = &self.out else { return Err("Keine Ausgabe aktiv".into()) };
+        let sr = out.sr;
+        let host = self.host();
+        // ASIO: Ein- und Ausgang sind dasselbe Gerät
+        let device = match &self.cfg.input {
+            Some(id) => find_device(&host, Some(id), true),
+            None if host.id().name() == "ASIO" => Some(out.device.clone()),
+            None => host.default_input_device(),
+        }
+        .ok_or("Kein Eingangsgerät gefunden")?;
+        let configs = device.supported_input_configs().map_err(|e| e.to_string())?.collect();
+        let (sc, range) = pick_config(configs, device.default_input_config().ok(), Some(sr)).ok_or(format!("Eingang kann nicht mit {sr} Hz laufen"))?;
+        let config = StreamConfig {
+            channels: sc.channels(),
+            sample_rate: sr,
+            buffer_size: buffer_for(self.cfg.buffer, range),
+        };
+        // 4 s Puffer zwischen Audio-Thread und Hilfs-Thread
+        let (tx, rx) = rtrb::RingBuffer::new(sr as usize * 4 * 2);
+        let first = (self.cfg.in_channel as usize).min(config.channels as usize - 1);
+        let count = if count == 2 && config.channels as usize - first >= 2 { 2 } else { 1 };
+        let state = InState {
+            ring: tx,
+            shared: self.shared.clone(),
+            channels: config.channels as usize,
+            first,
+            count,
+            sr: sr as f64,
+            started: false,
+            scratch: vec![0.0; 1024],
+        };
+        let shared = self.shared.clone();
+        let err = move |e: cpal::Error| {
+            if e.kind() == cpal::ErrorKind::Xrun {
+                shared.xruns.fetch_add(1, Ordering::Relaxed);
+            } else if let Ok(mut g) = shared.error.lock() {
+                *g = Some(format!("Eingang: {e}"));
+            }
+        };
+        macro_rules! build {
+            ($t:ty) => {{
+                let mut st = state;
+                device.build_input_stream::<$t, _, _>(config, move |d: &[$t], info| st.process(d, info), err, Some(Duration::from_secs(5)))
+            }};
+        }
+        let stream = match sc.sample_format() {
+            SampleFormat::F32 => build!(f32),
+            SampleFormat::I32 => build!(i32),
+            SampleFormat::I24 => build!(cpal::I24),
+            SampleFormat::I16 => build!(i16),
+            f => return Err(format!("Sample-Format {f} wird nicht unterstützt")),
+        }
+        .map_err(|e| format!("Eingang lässt sich nicht öffnen: {e}"))?;
+        stream.play().map_err(|e| e.to_string())?;
+        let ring = Arc::new(Mutex::new(rx));
+        let take = Arc::new(Mutex::new(Vec::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            // Hilfs-Thread: leert den Ring, damit er auch bei ruckelnder Oberfläche nie überläuft
+            let (ring, take, stop, shared) = (ring.clone(), take.clone(), stop.clone(), self.shared.clone());
+            thread::Builder::new()
+                .name("fastdaw-rec".into())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        drain(&ring, &take, &shared);
+                        thread::sleep(Duration::from_millis(10));
+                    }
+                })
+                .map_err(|e| e.to_string())?;
+        }
+        self.input = Some(InputRig {
+            _stream: stream,
+            channels: config.channels,
+            count: count as u16,
+            ring,
+            take,
+            stop,
+            name: device.to_string(),
+        });
+        Ok(())
+    }
+
+    fn close_input(&mut self) {
+        if let Some(i) = self.input.take() {
+            i.stop.store(true, Ordering::Relaxed);
+        }
+        self.shared.recording.store(false, Ordering::Release);
+    }
+
+    fn send(&mut self, cmd: Cmd) {
+        if let Some(out) = &mut self.out {
+            let _ = out.cmds.push(cmd);
+        }
+    }
+
+    fn collect_garbage(&mut self) {
+        if let Some(out) = &mut self.out {
+            while out.garbage.pop().is_ok() {}
+        }
+    }
+
+    fn sr(&self) -> f64 {
+        self.out.as_ref().map_or(48_000.0, |o| o.sr as f64)
+    }
+
+    pub fn status(&self) -> AudioStatus {
+        let s = &self.shared;
+        let err = self.error.clone().or_else(|| s.error.lock().ok().and_then(|g| g.clone()));
+        AudioStatus {
+            running: self.out.is_some(),
+            host: self.host_name.clone(),
+            output: self.out.as_ref().map(|o| o.device.to_string()).unwrap_or_default(),
+            input: self.input.as_ref().map(|i| i.name.clone()).unwrap_or_default(),
+            sample_rate: self.out.as_ref().map_or(0, |o| o.sr),
+            buffer: self.cfg.buffer,
+            block: s.block.load(Ordering::Relaxed),
+            out_channels: self.out.as_ref().map_or(0, |o| o.channels),
+            in_channels: self.input.as_ref().map_or(0, |i| i.channels),
+            out_latency_ms: s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e6,
+            in_latency_ms: s.in_latency_ns.load(Ordering::Relaxed) as f64 / 1e6,
+            xruns: s.xruns.load(Ordering::Relaxed),
+            error: err,
+            config: self.cfg.clone(),
+        }
+    }
+
+    pub fn configure(&mut self, cfg: AudioConfig) -> AudioStatus {
+        self.cfg = cfg;
+        self.restart();
+        self.status()
+    }
+
+    pub fn upload(&mut self, id: String, channels: usize, data: &[u8]) -> Result<(), String> {
+        if channels == 0 || channels > 2 {
+            return Err("1 oder 2 Kanäle".into());
+        }
+        let samples: Vec<f32> = data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let frames = samples.len() / channels;
+        let chans = (0..channels).map(|c| samples[c * frames..(c + 1) * frames].to_vec()).collect();
+        self.buffers.insert(id, Arc::new(AudioBuf { channels: chans, frames }));
+        Ok(())
+    }
+
+    pub fn buffer_ids(&self) -> Vec<String> {
+        self.buffers.keys().cloned().collect()
+    }
+
+    /// Aufnahmen vergessen, die keine Spur mehr braucht (der Mix hält eigene Referenzen)
+    pub fn drop_buffers(&mut self, keep: Vec<String>) {
+        let keep: std::collections::HashSet<_> = keep.into_iter().collect();
+        self.buffers.retain(|k, _| keep.contains(k));
+    }
+
+    pub fn set_mix(&mut self, spec: MixSpec) {
+        self.collect_garbage();
+        let sr = self.sr();
+        let frames = |s: f64| (s * sr).round() as i64;
+        let mut tracks = vec![];
+        let mut ids = std::collections::HashSet::new();
+        for t in &spec.tracks {
+            ids.insert(t.id.clone());
+            let p = self
+                .params
+                .entry(t.id.clone())
+                .or_insert_with(|| Arc::new(TrackParams::new(t.gain, t.pan)))
+                .clone();
+            p.gain.store(t.gain);
+            p.pan.store(t.pan);
+            let clips = t
+                .clips
+                .iter()
+                .filter_map(|c| {
+                    let buf = self.buffers.get(&c.buffer)?.clone();
+                    Some(ClipPlay {
+                        buf,
+                        start: frames(c.start),
+                        offset: frames(c.offset),
+                        len: frames(c.duration),
+                        gain: c.gain,
+                        fade_in: frames(c.fade_in),
+                        fade_out: frames(c.fade_out),
+                        in_shape: FadeShape::parse(&c.in_shape),
+                        out_shape: FadeShape::parse(&c.out_shape),
+                    })
+                })
+                .collect();
+            tracks.push(TrackMix::new(p, t.stereo, clips));
+        }
+        self.params.retain(|k, _| ids.contains(k));
+        self.shared.master_gain.store(spec.master_gain);
+        self.last_mix = Some(spec);
+        self.send(Cmd::SetMix(Box::new(Mix::new(tracks))));
+    }
+
+    pub fn set_params(&mut self, params: Vec<ParamSpec>, master_gain: f32) {
+        for p in params {
+            if let Some(t) = self.params.get(&p.id) {
+                t.gain.store(p.gain);
+                t.pan.store(p.pan);
+            }
+            // Auch im gemerkten Mix, damit ein Neustart der Streams die Werte behält
+            if let Some(spec) = &mut self.last_mix {
+                if let Some(t) = spec.tracks.iter_mut().find(|t| t.id == p.id) {
+                    t.gain = p.gain;
+                    t.pan = p.pan;
+                }
+            }
+        }
+        self.shared.master_gain.store(master_gain);
+        if let Some(spec) = &mut self.last_mix {
+            spec.master_gain = master_gain;
+        }
+    }
+
+    pub fn play(&mut self, from: f64, lp: Option<(f64, f64)>) {
+        let sr = self.sr();
+        let f = |s: f64| (s * sr).round() as i64;
+        self.send(Cmd::Play {
+            from: f(from),
+            lp: lp.map(|(a, b)| (f(a), f(b))),
+        });
+    }
+
+    pub fn stop(&mut self) {
+        self.shared.recording.store(false, Ordering::Release);
+        self.send(Cmd::Stop);
+    }
+
+    pub fn metronome(&mut self, on: bool, bpm: f64, beats: u32, count_in_until: Option<f64>) {
+        let sr = self.sr();
+        self.metro = Metro {
+            on,
+            bpm,
+            beats,
+            count_in_until: count_in_until.map(|s| (s * sr).round() as i64),
+        };
+        let m = self.metro;
+        self.send(Cmd::Metronome(m));
+    }
+
+    pub fn poll(&mut self) -> Poll {
+        self.collect_garbage();
+        let s = &self.shared;
+        let sr = self.sr();
+        let side = |m: &Meter| {
+            let (pl, rl) = m.l.take();
+            let (pr, rr) = m.r.take();
+            [pl, rl, pr, rr]
+        };
+        let meters = self.params.iter().map(|(id, p)| (id.clone(), side(&p.meter))).collect();
+        let lat = s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e9;
+        let rec_seconds = self
+            .input
+            .as_ref()
+            .map_or(0.0, |i| i.take.lock().map(|t| t.len()).unwrap_or(0) as f64 / i.count.max(1) as f64 / sr);
+        Poll {
+            playing: s.playing.load(Ordering::Relaxed),
+            pos: s.render_pos.load(Ordering::Relaxed) as f64 / sr - lat,
+            meters,
+            master: side(&s.master),
+            input: side(&s.input),
+            xruns: s.xruns.load(Ordering::Relaxed),
+            recording: s.recording.load(Ordering::Relaxed),
+            rec_seconds,
+            error: s.error.lock().ok().and_then(|g| g.clone()).or_else(|| self.error.clone()),
+        }
+    }
+
+    /// Eingang öffnen (für Pegel und Aufnahme). count = 2 für eine Stereo-Spur.
+    pub fn open_mic(&mut self, count: u16) -> Result<u16, String> {
+        if let Some(i) = &self.input {
+            // Gleiche Wahl, oder stereo gewünscht, aber das Gerät hat nur einen Kanal: bleibt offen
+            if i.count == count || (count == 2 && i.count == 1 && i.channels < 2) {
+                return Ok(i.count);
+            }
+            self.close_input();
+        }
+        self.open_input(count)?;
+        Ok(self.input.as_ref().map_or(0, |i| i.count))
+    }
+
+    pub fn close_mic(&mut self) {
+        self.close_input();
+    }
+
+    /// Aufnahme scharf schalten und Wiedergabe starten (Vorlauf liegt schon in `from`)
+    pub fn start_recording(&mut self, from: f64, lp: Option<(f64, f64)>) -> Result<(), String> {
+        let Some(i) = &self.input else { return Err("Eingang ist nicht offen".into()) };
+        drain(&i.ring, &i.take, &self.shared);
+        if let Ok(mut t) = i.take.lock() {
+            t.clear();
+        }
+        self.shared.rec_first.store(i64::MIN, Ordering::Release);
+        self.shared.rec_overflow.store(0, Ordering::Relaxed);
+        self.shared.recording.store(true, Ordering::Release);
+        self.play(from, lp);
+        Ok(())
+    }
+
+    /// Aufnahme beenden: Kopf (Kanäle, erstes Sample in s) + Samples kanalweise, f32 little endian
+    pub fn stop_recording(&mut self) -> Vec<u8> {
+        self.shared.recording.store(false, Ordering::Release);
+        self.send(Cmd::Stop);
+        let Some(i) = &self.input else { return vec![] };
+        // Der Eingangs-Callback hört beim nächsten Block auf; den Rest aus dem Ring holen
+        thread::sleep(Duration::from_millis(30));
+        let mut take = i.take.lock().map(|mut t| std::mem::take(&mut *t)).unwrap_or_default();
+        if let Ok(mut r) = i.ring.lock() {
+            while let Ok(v) = r.pop() {
+                take.push(v);
+            }
+        }
+        let count = i.count.max(1) as usize;
+        let frames = take.len() / count;
+        let first = self.shared.rec_first.load(Ordering::Acquire);
+        let start = if first == i64::MIN { f64::NAN } else { first as f64 / self.sr() };
+        let mut out = Vec::with_capacity(16 + frames * count * 4);
+        out.extend_from_slice(&(count as u32).to_le_bytes());
+        out.extend_from_slice(&self.shared.rec_overflow.load(Ordering::Relaxed).to_le_bytes());
+        out.extend_from_slice(&start.to_le_bytes());
+        for c in 0..count {
+            for f in 0..frames {
+                out.extend_from_slice(&take[f * count + c].to_le_bytes());
+            }
+        }
+        out
+    }
+
+    /// Erstes Sample der laufenden Aufnahme (s), sobald bekannt
+    pub fn recording_start(&self) -> Option<f64> {
+        let first = self.shared.rec_first.load(Ordering::Acquire);
+        (first != i64::MIN).then(|| first as f64 / self.sr())
+    }
+}
+
+fn drain(ring: &Mutex<rtrb::Consumer<f32>>, take: &Mutex<Vec<f32>>, shared: &Shared) {
+    let Ok(mut r) = ring.lock() else { return };
+    let n = r.slots();
+    if n == 0 {
+        return;
+    }
+    let Ok(chunk) = r.read_chunk(n) else { return };
+    if shared.recording.load(Ordering::Acquire) || shared.rec_first.load(Ordering::Acquire) != i64::MIN {
+        if let Ok(mut t) = take.lock() {
+            let (a, b) = chunk.as_slices();
+            t.extend_from_slice(a);
+            t.extend_from_slice(b);
+        }
+    }
+    chunk.commit_all();
+}
+
+// ---------------------------------------------------------------------------------------------
+// Zugang aus den Tauri-Befehlen
+// ---------------------------------------------------------------------------------------------
+
+type Job = Box<dyn FnOnce(&mut Engine) + Send>;
+
+#[derive(Clone)]
+pub struct EngineHandle {
+    tx: mpsc::Sender<Job>,
+}
+
+impl EngineHandle {
+    pub fn start(cfg: AudioConfig) -> Self {
+        let (tx, rx) = mpsc::channel::<Job>();
+        thread::Builder::new()
+            .name("fastdaw-engine".into())
+            .spawn(move || {
+                let mut engine = Engine::new(cfg);
+                while let Ok(job) = rx.recv() {
+                    job(&mut engine);
+                }
+            })
+            .expect("Engine-Thread");
+        Self { tx }
+    }
+
+    /// Führt f im Steuer-Thread aus und wartet auf das Ergebnis
+    pub fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Engine) -> R + Send + 'static) -> Result<R, String> {
+        let (rtx, rrx) = mpsc::sync_channel(1);
+        self.tx
+            .send(Box::new(move |e| {
+                let _ = rtx.send(f(e));
+            }))
+            .map_err(|_| "Engine läuft nicht".to_string())?;
+        rrx.recv().map_err(|_| "Engine antwortet nicht".to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Schleife über JACK (Ausgang → Eingang): liegt der aufgenommene Klick an der richtigen
+    /// Stelle der Zeitleiste? Braucht einen laufenden JACK-Server, z. B. `jackd -d dummy`.
+    /// Start: `cargo test -- --ignored --nocapture loopback`
+    #[test]
+    #[ignore]
+    fn loopback_alignment_jack() {
+        let mut e = Engine::new(AudioConfig {
+            host: Some("JACK".into()),
+            ..Default::default()
+        });
+        assert!(e.out.is_some(), "Ausgabe: {:?}", e.error);
+        let sr = e.sr();
+        let mut click = vec![0.0f32; sr as usize];
+        let at = (sr * 0.1) as usize;
+        click[at] = 1.0;
+        click[at + 1] = -1.0;
+        let bytes: Vec<u8> = click.iter().flat_map(|v| v.to_le_bytes()).collect();
+        e.upload("c".into(), 1, &bytes).unwrap();
+        e.set_mix(MixSpec {
+            tracks: vec![TrackSpec {
+                id: "t".into(),
+                gain: 1.0,
+                pan: 0.0,
+                stereo: false,
+                clips: vec![ClipSpec {
+                    buffer: "c".into(),
+                    start: 1.0,
+                    offset: 0.0,
+                    duration: 1.0,
+                    gain: 1.0,
+                    fade_in: 0.0,
+                    fade_out: 0.0,
+                    in_shape: String::new(),
+                    out_shape: String::new(),
+                }],
+            }],
+            master_gain: 1.0,
+        });
+        e.open_mic(1).unwrap();
+        thread::sleep(Duration::from_millis(300));
+        // Eigene Ausgänge auf eigene Eingänge legen (nur unsere Ports, nicht system:)
+        let ports = String::from_utf8(std::process::Command::new("jack_lsp").output().unwrap().stdout).unwrap();
+        let ours: Vec<&str> = ports.lines().filter(|l| !l.starts_with("system:")).collect();
+        eprintln!("Ports: {ours:?}");
+        let outs: Vec<&str> = ours.iter().copied().filter(|p| p.contains("out")).collect();
+        let ins: Vec<&str> = ours.iter().copied().filter(|p| p.contains("in")).collect();
+        for o in &outs {
+            for i in &ins {
+                let _ = std::process::Command::new("jack_connect").args([o, i]).status();
+            }
+        }
+        e.start_recording(0.0, None).unwrap();
+        thread::sleep(Duration::from_millis(2500));
+        let raw = e.stop_recording();
+        let count = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
+        let start = f64::from_le_bytes(raw[8..16].try_into().unwrap());
+        let data: Vec<f32> = raw[16..].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let frames = data.len() / count;
+        let (idx, peak) = data[..frames]
+            .iter()
+            .enumerate()
+            .fold((0, 0.0f32), |a, (i, v)| if v.abs() > a.1 { (i, v.abs()) } else { a });
+        let st = e.status();
+        eprintln!("Status: {st:?}");
+        eprintln!("Take: {frames} Samples ab {start:.6} s, Spitze {peak} bei {idx}");
+        assert!(peak > 0.3, "Klick nicht aufgenommen");
+        let pos = start + idx as f64 / sr;
+        // Die Schleife läuft hier ohne Wandler: Ein- und Ausgangslatenz, die der Ausgleich
+        // abzieht, fallen in Wirklichkeit gar nicht an. Erwartet ist also 1,1 s minus Roundtrip.
+        let rtl = (st.in_latency_ms + st.out_latency_ms) / 1000.0;
+        let err_ms = (pos - (1.1 - rtl)) * 1000.0;
+        eprintln!("Klick auf der Zeitleiste bei {pos:.6} s, Abweichung {err_ms:.3} ms");
+        // Ein Block Toleranz (JACK-Schleife im selben Zyklus oder einen später)
+        assert!(err_ms.abs() < st.block as f64 / sr * 1000.0 + 0.5, "Abweichung {err_ms} ms");
+    }
+}

@@ -10,8 +10,13 @@ import { confirmDialog } from './ui/confirm';
 import { installTouchLog } from './ui/touchlog';
 import { RecView } from './ui/recview';
 import { isPortrait, onPortraitChange } from './ui/portrait';
+import { nativeEngine, prepareEngine } from './audio/create';
+import { isDesktop } from './audio/native/bridge';
+import { mountLatencyBadge } from './audio/native/panel';
 
 async function boot(): Promise<void> {
+  // Desktop-App: native Engine abfragen, bevor die App ihre Engine anlegt
+  await prepareEngine();
   const app = new App();
   await app.init();
 
@@ -86,6 +91,12 @@ async function boot(): Promise<void> {
   });
 
   installTouchLog();
+
+  const ne = nativeEngine(app.engine);
+  if (ne) {
+    mountLatencyBadge(ne);
+    document.documentElement.classList.add('desktop-app');
+  }
 
   // Browser erlauben Audio erst nach einer Nutzeraktion
   const unlock = () => app.engine.resume();
@@ -183,7 +194,8 @@ async function boot(): Promise<void> {
     if (document.visibilityState === 'hidden') app.save();
   });
 
-  if ('serviceWorker' in navigator && import.meta.env.PROD) {
+  // Die Desktop-App bringt ihre Dateien selbst mit: kein Service Worker, keine Update-Hinweise
+  if ('serviceWorker' in navigator && import.meta.env.PROD && !isDesktop()) {
     navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service Worker:', e));
     // Android holt eine installierte App oft nur aus dem Hintergrund zurück, statt sie neu zu
     // starten: dann beim Zurückkommen nachsehen, ob es eine neue Version gibt, und Bescheid sagen

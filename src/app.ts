@@ -1,5 +1,6 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
-import { AudioEngine } from './audio/engine';
+import type { AudioEngine } from './audio/engine';
+import { createEngine } from './audio/create';
 import { type WavBits, download, encodeWav, renderMix, renderTrack } from './audio/export';
 import { type TrackDrop, dropProblem, moveTrack } from './order';
 import { type Clip, type Project, type Track, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, trackBufferIds, uid, visibleTracks } from './model';
@@ -90,7 +91,8 @@ export interface ClipLink {
 }
 
 export class App {
-  engine = new AudioEngine();
+  /** Web Audio im Browser, native Engine in der Desktop-App (audio/create.ts) */
+  engine: AudioEngine = createEngine();
   /** Sichert die laufende Aufnahme alle paar Sekunden in IndexedDB (Absturz, Tab beendet) */
   private takeSaver = new TakeSaver();
   project: Project = createProject();
@@ -1018,7 +1020,7 @@ export class App {
   }
 
   latencyMs(): number {
-    return this.project.latencyMs ?? this.engine.estimateLatencyMs();
+    return this.engine.latencyOverrideMs() ?? this.project.latencyMs ?? this.engine.estimateLatencyMs();
   }
 
   toggleArm(trackId: string): void {

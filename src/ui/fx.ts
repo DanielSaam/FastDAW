@@ -4,7 +4,7 @@
 // der Registry, neue Effekte brauchen also keinen eigenen Oberflächen-Code.
 import { shownTracks } from '../model';
 import type { App } from '../app';
-import { AUX_COLORS, AUX_COUNT, AUX_LETTERS } from '../aux';
+import { AUX_COLORS, AUX_COUNT, AUX_LETTERS } from '../auxsend';
 import {
   FX_CATEGORIES,
   MAX_FX,

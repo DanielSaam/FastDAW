@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { History } from '../src/history';
 import { audibleStatic } from '../src/automation';
-import { mixTail, returnActive } from '../src/aux';
+import { mixTail, returnActive } from '../src/auxsend';
 import { createUnit } from '../src/fx/registry';
 import { faderDbToPos } from '../src/fader';
 import { clipsInRange, groupLetter, linkedTracks, normalizeGroups, relativeDb } from '../src/groups';

@@ -6467,3 +6467,38 @@ body.reordering * {
     animation: blink 0.8s steps(2, start) infinite;
   }
 }
+
+/* ---------- Desktop-App: Anzeige der nativen Audio-Engine ---------- */
+.native-badge {
+  position: fixed;
+  right: 62px;
+  top: 9px;
+  z-index: 5;
+  padding: 2px 7px;
+  text-align: right;
+  border: 1px solid #3a4a3a;
+  border-radius: 3px;
+  background: rgba(10, 16, 10, 0.85);
+  color: #8fe38f;
+  font: 10px/1.35 ui-monospace, 'DejaVu Sans Mono', Consolas, monospace;
+  pointer-events: none;
+  white-space: nowrap;
+}
+.native-badge b {
+  color: #c8ffc8;
+}
+/* Schmales Fenster: die Leiste oben ist voll, dann unten rechts */
+@media (max-width: 1200px) {
+  .native-badge {
+    top: auto;
+    bottom: 4px;
+    right: 6px;
+  }
+}
+.native-badge.warn {
+  color: #ffb347;
+  border-color: #6a4a1a;
+}
+.native-audio select {
+  max-width: 260px;
+}

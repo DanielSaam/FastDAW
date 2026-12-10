@@ -1,5 +1,5 @@
 // Audio-Engine: Kanalzüge, Wiedergabe, Metronom und Aufnahme auf Basis der Web Audio API.
-import { AUX_COUNT, createReturns, returnActive, sendLive } from '../aux';
+import { AUX_COUNT, createReturns, returnActive, sendLive } from '../auxsend';
 import { createMaster } from '../master';
 import { AUTO_PARAMS, type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, isSendParam, staticValue, valueAt } from '../automation';
 import { clipGainDb, trackFades } from '../fades';
@@ -9,7 +9,7 @@ import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
 import { ChannelStrip } from './strip';
-import { type BufferSize, DropoutWatch, latencyHintFor, loadBufferSize, readUnderruns } from './buffer';
+import { type BufferSize, DropoutWatch, type PlaybackStats, latencyHintFor, loadBufferSize, readUnderruns } from './buffer';
 import { FxRack } from './fxrack';
 import { Insert, MasterChain, StereoMatrix, loadMasterDsp } from './masterchain';
 import { TrackPanner, channelInput } from './panner';
@@ -122,7 +122,7 @@ export class AudioEngine {
   /** Master-Sektion: Summe aller Kanäle bis zum Ausgang (Bus-Kompressor, Rack, Breite, Fader, Limiter) */
   readonly bus: MasterChain;
   /** Abgriff hinter dem Limiter, links/rechts: genau das, was auch im Export landet */
-  readonly masterMeters: [AnalyserNode, AnalyserNode];
+  private masterTaps: [AnalyserNode, AnalyserNode];
   /** MONO-Abhörschalter: nur Lautsprecher, nicht Meter oder Export */
   private monoCheck: Insert;
   private _mono = false;
@@ -190,11 +190,15 @@ export class AudioEngine {
   private recDone: (() => void) | null = null;
   private _recording = false;
 
-  constructor() {
+  /**
+   * opts (nur für die native Desktop-Engine, audio/native/): sampleRate = Rate des Audiogeräts,
+   * damit Aufnahmen und Import gleich in dieser Rate vorliegen; underruns = eigener Aussetzer-Zähler.
+   */
+  constructor(opts: { sampleRate?: number; underruns?: () => PlaybackStats | null } = {}) {
     // Puffergröße aus dem Session-Menü (wirkt nach Neuladen, siehe buffer.ts)
     this.bufferSize = loadBufferSize();
-    this.ctx = new AudioContext({ latencyHint: latencyHintFor(this.bufferSize) });
-    this.dropouts = new DropoutWatch(() => readUnderruns(this.ctx));
+    this.ctx = new AudioContext({ latencyHint: latencyHintFor(this.bufferSize), ...(opts.sampleRate ? { sampleRate: opts.sampleRate } : {}) });
+    this.dropouts = new DropoutWatch(opts.underruns ?? (() => readUnderruns(this.ctx)));
     this.bus = new MasterChain(this.ctx, createMaster(), 0);
     this.monoCheck = new Insert(this.ctx);
     this.monoCheck.setProc(new StereoMatrix(this.ctx, 0));
@@ -206,7 +210,7 @@ export class AudioEngine {
     this.bus.output.connect(split);
     split.connect(l, 0);
     split.connect(r, 1);
-    this.masterMeters = [l, r];
+    this.masterTaps = [l, r];
     this.returns = createReturns().map((ret) => new ReturnChain(this.ctx, ret, false, 120));
     this.returnMeters = this.returns.map((ret) => {
       const m = this.makeAnalyser();
@@ -224,6 +228,19 @@ export class AudioEngine {
     this.ctx.addEventListener('statechange', () => {
       if (this.ctx.state !== 'running' && (this._playing || this._recording)) this.onInterrupt?.('Audio wurde vom System unterbrochen');
     });
+  }
+
+  /** Meter hinter dem Limiter, links/rechts */
+  get masterMeters(): readonly [AnalyserNode, AnalyserNode] {
+    return this.masterTaps;
+  }
+
+  /**
+   * Fester Latenzausgleich (ms) der Engine statt des Projektwerts, null = Projektwert bzw.
+   * Schätzung. Die native Engine kennt ihre Latenz vom Treiber.
+   */
+  latencyOverrideMs(): number | null {
+    return null;
   }
 
   private makeAnalyser(): AnalyserNode {

@@ -3,7 +3,7 @@ import { balanceCurve, balanceGain } from '../src/audio/panner';
 import { isDualMono, tailLength, trackSpan } from '../src/audio/export';
 import { bounceTarget, suffixName } from '../src/bounce';
 import { audibleStatic } from '../src/automation';
-import { mixTail, returnActive } from '../src/aux';
+import { mixTail, returnActive } from '../src/auxsend';
 import { History } from '../src/history';
 import { type Clip, type Project, createProject, createTrack, inferStereo, isAudible, legacyStereoIds, normalizeProject, projectLength, visibleTracks } from '../src/model';
 import { createUnit } from '../src/fx/registry';
