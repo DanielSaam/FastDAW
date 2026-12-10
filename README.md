@@ -282,6 +282,18 @@ unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
   - Latenzausgleich automatisch geschätzt oder per Loopback-Messung (Session-Menü → „Messen“)
   - optional ein Takt Vorzähler
 - **Import** von WAV/MP3/OGG/M4A/FLAC (alles, was der Browser dekodieren kann), auch per Drag & Drop
+- **Warp** (wie in Ableton): Samples und Loops passen sich dem Session-Tempo an, ohne dass sich die Tonhöhe ändert
+  - Steht das Tempo im Dateinamen („Ghosthack Drum Loop 120 BPM“, „Top_Loop_128_Am“), wird der Loop beim Import
+    gleich angepasst (Dateien bis 60 s). Gelbes Schild **W 120** im Clip = gewarpt, Originaltempo 120
+  - **WARP**-Taste neben DUP/×N am gewählten Clip: Originaltempo (aus dem Namen, sonst aus der Länge geschätzt:
+    1, 2, 4, 8 … Takte), ÷2/×2 und ±1, Modus, **Warp aus**, **Als Session-Tempo** (Session übernimmt das Tempo des Loops)
+  - Modus **BEATS** (Drums: schneidet an den Anschlägen, jeder Schlag sitzt exakt im neuen Raster) oder **TONES**
+    (Flächen, Bass, Gesang: WSOLA). Bei Namen mit Drum/Beat/Perc/Top/Kick/Hat … ist BEATS voreingestellt
+  - Tempo ändern (BPM-Taste oder Session-Menü): gewarpte Clips werden neu gerechnet und bleiben auf ihrem Takt,
+    Aufnahmen ohne Warp bleiben, wo sie sind. Ein Undo-Schritt. Gerechnet wird offline in einem Web Worker, das
+    Ergebnis liegt wie eine Aufnahme in IndexedDB (das Original bleibt daneben erhalten). Höchstens Faktor 4
+
+  ![Warp-Dialog](docs/warp-dialog-phone.png)
 - **Metronom**, Tempo und Taktart
 - **Bounce to Disk**: Offline-Mixdown als 16-Bit-Stereo-WAV
 - **Speichern**: Session und Audiodaten automatisch in IndexedDB
@@ -323,9 +335,11 @@ src/
   automation.ts       Automation: Linien, Modi, Schreibfahrten, Planung als AudioParam-Ereignisse
   fader.ts            Fader-Kennlinie (Position ↔ dB)
   fades.ts            Fade-Kurven, Crossfades, Clip-Gain (Hüllkurven für Wiedergabe, Export und Anzeige)
+  warp.ts             Warp: Originaltempo aus Dateiname/Länge, Clip-Zeiten beim Tempowechsel umrechnen
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
   audio/clipgain.ts   Fade- und Gain-Stufe pro Clip (geplante Kurven)
+  audio/stretch.ts    Time-Stretch ohne Tonhöhenänderung: BEATS (Anschläge) und TONES (WSOLA), Worker stretch-worker.ts
   audio/export.ts     Offline-Mixdown, Bounce in Place (renderTrack) und WAV-Encoder
   audio/panner.ts     Kanaleingang mono/stereo, Pan (mono) bzw. Balance (stereo)
   bounce.ts           Bounce in Place: wie die Spur nach dem Rendern aussieht

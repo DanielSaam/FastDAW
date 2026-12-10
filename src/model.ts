@@ -5,6 +5,7 @@ import { type AuxReturn, type Send, createReturns, createSends, normalizeReturns
 import { type ChannelComp, createComp, normalizeComp } from './comp';
 import { type ChannelEq, createEq, normalizeEq } from './eq';
 import { type FadeShape, normalizeClipFades } from './fades';
+import { type ClipWarp, normalizeWarp } from './warp';
 import { type FxUnit, normalizeRack } from './fx/registry';
 import { DEFAULT_GRID, type GridValue, normalizeGridValue } from './grid';
 import { type MasterBus, createMaster, normalizeMaster } from './master';
@@ -32,6 +33,13 @@ export interface Clip {
   fadeOutShape?: FadeShape;
   /** Clip-Gain in dB vor dem Kanalzug (fehlt = 0 dB) */
   gainDb?: number;
+  /** Warp: folgt dem Session-Tempo ohne Tonhöhenänderung (siehe warp.ts). Fehlt = nicht gewarpt */
+  warp?: ClipWarp;
+}
+
+/** Alle Aufnahmen, die ein Clip braucht: der gespielte Buffer und bei Warp das Original */
+export function clipBuffers(c: Pick<Clip, 'bufferId' | 'warp'>): string[] {
+  return c.warp && c.warp.src !== c.bufferId ? [c.bufferId, c.warp.src] : [c.bufferId];
 }
 
 /** 'audio' = normale Spur mit Clips; 'folder' = Ordner-Spur (siehe folders.ts) */
@@ -244,7 +252,7 @@ export function shiftVolume(t: Track, db: number): void {
 
 /** Alle Aufnahmen, auf die eine Spur verweist: Clips und Takes */
 export function trackBufferIds(t: Pick<Track, 'clips' | 'takes'>): string[] {
-  return [...(t.clips ?? []).map((c) => c.bufferId), ...(t.takes ?? []).map((c) => c.bufferId)];
+  return [...(t.clips ?? []).flatMap(clipBuffers), ...(t.takes ?? []).map((c) => c.bufferId)];
 }
 
 export function dbToGain(db: number): number {
@@ -312,7 +320,7 @@ export function normalizeProject(saved: Project): Project {
       fx: normalizeRack(t.fx),
       sends: normalizeSends(t.sends),
       auto: normalizeAuto(t.auto),
-      clips: folder ? [] : (t.clips ?? []).map(normalizeClipFades),
+      clips: folder ? [] : (t.clips ?? []).map((c) => normalizeClipWarp(normalizeClipFades(c))),
       takes: folder ? [] : normalizeTakes(t.takes),
       folderId: typeof t.folderId === 'string' && t.folderId !== t.id ? t.folderId : null,
       groupId: typeof t.groupId === 'string' ? t.groupId : null,
@@ -454,3 +462,10 @@ export function createFolder(name: string, bus: boolean, color = FOLDER_COLOR): 
 }
 
 export const FOLDER_COLOR = '#7d6bb0';
+
+function normalizeClipWarp(c: Clip): Clip {
+  const w = normalizeWarp(c.warp);
+  if (w) c.warp = w;
+  else delete c.warp;
+  return c;
+}

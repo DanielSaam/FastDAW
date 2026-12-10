@@ -11,6 +11,8 @@ import { type SessionInfo, copyName, mostRecent, uniqueName } from './sessions';
 import { requestPersistence } from './storage/persist';
 import { dropPeaks } from './audio/peaks';
 import { resampleBuffer } from './audio/resample';
+import { stretchBuffer } from './audio/stretchclient';
+import { type ClipWarp, type WarpMode, bpmFromName, fmtBpm, guessMode, sameRender, scaleClipTimes, warpFactor, warpFactorOk } from './warp';
 import { History } from './history';
 import { MIN_COMP, type Take, compTake, loopPasses, nextTakeNumber, segmentAt, takeName } from './takes';
 import { TakeSaver } from './recovery';
@@ -1677,6 +1679,11 @@ export class App {
         this.ui.selectedClipId = clip.id;
         await db.saveAudio(id, buf);
         this.setStatus(`Importiert: ${file.name}`);
+        // Loop mit Tempo im Namen ("… 120 BPM"): gleich ans Session-Tempo anpassen (wie Auto-Warp)
+        const bpm = bpmFromName(clip.name);
+        if (bpm && buf.duration <= AUTO_WARP_MAX && warpFactorOk(bpm, this.project.bpm)) {
+          await this.setClipWarp(clip.id, { bpm, mode: guessMode(clip.name) });
+        }
       } catch (e) {
         console.error(e);
         this.setStatus(`${file.name} konnte nicht gelesen werden`);
@@ -1688,6 +1695,164 @@ export class App {
     void this.ensurePersistent();
     this.changed(true);
     this.releaseHistory();
+  }
+
+  // ---------- Warp (Tempo folgen ohne Tonhöhenänderung) ----------
+
+  /** Läuft gerade ein Warp-Vorgang (Rechnen im Worker)? Dann keine zweite Tempoänderung. */
+  warping = false;
+
+  /** Fertig gerechnete Fassungen, die noch an keinem Clip hängen (z. B. nach Undo) */
+  private warpRenders: { w: ClipWarp; id: string }[] = [];
+
+  /**
+   * Buffer des Originals w.src, gedehnt auf das Tempo at. Schon gerechnete Fassungen (an einem
+   * Clip der Session oder aus diesem Lauf) werden wiederverwendet. Neue Fassungen landen wie
+   * Aufnahmen in IndexedDB und sind bis pendingAudio.delete(id) vor dem Aufräumen geschützt.
+   */
+  private async warpBuffer(w: Omit<ClipWarp, 'at'>, at: number): Promise<string> {
+    const want = { ...w, at };
+    if (Math.abs(w.bpm - at) < 1e-9) return w.src;
+    const has = (id: string) => this.engine.buffers.has(id);
+    for (const t of this.project.tracks) for (const c of t.clips) if (c.warp && sameRender(c.warp, want) && has(c.bufferId)) return c.bufferId;
+    const hit = this.warpRenders.find((r) => sameRender(r.w, want) && has(r.id));
+    if (hit) {
+      this.pendingAudio.add(hit.id);
+      return hit.id;
+    }
+    const src = this.engine.buffers.get(w.src);
+    if (!src) throw new Error('Original fehlt');
+    const buf = await stretchBuffer(src, warpFactor(w.bpm, at), w.mode);
+    const id = uid();
+    await this.storeAudio(id, buf);
+    this.warpRenders.push({ w: want, id });
+    if (this.warpRenders.length > 32) this.warpRenders.shift();
+    return id;
+  }
+
+  /**
+   * Schaltet Warp für einen Clip ein (oder ändert Original-Tempo/Modus) bzw. mit null aus.
+   * Der Clip behält seine Startposition; Länge, Offset und Fades wachsen mit dem Material.
+   */
+  async setClipWarp(clipId: string, next: { bpm: number; mode: WarpMode } | null): Promise<boolean> {
+    if (this.engine.recording) {
+      this.setStatus('Während der Aufnahme nicht möglich');
+      return false;
+    }
+    if (this.warping) {
+      this.setStatus('Warp läuft noch…');
+      return false;
+    }
+    const found = this.findClip(clipId);
+    if (!found) return false;
+    const before = found.clip.warp;
+    const at = this.project.bpm;
+    if (next && !warpFactorOk(next.bpm, at)) {
+      this.setStatus('Tempo zu weit vom Session-Tempo entfernt (höchstens Faktor 4)');
+      return false;
+    }
+    const srcId = before?.src ?? found.clip.bufferId;
+    const gen = this.sessionGen;
+    let id = srcId;
+    this.warping = true;
+    try {
+      if (next) {
+        this.setStatus('Warp: rechne…', true);
+        this.emit(false);
+        id = await this.warpBuffer({ src: srcId, bpm: next.bpm, mode: next.mode }, at);
+      }
+    } catch (e) {
+      console.error(e);
+      this.setStatus('Warp fehlgeschlagen');
+      return false;
+    } finally {
+      this.warping = false;
+    }
+    // Während des Rechnens kann Undo, eine andere Session oder ein Tempowechsel dazwischen gekommen sein
+    const clip = this.findClip(clipId)?.clip;
+    if (gen !== this.sessionGen || !clip || JSON.stringify(clip.warp) !== JSON.stringify(before) || this.project.bpm !== at) {
+      this.pendingAudio.delete(id);
+      this.setStatus('Warp abgebrochen');
+      return false;
+    }
+    const buf = this.engine.buffers.get(id);
+    // Zurück auf Originallänge, dann auf die neue Dehnung
+    const k = (before ? 1 / warpFactor(before.bpm, before.at) : 1) * (next ? warpFactor(next.bpm, at) : 1);
+    clip.bufferId = id;
+    if (buf) scaleClipTimes(clip, k, buf.duration);
+    if (next) clip.warp = { src: srcId, bpm: next.bpm, mode: next.mode, at };
+    else delete clip.warp;
+    this.changed(true);
+    this.pendingAudio.delete(id);
+    this.setStatus(next ? `Warp: ${fmtBpm(next.bpm)} → ${fmtBpm(at)} BPM` : 'Warp aus');
+    return true;
+  }
+
+  /**
+   * Neues Session-Tempo. Gewarpte Clips werden neu gedehnt und bleiben auf ihrem Takt (Start
+   * wandert mit), Aufnahmen ohne Warp bleiben in Sekunden, wo sie sind. Ein Undo-Schritt.
+   */
+  async setBpm(bpm: number): Promise<boolean> {
+    const old = this.project.bpm;
+    if (!(bpm >= 30 && bpm <= 300) || bpm === old) return false;
+    if (this.warping) {
+      this.setStatus('Warp läuft noch…');
+      return false;
+    }
+    const warped = this.project.tracks.flatMap((t) => t.clips.filter((c) => c.warp));
+    if (!warped.length) {
+      this.project.bpm = bpm;
+      this.changed(true);
+      return true;
+    }
+    if (this.engine.recording) {
+      this.setStatus('Während der Aufnahme nicht möglich');
+      return false;
+    }
+    const tooFar = warped.filter((c) => !warpFactorOk(c.warp!.bpm, bpm)).length;
+    const gen = this.sessionGen;
+    const snapshot = JSON.stringify(this.project);
+    const ids = new Map<string, string>();
+    this.warping = true;
+    try {
+      let n = 0;
+      for (const c of warped) {
+        const w = c.warp!;
+        if (!warpFactorOk(w.bpm, bpm)) continue;
+        this.setStatus(`Tempo ${fmtBpm(bpm)}: Warp ${++n}/${warped.length - tooFar}…`, true);
+        ids.set(c.id, await this.warpBuffer(w, bpm));
+        if (gen !== this.sessionGen) break;
+      }
+    } catch (e) {
+      console.error(e);
+      for (const id of ids.values()) this.pendingAudio.delete(id);
+      this.setStatus('Tempowechsel fehlgeschlagen');
+      return false;
+    } finally {
+      this.warping = false;
+    }
+    if (gen !== this.sessionGen || JSON.stringify(this.project) !== snapshot) {
+      // Inzwischen bearbeitet (Undo, Schnitt, andere Session): lieber nichts halb anwenden
+      for (const id of ids.values()) this.pendingAudio.delete(id);
+      this.setStatus('Tempowechsel abgebrochen, bitte noch einmal');
+      return false;
+    }
+    this.project.bpm = bpm;
+    for (const t of this.project.tracks) {
+      for (const c of t.clips) {
+        const id = c.warp && ids.get(c.id);
+        if (!c.warp || !id) continue;
+        const k = c.warp.at / bpm;
+        const buf = this.engine.buffers.get(id);
+        c.bufferId = id;
+        if (buf) scaleClipTimes(c, k, buf.duration, true);
+        c.warp = { ...c.warp, at: bpm };
+      }
+    }
+    this.changed(true);
+    for (const id of ids.values()) this.pendingAudio.delete(id);
+    this.setStatus(tooFar ? `Tempo ${fmtBpm(bpm)}: ${tooFar} Clip(s) zu weit weg, nicht angepasst` : `Tempo ${fmtBpm(bpm)} BPM`);
+    return true;
   }
 
   // ---------- Backup ----------
@@ -1889,3 +2054,6 @@ export class App {
 function safeName(s: string): string {
   return s.replace(/[^\w\- äöüÄÖÜß]/g, '_');
 }
+
+/** Auto-Warp beim Import nur für Loops und kurze Samples, nicht für ganze Songs */
+const AUTO_WARP_MAX = 60;

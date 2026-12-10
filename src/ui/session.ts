@@ -118,10 +118,8 @@ export class SessionPanel {
     name.onchange = () => ((app.project.name = name.value.trim() || 'Session'), app.changed());
     bpm.onchange = () => {
       const n = Number(bpm.value);
-      if (n >= 30 && n <= 300) {
-        app.project.bpm = n;
-        app.changed(true);
-      }
+      if (n >= 30 && n <= 300) void app.setBpm(n).then(() => this.sync());
+      else this.sync();
     };
     beats.onchange = () => ((app.project.beatsPerBar = Number(beats.value)), app.changed(true));
     auto.onchange = () => {

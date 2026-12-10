@@ -108,10 +108,7 @@ export class TransportBar {
     this.bpm.onclick = () => {
       const v = prompt('Tempo (BPM)', String(app.project.bpm));
       const n = Number(v);
-      if (v && n >= 30 && n <= 300) {
-        app.project.bpm = n;
-        app.changed(true);
-      }
+      if (v && n >= 30 && n <= 300) void app.setBpm(n);
     };
     const click = btn('seg-btn', 'CLICK', 'Metronom');
     click.onclick = () => {
