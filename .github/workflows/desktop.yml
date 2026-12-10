@@ -68,7 +68,10 @@ jobs:
           # setzt aber nur host/, common/ und host/pc/ als Suchpfad. Den SDK-Ordner selbst dazu:
           # CL wirkt auf cl.exe (cc-rs), BINDGEN_EXTRA_CLANG_ARGS auf libclang (bindgen).
           "CL=/I$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
-          "BINDGEN_EXTRA_CLANG_ARGS=-I$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          # bindgen zerlegt die Argumente wie eine Shell (Backslash = Escape): Pfad mit "/". Die
+          # STL von Visual Studio verlangt ein neueres Clang als das LLVM des Runners: Prüfung aus.
+          $fwd = $dir -replace '\\', '/'
+          "BINDGEN_EXTRA_CLANG_ARGS=-I$fwd -D_ALLOW_COMPILER_AND_STL_VERSION_MISMATCH" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "CPAL_ASIO_DIR=$dir" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
           "LIBCLANG_PATH=C:\Program Files\LLVM\bin" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
 
