@@ -938,9 +938,12 @@ button {
 }
 
 .playhead {
+  left: 0;
   background: #000;
   box-shadow: 0 0 0 0.5px rgba(255, 255, 255, 0.5);
   display: none;
+  /* Bewegt sich per transform auf eigener Ebene: kein Layout und kein Neuzeichnen der Spuren pro Bild */
+  will-change: transform;
 }
 
 .edit-cursor {
