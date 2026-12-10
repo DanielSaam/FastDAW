@@ -340,6 +340,19 @@ impl Rack {
         wide
     }
 
+    /// Ausgeklungen: alle Module vergessen ihren Zustand (keine alte Fahne beim nächsten Start)
+    pub fn clear(&mut self) {
+        self.settle();
+        for s in &mut self.slots {
+            if let Some(d) = &mut s.dsp {
+                d.reset();
+            }
+            if let Some(a) = &mut s.align {
+                a.reset();
+            }
+        }
+    }
+
     /// Ohne Wiedergabe: Umschaltungen sofort fertig machen (es klingt ja nichts)
     pub fn settle(&mut self) {
         if let Some(mut next) = self.pending.take() {

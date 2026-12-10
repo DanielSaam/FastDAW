@@ -86,25 +86,41 @@ export interface ClipSpec {
   outShape: string;
 }
 
-export interface TrackSpec {
-  id: string;
+/** Pegel eines Kanals, ändern sich ohne neuen Mix */
+export interface Levels {
+  /** Fader samt Mute/Solo, linear */
   gain: number;
   pan: number;
+  /** Fader der Routing-Ordner, durch die die Spur läuft (wirkt nach Meter und Sends) */
+  bus: number;
+  /** Send A/B linear (0 = zu); PRE schon mit Mute/Solo verrechnet */
+  sends: [number, number];
+  pre: [boolean, boolean];
+  /** Nur Returns: bekommt Signal (sonst klingt das Rack nur aus) */
+  active: boolean;
+}
+
+export interface TrackSpec extends Levels {
+  id: string;
   stereo: boolean;
   clips: ClipSpec[];
+  /** EQ und Kompressor */
   strip: NativeStrip;
   fx: FxUnit[];
 }
 
+/** AUX-Return: wie eine Stereo-Spur ohne Clips und ohne Kanalzug, Eingang = Sends */
+export type ReturnSpec = Omit<TrackSpec, 'strip'>;
+
 export interface MixSpec {
   tracks: TrackSpec[];
+  /** AUX-Returns, id "aux:0" / "aux:1" */
+  returns: ReturnSpec[];
   masterGain: number;
 }
 
-export interface ParamSpec {
+export interface ParamSpec extends Levels {
   id: string;
-  gain: number;
-  pan: number;
 }
 
 export const native = {
