@@ -107,6 +107,11 @@ fn engine_metronome(app: State<'_, App>, on: bool, bpm: f64, beats: u32, count_i
 }
 
 #[tauri::command(async)]
+fn engine_scope(app: State<'_, App>, on: bool) -> Result<(), String> {
+    app.engine.call(move |e| e.set_scope(on))
+}
+
+#[tauri::command(async)]
 fn engine_poll(app: State<'_, App>) -> Result<Poll, String> {
     app.engine.call(|e| e.poll())
 }
@@ -160,6 +165,7 @@ pub fn run() {
             engine_stop,
             engine_metronome,
             engine_poll,
+            engine_scope,
             engine_open_mic,
             engine_close_mic,
             engine_rec_start,

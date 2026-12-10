@@ -25,6 +25,10 @@ use serde::{Deserialize, Serialize};
 use super::conv::Convolver;
 use super::fxdsp::{FxKind, FxParams};
 use super::master::{Master, MasterGr, MasterSettings};
+use super::mastering::LOUD_FIELDS;
+
+/// Höchstens so viele Spektrum-Samples je Abruf
+const SCOPE_MAX: usize = 4096;
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, AUX_COUNT, MAX_BLOCK};
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::space::build_convolver;
@@ -111,6 +115,8 @@ pub struct Shared {
     pub master: Meter,
     /// Pegelreduktion von Bus-Kompressor und Limiter
     pub master_gr: MasterGr,
+    /// Samples für die Spektrum-Anzeige in den Scope-Ring schreiben
+    pub scope_on: AtomicBool,
     pub input: Meter,
     pub xruns: AtomicU32,
     pub recording: AtomicBool,
@@ -134,6 +140,7 @@ impl Shared {
             block: AtomicU32::new(0),
             master_gain: AtomicF32::new(1.0),
             master_gr: MasterGr::default(),
+            scope_on: AtomicBool::new(false),
             master: Meter::default(),
             input: Meter::default(),
             xruns: AtomicU32::new(0),
@@ -270,6 +277,9 @@ fn nanos(i: cpal::StreamInstant) -> u64 {
 struct OutState {
     cmds: rtrb::Consumer<Cmd>,
     garbage: rtrb::Producer<Garbage>,
+    /// Lautheits-Messblöcke (0 = hinter dem Limiter, 1 = Eingang) und Spektrum-Samples zum Steuer-Thread
+    loud: rtrb::Producer<(u8, [f64; LOUD_FIELDS])>,
+    scope: rtrb::Producer<f32>,
     mix: Box<Mix>,
     master: Box<Master>,
     shared: Arc<Shared>,
@@ -387,6 +397,17 @@ impl OutState {
             self.master.process(l, r, master, &self.shared.master_gr);
             self.shared.master.l.add(l);
             self.shared.master.r.add(r);
+            let loud = &mut self.loud;
+            self.master.take_loudness(|which, b| {
+                let _ = loud.push((which, b));
+            });
+            if self.shared.scope_on.load(Ordering::Relaxed) {
+                for i in 0..n {
+                    if self.scope.push(0.5 * (l[i] + r[i])).is_err() {
+                        break;
+                    }
+                }
+            }
             self.master.monitor(l, r);
             // Metronom am Master vorbei (wie im Browser)
             self.metronome(n);
@@ -539,6 +560,8 @@ struct OutputRig {
     _stream: cpal::Stream,
     cmds: rtrb::Producer<Cmd>,
     garbage: rtrb::Consumer<Garbage>,
+    loud: rtrb::Consumer<(u8, [f64; LOUD_FIELDS])>,
+    scope: rtrb::Consumer<f32>,
     sr: u32,
     channels: u16,
     device: cpal::Device,
@@ -677,6 +700,10 @@ pub struct Poll {
     /// Pegelreduktion (dB) von Bus-Kompressor und Limiter seit dem letzten Abruf
     pub master_gr: [f32; 2],
     pub input: [f32; 4],
+    /// Lautheits-Messblöcke seit dem letzten Abruf: hinter dem Limiter, am Master-Eingang
+    pub loud: [Vec<f64>; 2],
+    /// Spektrum-Samples (Mitte hinter dem Limiter), nur mit set_scope(true)
+    pub scope: Vec<f32>,
     pub xruns: u32,
     pub recording: bool,
     pub rec_seconds: f64,
@@ -894,9 +921,13 @@ impl Engine {
         };
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(256);
         let (gb_tx, gb_rx) = rtrb::RingBuffer::new(256);
+        let (loud_tx, loud_rx) = rtrb::RingBuffer::new(512);
+        let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
         let state = OutState {
             cmds: cmd_rx,
             garbage: gb_tx,
+            loud: loud_tx,
+            scope: scope_tx,
             mix: Box::new(Mix::new(vec![])),
             master: Box::new(Master::new(
                 config.sample_rate as f64,
@@ -940,6 +971,8 @@ impl Engine {
             _stream: stream,
             cmds: cmd_tx,
             garbage: gb_rx,
+            loud: loud_rx,
+            scope: scope_rx,
             sr: config.sample_rate,
             channels: config.channels,
             device,
@@ -1204,6 +1237,11 @@ impl Engine {
         self.update_rack(key, id, &old, units);
     }
 
+    /// Spektrum-Samples mitschicken (Mastering-Konsole offen)
+    pub fn set_scope(&mut self, on: bool) {
+        self.shared.scope_on.store(on, Ordering::Relaxed);
+    }
+
     /// Master-Sektion: Einstellungen als Befehl, Rack wie bei einer Spur
     pub fn set_master(&mut self, spec: MasterSpec) {
         self.send(Cmd::Master(spec.settings));
@@ -1342,6 +1380,23 @@ impl Engine {
             })
             .flat_map(|(id, fx, m)| fx.iter().filter_map(move |u| Some((format!("{id}/{}", u.id), m.get(&u.key())?.take()))))
             .collect();
+        let mut loud: [Vec<f64>; 2] = [vec![], vec![]];
+        let mut scope = vec![];
+        if let Some(out) = &mut self.out {
+            while let Ok((which, b)) = out.loud.pop() {
+                loud[which as usize & 1].extend_from_slice(&b);
+            }
+            let n = out.scope.slots();
+            if n > 0 {
+                if let Ok(chunk) = out.scope.read_chunk(n) {
+                    let (a, b) = chunk.as_slices();
+                    // Nur die letzten SCOPE_MAX Samples schicken
+                    let all: Vec<f32> = a.iter().chain(b).copied().collect();
+                    chunk.commit_all();
+                    scope = all[all.len().saturating_sub(SCOPE_MAX)..].to_vec();
+                }
+            }
+        }
         let lat = s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e9;
         let rec_seconds = self
             .input
@@ -1356,6 +1411,8 @@ impl Engine {
             master_gr: s.master_gr.take(),
             master: side(&s.master),
             input: side(&s.input),
+            loud,
+            scope,
             xruns: s.xruns.load(Ordering::Relaxed),
             recording: s.recording.load(Ordering::Relaxed),
             rec_seconds,
