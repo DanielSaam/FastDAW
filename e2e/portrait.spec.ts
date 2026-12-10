@@ -19,6 +19,7 @@ async function fitsWidth(page: import('@playwright/test').Page, sel: string): Pr
 }
 
 test('Hochformat: Leiste und Spurköpfe passen, alle Spurtasten erreichbar', async ({ daw, page }) => {
+  await daw.ready();
   // Leiste: alle Tasten im Bild, nichts muss seitlich gescrollt werden
   expect(await fitsWidth(page, '.topbar button, .topbar .counter')).toEqual([]);
   await expect(page.locator('.topbar').getByRole('button', { name: 'Aufnahme-Ansicht' })).toBeVisible();
