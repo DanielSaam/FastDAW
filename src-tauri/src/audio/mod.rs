@@ -1,3 +1,4 @@
+pub mod color;
 pub mod engine;
 pub mod fxdsp;
 pub mod mix;

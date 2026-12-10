@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::fxdsp::FxParams;
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, MAX_BLOCK};
-use super::rack::{FxUnitSpec, Rack, SlotMeter};
+use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::strip::{StripSettings, StripSpec};
 
 // ---------------------------------------------------------------------------------------------
@@ -286,7 +286,9 @@ impl OutState {
         let frames = data.len() / ch;
         self.shared.block.store(frames as u32, Ordering::Relaxed);
         self.shared.playing.store(self.playing, Ordering::Relaxed);
-        self.shared.write_snapshot(self.pos, nanos(ts.playback), self.playing);
+        // Zu hören ist, was vor der Laufzeit der Effekte gerechnet wurde (Laufzeitausgleich)
+        let lat = self.mix.latency;
+        self.shared.write_snapshot(self.pos - lat, nanos(ts.playback), self.playing);
         let master = self.shared.master_gain.load();
         let mut done = 0;
         while done < frames {
@@ -337,25 +339,27 @@ impl OutState {
             }
             done += n;
         }
-        self.shared.render_pos.store(self.pos, Ordering::Relaxed);
+        self.shared.render_pos.store(self.pos - self.mix.latency, Ordering::Relaxed);
     }
 
     /// Klicks im aktuellen Block auslösen und dazumischen
     fn metronome(&mut self, n: usize) {
         let m = self.metro;
-        let active = self.playing && m.bpm > 0.0 && (m.on || m.count_in_until.is_some_and(|u| self.pos < u));
+        let active = self.playing && m.bpm > 0.0 && (m.on || m.count_in_until.is_some_and(|u| self.pos - self.mix.latency < u));
         let mut hits = [(usize::MAX, false); 4];
+        // Klicks so spät wie die Musik (Laufzeitausgleich der Effekte)
+        let pos = self.pos - self.mix.latency;
         if active {
             let beat = self.sr * 60.0 / m.bpm;
-            let mut k = (self.pos as f64 / beat).ceil() as i64;
+            let mut k = (pos as f64 / beat).ceil() as i64;
             let mut h = 0;
             while h < hits.len() {
                 let at = (k as f64 * beat).round() as i64;
-                if at >= self.pos + n as i64 {
+                if at >= pos + n as i64 {
                     break;
                 }
-                if at >= self.pos && (m.on || m.count_in_until.is_some_and(|u| at < u)) {
-                    hits[h] = ((at - self.pos) as usize, k.rem_euclid(m.beats.max(1) as i64) == 0);
+                if at >= pos && (m.on || m.count_in_until.is_some_and(|u| at < u)) {
+                    hits[h] = ((at - pos) as usize, k.rem_euclid(m.beats.max(1) as i64) == 0);
                     h += 1;
                 }
                 k += 1;
@@ -478,7 +482,7 @@ fn unity() -> f32 {
     1.0
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct ClipSpec {
     pub buffer: String,
@@ -497,7 +501,7 @@ pub struct ClipSpec {
     pub out_shape: String,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct TrackSpec {
     pub id: String,
@@ -513,7 +517,7 @@ pub struct TrackSpec {
     pub fx: Vec<FxUnitSpec>,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct MixSpec {
     pub tracks: Vec<TrackSpec>,
@@ -961,6 +965,8 @@ impl Engine {
 
     pub fn set_mix(&mut self, spec: MixSpec) {
         self.collect_garbage();
+        // Laufzeitausgleich wie planPdc (pdc.ts): jede Spur wartet bis zur langsamsten
+        let max_lat = spec.tracks.iter().map(|t| rack_latency(&t.fx)).max().unwrap_or(0);
         let sr = self.sr();
         let frames = |s: f64| (s * sr).round() as i64;
         let mut tracks = vec![];
@@ -999,13 +1005,15 @@ impl Engine {
             let meters = self.fx_meters.entry(t.id.clone()).or_default();
             meters.retain(|k, _| t.fx.iter().any(|u| u.key() == *k));
             let rack = Box::new(Rack::new(&t.fx, sr, meters));
-            tracks.push(TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), rack));
+            tracks.push(TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), rack).with_pdc(max_lat - rack_latency(&t.fx)));
         }
         self.params.retain(|k, _| ids.contains(k));
         self.fx_meters.retain(|k, _| ids.contains(k));
         self.shared.master_gain.store(spec.master_gain);
         self.last_mix = Some(spec);
-        self.send(Cmd::SetMix(Box::new(Mix::new(tracks))));
+        let mut mix = Mix::new(tracks);
+        mix.latency = max_lat as i64;
+        self.send(Cmd::SetMix(Box::new(mix)));
     }
 
     /// EQ/Kompressor-Regler: nur die Einstellungen schicken, der Mix bleibt
@@ -1035,6 +1043,14 @@ impl Engine {
             return;
         };
         let same = t.fx.len() == units.len() && t.fx.iter().zip(&units).all(|(a, b)| a.id == b.id && a.kind == b.kind);
+        if rack_latency(&t.fx) != rack_latency(&units) {
+            // Andere Laufzeit: Ausgleich aller Spuren ändert sich, also den ganzen Mix neu bauen
+            t.fx = units;
+            if let Some(spec) = self.last_mix.clone() {
+                self.set_mix(spec);
+            }
+            return;
+        }
         let old = std::mem::replace(&mut t.fx, units);
         let units = t.fx.clone();
         if same {
@@ -1270,7 +1286,7 @@ mod tests {
     fn track_spec_from_ui_json() {
         let json = r#"{"id":"t1","gain":1,"pan":0,"stereo":false,"clips":[],
             "strip":{"model":"brit","eqOn":true,"filters":[],"comp":{"on":true,"preEq":false,"threshold":-20,"ratio":4,"attack":3,"release":300,"makeup":0}},
-            "fx":[{"id":"u1","type":"opto","on":true,"params":{"gain":6,"peak":40,"mode":0}},{"id":"u2","type":"tape","on":false,"params":{"drive":3}}]}"#;
+            "fx":[{"id":"u1","type":"opto","on":true,"params":{"gain":6,"peak":40,"mode":0}},{"id":"u2","type":"chorus","on":false,"params":{"rate":3}}]}"#;
         let t: TrackSpec = serde_json::from_str(json).unwrap();
         assert_eq!(t.fx.len(), 2);
         let p = t.fx[0].params().unwrap();

@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 
+use super::color::{ProgEqDsp, TapeDsp, TubeDsp, SHAPER_LATENCY};
 use super::strip::knee_reduction;
 
 /// Höchstzahl der Regler eines Moduls
@@ -37,6 +38,9 @@ pub enum FxKind {
     Fet,
     DeEsser,
     Gate,
+    Tube,
+    Tape,
+    ProgEq,
 }
 
 impl FxKind {
@@ -46,6 +50,9 @@ impl FxKind {
             "fet" => Self::Fet,
             "deesser" => Self::DeEsser,
             "gate" => Self::Gate,
+            "tube" => Self::Tube,
+            "tape" => Self::Tape,
+            "progeq" => Self::ProgEq,
             _ => return None,
         })
     }
@@ -71,6 +78,26 @@ impl FxKind {
                 ("hold", 50.0),
                 ("release", 150.0),
             ],
+            Self::Tube => &[("drive", 9.0), ("tone", 20000.0), ("mix", 100.0), ("output", 0.0)],
+            Self::Tape => &[("drive", 6.0), ("output", 0.0), ("speed", 1.0)],
+            Self::ProgEq => &[
+                ("lowBoost", 0.0),
+                ("highBoost", 0.0),
+                ("highAtten", 0.0),
+                ("lowAtten", 0.0),
+                ("bandwidth", 5.0),
+                ("lowFreq", 2.0),
+                ("highFreq", 2.0),
+                ("attenSel", 1.0),
+            ],
+        }
+    }
+
+    /// Laufzeit in Samples (FxDef.latency): der Laufzeitausgleich rechnet damit
+    pub fn latency(self) -> usize {
+        match self {
+            Self::Tube | Self::Tape => SHAPER_LATENCY,
+            _ => 0,
         }
     }
 }
@@ -591,6 +618,9 @@ pub enum FxDsp {
     Fet(FetDsp),
     DeEsser(DeEsserDsp),
     Gate(GateDsp),
+    Tube(TubeDsp),
+    Tape(TapeDsp),
+    ProgEq(ProgEqDsp),
 }
 
 impl FxDsp {
@@ -600,6 +630,9 @@ impl FxDsp {
             FxKind::Fet => Self::Fet(FetDsp::new(sr)),
             FxKind::DeEsser => Self::DeEsser(DeEsserDsp::new(sr)),
             FxKind::Gate => Self::Gate(GateDsp::new(sr)),
+            FxKind::Tube => Self::Tube(TubeDsp::new(sr)),
+            FxKind::Tape => Self::Tape(TapeDsp::new(sr)),
+            FxKind::ProgEq => Self::ProgEq(ProgEqDsp::new(sr)),
         }
     }
 
@@ -609,6 +642,9 @@ impl FxDsp {
             Self::Fet(_) => FxKind::Fet,
             Self::DeEsser(_) => FxKind::DeEsser,
             Self::Gate(_) => FxKind::Gate,
+            Self::Tube(_) => FxKind::Tube,
+            Self::Tape(_) => FxKind::Tape,
+            Self::ProgEq(_) => FxKind::ProgEq,
         }
     }
 
@@ -623,6 +659,9 @@ impl FxDsp {
             Self::Fet(d) => d.set(v),
             Self::DeEsser(d) => d.set(v),
             Self::Gate(d) => d.set(v),
+            Self::Tube(d) => d.set(v),
+            Self::Tape(d) => d.set(v),
+            Self::ProgEq(d) => d.set(v),
         }
     }
 
@@ -632,6 +671,9 @@ impl FxDsp {
             Self::Fet(d) => d.reset(),
             Self::DeEsser(d) => d.reset(),
             Self::Gate(d) => d.reset(),
+            Self::Tube(d) => d.reset(),
+            Self::Tape(d) => d.reset(),
+            Self::ProgEq(d) => d.reset(),
         }
     }
 
@@ -642,6 +684,18 @@ impl FxDsp {
             Self::Fet(d) => d.process(l, r, n),
             Self::DeEsser(d) => d.process(l, r, n),
             Self::Gate(d) => d.process(l, r, n),
+            Self::Tube(d) => {
+                d.process(l, r, n);
+                0.0
+            }
+            Self::Tape(d) => {
+                d.process(l, r, n);
+                0.0
+            }
+            Self::ProgEq(d) => {
+                d.process(l, r, n);
+                0.0
+            }
         }
     }
 }
