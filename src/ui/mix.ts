@@ -16,6 +16,7 @@ import { AUTO_MODE_LABEL, AUTO_PARAMS, SEND_PARAMS, autoOn } from '../automation
 import { chooseMode } from './automation';
 import { MIX_SECTIONS, MIX_SECTION_LABEL, type MixSection, type MixView, abbreviateName, loadMixView, saveMixView, toggleSection } from '../mixview';
 import { popupMenu } from './menu';
+import { trace } from './touchlog';
 
 /** So viele Zeichen passen in den schmalen Scribble-Strip */
 const NARROW_NAME = 6;
@@ -558,7 +559,9 @@ export class MixWindow {
       dragged = false;
       const x0 = e.clientX, y0 = e.clientY;
       const touch = e.pointerType === 'touch';
-      const cancel = () => {
+      trace(`scribble press ${strip.track.name} ${e.pointerType}`);
+      const cancel = (why?: Event | string) => {
+        if (press !== null) trace(`scribble cancel: ${typeof why === 'string' ? why : why?.type ?? '?'}`);
         if (press !== null) clearTimeout(press);
         press = null;
         window.removeEventListener('pointermove', moved);
@@ -570,7 +573,7 @@ export class MixWindow {
       };
       const far = (x: number, y: number) => Math.hypot(x - x0, y - y0) > 8;
       const moved = (ev: PointerEvent) => {
-        if (ev.pointerId === e.pointerId && far(ev.clientX, ev.clientY)) cancel();
+        if (ev.pointerId === e.pointerId && far(ev.clientX, ev.clientY)) cancel('moved');
       };
       // Bei Touch zählt der Finger selbst: Android meldet pointercancel teils schon beim Halten.
       // Wischt er weg (Mixer scrollt), ist es kein langes Drücken mehr.
@@ -578,12 +581,13 @@ export class MixWindow {
         if (ev.pointerId === e.pointerId && !touch) cancel();
       };
       const touchMoved = (ev: TouchEvent) => {
-        if (ev.touches.length > 1 || Array.from(ev.touches).every((tc) => far(tc.clientX, tc.clientY))) cancel();
+        if (ev.touches.length > 1 || Array.from(ev.touches).every((tc) => far(tc.clientX, tc.clientY))) cancel('touch moved');
       };
       const touchEnd = (ev: TouchEvent) => {
-        if (ev.touches.length === 0) cancel();
+        if (ev.touches.length === 0) cancel(ev);
       };
       press = window.setTimeout(() => {
+        trace('scribble long press');
         cancel();
         dragged = true;
         startReorder(e, {

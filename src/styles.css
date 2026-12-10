@@ -5273,3 +5273,20 @@ body.reordering * {
     height: 20px;
   }
 }
+
+/* Touch-Protokoll (?touchlog): nur zur Fehlersuche auf dem Gerät */
+.touch-log {
+  position: fixed;
+  right: 4px;
+  bottom: 4px;
+  z-index: 10000;
+  max-width: 62vw;
+  margin: 0;
+  padding: 4px 6px;
+  font: 9px/1.25 var(--font-mono, monospace);
+  color: #9f9;
+  background: rgba(0, 0, 0, 0.82);
+  border-radius: 3px;
+  white-space: pre-wrap;
+  pointer-events: none;
+}

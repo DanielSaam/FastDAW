@@ -7,6 +7,7 @@ import { LocationsPanel } from './ui/locations';
 import { SessionPanel } from './ui/session';
 import { TransportBar } from './ui/transport';
 import { confirmDialog } from './ui/confirm';
+import { installTouchLog } from './ui/touchlog';
 
 async function boot(): Promise<void> {
   const app = new App();
@@ -76,6 +77,8 @@ async function boot(): Promise<void> {
     if (await confirmDialog('Aufnahme wiederherstellen?', detail, { ok: 'Wiederherstellen' })) await app.restoreTake(take);
     else await app.discardTake();
   });
+
+  installTouchLog();
 
   // Browser erlauben Audio erst nach einer Nutzeraktion
   const unlock = () => app.engine.resume();

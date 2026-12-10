@@ -4,6 +4,7 @@
 import type { App } from '../app';
 import { type TrackDrop, canDrop, dropAt, dropProblem } from '../order';
 import type { Track } from '../model';
+import { trace } from './touchlog';
 
 export interface ReorderOptions {
   app: App;
@@ -27,6 +28,7 @@ const EDGE = 44;
 export function startReorder(e: PointerEvent, o: ReorderOptions): void {
   const { app, axis, scroller } = o;
   const t = app.track(o.trackId);
+  trace(`startReorder ${t?.name ?? o.trackId} slop=${o.slop ?? 6}`);
   if (!t) return;
   const pid = e.pointerId;
   const x0 = e.clientX, y0 = e.clientY;
@@ -46,6 +48,7 @@ export function startReorder(e: PointerEvent, o: ReorderOptions): void {
   let src: HTMLElement | null = null;
 
   const begin = () => {
+    trace(`reorder begin ${t.name} (${axis}, ${e.pointerType})`);
     active = true;
     document.body.append(ghost, line);
     src = o.items().find((it) => it.track.id === t.id)?.el ?? null;
@@ -158,11 +161,13 @@ export function startReorder(e: PointerEvent, o: ReorderOptions): void {
     if (active && ev.cancelable) ev.preventDefault();
   };
   const touchEnd = (ev: TouchEvent) => {
+    trace(`reorder ${ev.type} tid=${tid}`);
     const gone = tid === null ? ev.touches.length === 0 : Array.from(ev.changedTouches).some((tc) => tc.identifier === tid);
     if (gone) finish(ev.type === 'touchend');
   };
   const end = (ev: PointerEvent) => {
     if (ev.pointerId !== pid) return;
+    trace(`reorder ${ev.type}`);
     // Abgebrochener Touch-Pointer: weiter dem Finger folgen (siehe oben)
     if (touch && ev.type === 'pointercancel') return;
     finish(ev.type === 'pointerup');
@@ -184,8 +189,10 @@ export function startReorder(e: PointerEvent, o: ReorderOptions): void {
     src?.classList.remove('reorder-src');
     document.body.classList.remove('reordering');
     let moved = false;
+    trace(`reorder end commit=${commit ? 1 : 0} active=${active ? 1 : 0} drop=${drop ? JSON.stringify(drop) : '-'}`);
     // Geht es nicht, nennt moveTrack den Grund in der Statuszeile
     if (active && commit && drop) moved = app.moveTrack(t.id, drop);
+    if (active) trace(`moveTrack → ${moved}`);
     if (active) o.onEnd?.(moved);
     active = false;
   };
