@@ -75,7 +75,9 @@ Kanalzug und Rack-Module rechnen in Rust dieselben Formeln wie im Browser (Tests
 `scripts/strip-fixture.ts`, `scripts/fx-fixture.ts`, für die Web-Audio-Module aus Chromium `scripts/color-fixture.ts` und `scripts/space-fixture.ts`:
 Abweichung unter -69 dB). Der Hall faltet ohne Laufzeit (direkter Kopf plus zwei FFT-Stufen, die große über
 einen Block verteilt).
-Noch nicht zu hören: Sends und Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter über Web Audio rechnet).
+Sends A/B (PRE/POST, mit Automation) laufen in die beiden AUX-Returns samt Rack, Fader und Meter. Hall und Echo klingen
+nach dem Stoppen aus wie im Browser.
+Noch nicht zu hören: Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter über Web Audio rechnet).
 
 ![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
 

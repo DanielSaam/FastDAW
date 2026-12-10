@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::conv::Convolver;
 use super::fxdsp::{FxKind, FxParams};
-use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, MAX_BLOCK};
+use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, AUX_COUNT, MAX_BLOCK};
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::space::build_convolver;
 use super::strip::{StripSettings, StripSpec};
@@ -541,6 +541,17 @@ pub struct TrackSpec {
     pub id: String,
     pub gain: f32,
     pub pan: f32,
+    /// Fader der Routing-Ordner (wirkt nach Meter und Sends)
+    #[serde(default = "unity")]
+    pub bus: f32,
+    /// Send A/B linear, PRE-Schalter
+    #[serde(default)]
+    pub sends: [f32; AUX_COUNT],
+    #[serde(default)]
+    pub pre: [bool; AUX_COUNT],
+    /// Nur Returns: bekommt Signal
+    #[serde(default)]
+    pub active: bool,
     pub stereo: bool,
     pub clips: Vec<ClipSpec>,
     /// EQ und Kanal-Kompressor
@@ -555,7 +566,30 @@ pub struct TrackSpec {
 #[serde(rename_all = "camelCase")]
 pub struct MixSpec {
     pub tracks: Vec<TrackSpec>,
+    /// AUX-Returns (id "aux:0", "aux:1"): stereo, ohne Clips, Eingang = Sends der Spuren
+    #[serde(default)]
+    pub returns: Vec<TrackSpec>,
     pub master_gain: f32,
+}
+
+impl MixSpec {
+    fn find_mut(&mut self, id: &str) -> Option<&mut TrackSpec> {
+        self.tracks.iter_mut().chain(self.returns.iter_mut()).find(|t| t.id == id)
+    }
+}
+
+impl TrackParams {
+    /// Pegel, Sends und PRE aus der Oberfläche übernehmen
+    fn store_levels(&self, gain: f32, pan: f32, bus: f32, sends: [f32; AUX_COUNT], pre: [bool; AUX_COUNT], active: bool) {
+        self.gain.store(gain);
+        self.pan.store(pan);
+        self.bus.store(bus);
+        for j in 0..AUX_COUNT {
+            self.sends[j].store(sends[j]);
+            self.pre[j].store(pre[j], Ordering::Relaxed);
+        }
+        self.active.store(active, Ordering::Relaxed);
+    }
 }
 
 #[derive(Deserialize, Debug)]
@@ -571,6 +605,17 @@ pub struct ParamSpec {
     pub id: String,
     pub gain: f32,
     pub pan: f32,
+    /// Fader der Routing-Ordner (wirkt nach Meter und Sends)
+    #[serde(default = "unity")]
+    pub bus: f32,
+    /// Send A/B linear, PRE-Schalter
+    #[serde(default)]
+    pub sends: [f32; AUX_COUNT],
+    #[serde(default)]
+    pub pre: [bool; AUX_COUNT],
+    /// Nur Returns: bekommt Signal
+    #[serde(default)]
+    pub active: bool,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -1008,7 +1053,8 @@ impl Engine {
         let frames = |s: f64| (s * sr).round() as i64;
         let mut tracks = vec![];
         let mut ids = std::collections::HashSet::new();
-        for t in &spec.tracks {
+        let returns = spec.returns.iter().enumerate().map(|(j, t)| (t, Some(j)));
+        for (t, ret) in spec.tracks.iter().map(|t| (t, None)).chain(returns) {
             ids.insert(t.id.clone());
             let key = &mut self.next_key;
             let p = self
@@ -1019,8 +1065,7 @@ impl Engine {
                     Arc::new(TrackParams::new(t.gain, t.pan, *key))
                 })
                 .clone();
-            p.gain.store(t.gain);
-            p.pan.store(t.pan);
+            p.store_levels(t.gain, t.pan, t.bus, t.sends, t.pre, t.active);
             let clips = t
                 .clips
                 .iter()
@@ -1042,7 +1087,12 @@ impl Engine {
             let meters = self.fx_meters.entry(t.id.clone()).or_default();
             meters.retain(|k, _| t.fx.iter().any(|u| u.key() == *k));
             let rack = Box::new(Rack::new(&t.fx, sr, meters));
-            tracks.push(TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), rack).with_pdc(max_lat - rack_latency(&t.fx)));
+            let tm = TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), rack);
+            tracks.push(match ret {
+                // Returns: kein Laufzeitausgleich (wie im Browser)
+                Some(j) => tm.into_return(j),
+                None => tm.with_pdc(max_lat - rack_latency(&t.fx)),
+            });
         }
         self.params.retain(|k, _| ids.contains(k));
         self.fx_meters.retain(|k, _| ids.contains(k));
@@ -1076,11 +1126,12 @@ impl Engine {
         let Some(key) = self.params.get(&id).map(|p| p.key) else {
             return;
         };
-        let Some(t) = self.last_mix.as_mut().and_then(|m| m.tracks.iter_mut().find(|t| t.id == id)) else {
+        let is_return = self.last_mix.as_ref().is_some_and(|m| m.returns.iter().any(|t| t.id == id));
+        let Some(t) = self.last_mix.as_mut().and_then(|m| m.find_mut(&id)) else {
             return;
         };
         let same = t.fx.len() == units.len() && t.fx.iter().zip(&units).all(|(a, b)| a.id == b.id && a.kind == b.kind);
-        if rack_latency(&t.fx) != rack_latency(&units) {
+        if !is_return && rack_latency(&t.fx) != rack_latency(&units) {
             // Andere Laufzeit: Ausgleich aller Spuren ändert sich, also den ganzen Mix neu bauen
             t.fx = units;
             if let Some(spec) = self.last_mix.clone() {
@@ -1125,15 +1176,16 @@ impl Engine {
     pub fn set_params(&mut self, params: Vec<ParamSpec>, master_gain: f32) {
         for p in params {
             if let Some(t) = self.params.get(&p.id) {
-                t.gain.store(p.gain);
-                t.pan.store(p.pan);
+                t.store_levels(p.gain, p.pan, p.bus, p.sends, p.pre, p.active);
             }
             // Auch im gemerkten Mix, damit ein Neustart der Streams die Werte behält
-            if let Some(spec) = &mut self.last_mix {
-                if let Some(t) = spec.tracks.iter_mut().find(|t| t.id == p.id) {
-                    t.gain = p.gain;
-                    t.pan = p.pan;
-                }
+            if let Some(t) = self.last_mix.as_mut().and_then(|m| m.find_mut(&p.id)) {
+                t.gain = p.gain;
+                t.pan = p.pan;
+                t.bus = p.bus;
+                t.sends = p.sends;
+                t.pre = p.pre;
+                t.active = p.active;
             }
         }
         self.shared.master_gain.store(master_gain);
@@ -1199,7 +1251,10 @@ impl Engine {
         let fx = self
             .fx_meters
             .iter()
-            .filter_map(|(id, m)| self.last_mix.as_ref()?.tracks.iter().find(|t| &t.id == id).map(|t| (t, m)))
+            .filter_map(|(id, m)| {
+                let spec = self.last_mix.as_ref()?;
+                spec.tracks.iter().chain(&spec.returns).find(|t| &t.id == id).map(|t| (t, m))
+            })
             .flat_map(|(t, m)| t.fx.iter().filter_map(move |u| Some((format!("{}/{}", t.id, u.id), m.get(&u.key())?.take()))))
             .collect();
         let lat = s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e9;
@@ -1362,6 +1417,20 @@ mod tests {
         assert!(t.strip.settings().comp.on);
     }
 
+    /// Mix mit AUX-Returns, wie ihn NativeEngine.buildSpec schickt (Returns ohne Kanalzug)
+    #[test]
+    fn mix_spec_with_returns_from_ui_json() {
+        let json = r#"{"tracks":[{"id":"t1","gain":1,"pan":0,"bus":0.5,"sends":[0.7,0],"pre":[true,false],"active":false,"stereo":false,"clips":[],
+            "strip":{"model":"brit","eqOn":false,"filters":[],"comp":{"on":false,"preEq":false,"threshold":-20,"ratio":4,"attack":3,"release":300,"makeup":0}},"fx":[]}],
+            "returns":[{"id":"aux:0","stereo":true,"clips":[],"fx":[{"id":"r","type":"reverb","on":true,"params":{"mix":100}}],"gain":1,"pan":0,"bus":1,"sends":[0,0],"pre":[false,false],"active":true}],
+            "masterGain":1}"#;
+        let m: MixSpec = serde_json::from_str(json).unwrap();
+        assert_eq!(m.tracks[0].sends, [0.7, 0.0]);
+        assert!(m.tracks[0].pre[0] && m.returns[0].active);
+        assert_eq!(m.tracks[0].bus, 0.5);
+        assert_eq!(m.returns[0].fx[0].params().unwrap().kind, FxKind::Reverb);
+    }
+
     /// Schleife über JACK (Ausgang → Eingang): liegt der aufgenommene Klick an der richtigen
     /// Stelle der Zeitleiste? Braucht einen laufenden JACK-Server, z. B. `jackd -d dummy`.
     /// Start: `cargo test -- --ignored --nocapture loopback`
@@ -1399,7 +1468,12 @@ mod tests {
                 }],
                 strip: Default::default(),
                 fx: vec![],
+                bus: 1.0,
+                sends: [0.0; AUX_COUNT],
+                pre: [false; AUX_COUNT],
+                active: false,
             }],
+            returns: vec![],
             master_gain: 1.0,
         });
         e.open_mic(1).unwrap();

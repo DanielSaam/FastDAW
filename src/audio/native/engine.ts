@@ -3,16 +3,18 @@
 //
 // NativeEngine erbt von der Web-Audio-Engine, damit die ganze Oberfläche unverändert bleibt:
 // Dekodieren, Export (OfflineAudioContext), Wellenformen und alles, was die native Engine noch
-// nicht kann (EQ, Kompressor, FX-Rack, Sends, Master-Sektion), laufen weiter über Web Audio bzw.
+// nicht kann (Master-Sektion), laufen weiter über Web Audio bzw.
 // sind im Desktop-Prototyp nur nicht zu hören. Der Web-Audio-Kontext bleibt angehalten und gibt
 // nichts aus. Überschrieben wird, was die native Engine selbst macht.
 import { AudioEngine, type LoopRecord, type RecordResult } from '../engine';
-import { audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../../automation';
+import { type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../../automation';
 import { clipGainDb, trackFades } from '../../fades';
 import { replaceRange } from '../../clips';
 import { type Clip, type Project, type Track, busChain, dbToGain } from '../../model';
 import type { Range } from '../../timeline';
-import { type AudioStatus, type MeterValues, type MixSpec, type ParamSpec, type PollResult, native, parseTake } from './bridge';
+import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type ReturnSpec, native, parseTake } from './bridge';
+import { returnActive } from '../../auxsend';
+import type { FxUnit } from '../../fx/types';
 import { nativeStrip } from './strip';
 
 /** Ersetzt einen AnalyserNode für die Meter der Oberfläche (readPeak, VU-RMS) */
@@ -50,6 +52,11 @@ class NativeMeter {
 /** Hat sich an den Clips etwas geändert (dann neuer Mix), oder nur an Pegeln (dann Parameter)? */
 function clipKey(spec: MixSpec): string {
   return spec.tracks.map((t) => `${t.id}:${t.stereo}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}`).join('|');
+}
+
+/** TAPE ECHO braucht das Tempo für SYNC (im Browser setTempo) */
+function withTempo(fx: FxUnit[], bpm: number): FxUnit[] {
+  return fx.map((u) => (u.type === 'echo' ? { ...u, params: { ...u.params, bpm } } : u));
 }
 
 /** Wie oft die Engine abgefragt wird (ms): Position, Meter, Aussetzer */
@@ -106,7 +113,6 @@ export class NativeEngine extends AudioEngine {
   private meters = new Map<string, NativeMeter[]>();
   private masterFake: [NativeMeter, NativeMeter];
   private inputFake: [NativeMeter, NativeMeter];
-  private silent: NativeMeter;
   private lastError: string | null = null;
 
   constructor(status: AudioStatus) {
@@ -119,7 +125,6 @@ export class NativeEngine extends AudioEngine {
     const sr = this.ctx.sampleRate;
     this.masterFake = [new NativeMeter(sr), new NativeMeter(sr)];
     this.inputFake = [new NativeMeter(sr), new NativeMeter(sr)];
-    this.silent = new NativeMeter(sr);
     this.pollLoop();
     this.statusLoop();
   }
@@ -189,23 +194,44 @@ export class NativeEngine extends AudioEngine {
     return this.masterFake as unknown as [AnalyserNode, AnalyserNode];
   }
 
-  override returnMeter(): AnalyserNode | undefined {
-    return this.silent as unknown as AnalyserNode;
+  override returnMeter(index: number): AnalyserNode | undefined {
+    return this.fake(`aux:${index}`, 1)[0] as unknown as AnalyserNode;
   }
 
   // ---------- Mix ----------
 
-  /** Pegel einer Spur (Fader, Mute/Solo, Automation, Routing-Ordner) und ihr Pan */
-  private levels(p: Project, t: Track, pos: number | null): { gain: number; pan: number } {
-    const at = (tr: Track, param: 'volume' | 'pan' | 'mute') => (pos !== null && autoOn(tr, param) ? valueAt(tr.auto[param], pos, param, staticValue(tr, param)) : staticValue(tr, param));
-    const level = (tr: Track) => {
-      const audible = audibleStatic(p, tr) && !(pos !== null && autoOn(tr, 'mute') && at(tr, 'mute') >= 0.5);
-      return audible ? audioValue('volume', at(tr, 'volume')) : 0;
-    };
-    let gain = level(t);
+  /** Pegel einer Spur (Fader, Mute/Solo, Automation, Routing-Ordner), Pan und Sends */
+  private levels(p: Project, t: Track, pos: number | null): Levels {
+    const at = (tr: Track, param: AutoParam) => (pos !== null && autoOn(tr, param) ? valueAt(tr.auto[param], pos, param, staticValue(tr, param)) : staticValue(tr, param));
+    const audible = (tr: Track) => audibleStatic(p, tr) && !(pos !== null && autoOn(tr, 'mute') && at(tr, 'mute') >= 0.5);
+    const level = (tr: Track) => (audible(tr) ? audioValue('volume', at(tr, 'volume')) : 0);
     // Routing-Ordner: ihr Fader wirkt auf alle Spuren darin (Pan des Ordners fehlt im Prototyp)
-    for (const bus of busChain(p, t)) gain *= level(bus);
-    return { gain, pan: at(t, 'pan') };
+    let bus = 1;
+    for (const b of busChain(p, t)) bus *= level(b);
+    // Sends wie in auxbus.ts: PRE vor dem Fader, aber hinter Mute/Solo; POST hinter dem Pan
+    const on = audible(t) ? 1 : 0;
+    const send = (i: 0 | 1) => {
+      const s = t.sends[i];
+      const g = s ? audioValue(SEND_PARAMS[i], at(t, SEND_PARAMS[i])) : 0;
+      return s?.pre ? g * on : g;
+    };
+    return { gain: level(t), pan: at(t, 'pan'), bus, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false };
+  }
+
+  /** AUX-Returns: Rack, Fader, Mute; rechnen nur mit offenem Send (returnActive) */
+  private returnSpecs(p: Project): ReturnSpec[] {
+    return p.returns.map((r, i) => ({
+      id: `aux:${i}`,
+      stereo: true,
+      clips: [],
+      fx: withTempo(r.fx, p.bpm),
+      gain: r.mute ? 0 : dbToGain(r.volumeDb),
+      pan: 0,
+      bus: 1,
+      sends: [0, 0],
+      pre: [false, false],
+      active: returnActive(p.tracks, p.returns, i),
+    }));
   }
 
   private nativeClips(t: Track): Clip[] {
@@ -226,15 +252,14 @@ export class NativeEngine extends AudioEngine {
           stereo: t.stereo,
           ...this.levels(p, t, pos),
           strip: nativeStrip(t.eq, t.comp),
-          // TAPE ECHO braucht das Tempo für SYNC (im Browser setTempo)
-          fx: t.fx.map((u) => (u.type === 'echo' ? { ...u, params: { ...u.params, bpm: p.bpm } } : u)),
+          fx: withTempo(t.fx, p.bpm),
           clips: clips.map((c) => {
             const f = fades.get(c.id)!;
             return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
           }),
         };
       });
-    return { tracks, masterGain: dbToGain(p.masterDb) };
+    return { tracks, returns: this.returnSpecs(p), masterGain: dbToGain(p.masterDb) };
   }
 
   private queue<T>(f: () => Promise<T>): Promise<T> {
@@ -284,10 +309,11 @@ export class NativeEngine extends AudioEngine {
     const spec = this.buildSpec(p);
     this.spec = spec;
     const key = clipKey(spec);
-    const params: ParamSpec[] = spec.tracks.map((t) => ({ id: t.id, gain: t.gain, pan: t.pan }));
+    const all = [...spec.tracks, ...spec.returns];
+    const params: ParamSpec[] = all.map((t) => ({ id: t.id, gain: t.gain, pan: t.pan, bus: t.bus, sends: t.sends, pre: t.pre, active: t.active }));
     const paramKey = JSON.stringify([params, spec.masterGain]);
     const strips = new Map(spec.tracks.map((t) => [t.id, JSON.stringify(t.strip)]));
-    const racks = new Map(spec.tracks.map((t) => [t.id, JSON.stringify(t.fx)]));
+    const racks = new Map(all.map((t) => [t.id, JSON.stringify(t.fx)]));
     if (key !== this.lastClipKey) {
       this.lastClipKey = key;
       this.lastParams = paramKey;
@@ -307,7 +333,7 @@ export class NativeEngine extends AudioEngine {
       jobs.push(this.queue(() => native.strips(changed.map((t) => ({ id: t.id, strip: t.strip })))));
     }
     // FX-Rack: Werte und IN gehen einzeln, neue Module/Reihenfolge baut die Engine selbst um
-    for (const t of spec.tracks) {
+    for (const t of all) {
       if (this.lastFx.get(t.id) === racks.get(t.id)) continue;
       jobs.push(this.queue(() => native.fx(t.id, t.fx)));
     }
@@ -434,6 +460,11 @@ export class NativeEngine extends AudioEngine {
       m[1]?.set(v[2], v[3]);
     };
     for (const [id, v] of Object.entries(r.meters)) {
+      if (id.startsWith('aux:')) {
+        // Return: ein Meter für beide Seiten (wie der AnalyserNode im Browser)
+        this.fake(id, 1)[0].set(Math.max(v[0], v[2]), Math.sqrt((v[1] * v[1] + v[3] * v[3]) / 2));
+        continue;
+      }
       const t = this.spec?.tracks.find((x) => x.id === id);
       if (t) set(this.fake(id, t.stereo ? 2 : 1), v);
     }
@@ -459,7 +490,7 @@ export class NativeEngine extends AudioEngine {
     return t?.comp.on ? (this.reductions.get(trackId) ?? 0) : 0;
   }
 
-  /** Pegelreduktion eines Rack-Moduls (dB). Rack von Master und Returns rechnet noch Web Audio. */
+  /** Pegelreduktion eines Rack-Moduls (dB). Das Master-Rack rechnet noch Web Audio. */
   override fxReduction(host: string, unitId: string): number {
     return this.fxReductions[`${host}/${unitId}`] ?? 0;
   }

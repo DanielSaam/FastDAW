@@ -1,7 +1,7 @@
 //! Echtzeit-Mischer: läuft im Audio-Callback. Hier wird nichts angelegt, freigegeben oder
 //! gesperrt; alles, was wächst oder wegfällt, baut der Steuer-Thread vorher bzw. räumt es danach ab.
 
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use super::color::Delay;
@@ -12,6 +12,13 @@ use super::strip::{StripDsp, StripSettings};
 
 /// Größter Block, den der Mischer am Stück rechnet (größere Puffer werden zerlegt)
 pub const MAX_BLOCK: usize = 2048;
+/// AUX-Wege (Send A/B, zwei Returns), wie AUX_COUNT in auxsend.ts
+pub const AUX_COUNT: usize = 2;
+/// Nach dem Stoppen klingen Racks höchstens so lange aus (s), wie MAX_TAIL in auxsend.ts
+const RING_MAX_S: f64 = 12.0;
+/// So lange still, dann gilt ein Rack als ausgeklungen (s)
+const QUIET_S: f64 = 0.3;
+const QUIET_LEVEL: f32 = 1e-6;
 
 /// f32 als Atomic (Bitmuster in einem AtomicU32)
 #[derive(Default)]
@@ -76,6 +83,13 @@ pub struct Meter {
 pub struct TrackParams {
     /// Fader samt Mute/Solo, linear
     pub gain: AtomicF32,
+    /// Fader der Routing-Ordner, durch die die Spur läuft (wirkt nach Meter und Sends)
+    pub bus: AtomicF32,
+    /// Send A/B, linear (0 = zu); PRE: vor dem Fader abgegriffen (schon mit Mute/Solo verrechnet)
+    pub sends: [AtomicF32; AUX_COUNT],
+    pub pre: [AtomicBool; AUX_COUNT],
+    /// Nur Returns: bekommt Signal (sonst ist der Eingang abgezogen, das Rack klingt nur aus)
+    pub active: AtomicBool,
     /// Pan (Mono-Spur) bzw. Balance (Stereo-Spur), -1 … +1
     pub pan: AtomicF32,
     pub meter: Meter,
@@ -89,6 +103,10 @@ impl TrackParams {
     pub fn new(gain: f32, pan: f32, key: u32) -> Self {
         Self {
             gain: AtomicF32::new(gain),
+            bus: AtomicF32::new(1.0),
+            sends: Default::default(),
+            pre: Default::default(),
+            active: AtomicBool::new(false),
             pan: AtomicF32::new(pan),
             meter: Meter::default(),
             gr: AtomicU32::new(0),
@@ -155,8 +173,17 @@ pub struct TrackMix {
     pub stereo: bool,
     /// nach start sortiert
     pub clips: Vec<ClipPlay>,
-    /// Geglättete Pegel links/rechts (Fader × Pan) am Ende des letzten Blocks
-    cur: [f32; 2],
+    /// Geglättete Pegel am Ende des letzten Blocks: links/rechts (Fader × Pan), Fader, Routing-Ordner
+    cur: [f32; 4],
+    /// Geglättete Send-Pegel
+    send_cur: [f32; AUX_COUNT],
+    /// Return-Kanal: liest diese AUX-Schiene statt Clips
+    pub ret: Option<usize>,
+    /// Ausklingen nach dem Stoppen: verbleibende und schon stille Samples
+    ring: usize,
+    quiet: usize,
+    ring_max: usize,
+    quiet_max: usize,
     /// EQ und Kompressor (vor dem Fader, wie im Browser)
     strip: Box<StripDsp>,
     strip_settings: StripSettings,
@@ -169,7 +196,10 @@ pub struct TrackMix {
 impl TrackMix {
     pub fn new(params: Arc<TrackParams>, stereo: bool, mut clips: Vec<ClipPlay>, sr: f64, strip: StripSettings, rack: Box<Rack>) -> Self {
         clips.sort_by_key(|c| c.start);
-        let cur = side_gains(params.gain.load(), params.pan.load(), stereo);
+        let g = params.gain.load();
+        let [l, r] = side_gains(g, params.pan.load(), stereo);
+        let cur = [l, r, g, params.bus.load()];
+        let send_cur = std::array::from_fn(|j| params.sends[j].load());
         let mut dsp = Box::new(StripDsp::new(sr));
         dsp.set(&strip);
         Self {
@@ -177,11 +207,23 @@ impl TrackMix {
             stereo,
             clips,
             cur,
+            send_cur,
+            ret: None,
+            ring: 0,
+            quiet: 0,
+            ring_max: (RING_MAX_S * sr) as usize,
+            quiet_max: (QUIET_S * sr) as usize,
             strip: dsp,
             strip_settings: strip,
             rack: Some(rack),
             pdc: None,
         }
+    }
+
+    /// Return-Kanal: Eingang ist die AUX-Schiene `index`
+    pub fn into_return(mut self, index: usize) -> Self {
+        self.ret = Some(index);
+        self
     }
 
     /// Laufzeitausgleich in Samples (0 = keiner)
@@ -218,8 +260,10 @@ pub fn side_gains(gain: f32, pan: f32, stereo: bool) -> [f32; 2] {
 
 /// Alles, was der Audio-Thread zum Abspielen braucht. Wird als Ganzes ausgetauscht.
 pub struct Mix {
+    /// Spuren, danach die Returns (lesen, was die Spuren davor auf die AUX-Schienen geschickt haben)
     pub tracks: Vec<TrackMix>,
     scratch: [Vec<f32>; 2],
+    aux: [[Vec<f32>; 2]; AUX_COUNT],
     /// Längste Laufzeit aller Spuren (Samples): um so viel ist alles später zu hören
     pub latency: i64,
 }
@@ -229,6 +273,7 @@ impl Mix {
         Self {
             tracks,
             scratch: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
+            aux: std::array::from_fn(|_| [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]]),
             latency: 0,
         }
     }
@@ -240,6 +285,9 @@ impl Mix {
         for t in &mut self.tracks {
             if let Some(o) = old.tracks.iter_mut().find(|o| Arc::ptr_eq(&o.params, &t.params) && o.stereo == t.stereo) {
                 t.cur = o.cur;
+                t.send_cur = o.send_cur;
+                t.ring = o.ring;
+                t.quiet = o.quiet;
                 std::mem::swap(&mut t.strip, &mut o.strip);
                 let s = t.strip_settings;
                 t.strip.set(&s);
@@ -299,18 +347,35 @@ impl Mix {
     }
 
     /// Mischt alle Spuren für die Zeitleisten-Samples [pos, pos + n) in out_l/out_r (addierend).
-    /// playing = false: nur die Pegel nachführen, nichts abspielen.
+    /// playing = false: nichts abspielen, Racks (Hall, Echo) klingen aber aus wie im Browser.
     pub fn render(&mut self, pos: i64, n: usize, playing: bool, out_l: &mut [f32], out_r: &mut [f32]) {
         debug_assert!(n <= MAX_BLOCK);
         let [sl, sr] = &mut self.scratch;
         let sl = &mut sl[..n];
         let sr = &mut sr[..n];
+        for bus in &mut self.aux {
+            bus[0][..n].fill(0.0);
+            bus[1][..n].fill(0.0);
+        }
         for t in &mut self.tracks {
-            let target = side_gains(t.params.gain.load(), t.params.pan.load(), t.stereo);
-            let from = t.cur;
+            let p = &t.params;
+            let g = p.gain.load();
+            let [gl, gr] = side_gains(g, p.pan.load(), t.stereo);
+            let target = [gl, gr, g, p.bus.load()];
+            let send_to: [f32; AUX_COUNT] = std::array::from_fn(|j| p.sends[j].load());
+            let pre: [bool; AUX_COUNT] = std::array::from_fn(|j| p.pre[j].load(Ordering::Relaxed));
+            let (from, send_from) = (t.cur, t.send_cur);
             t.cur = target;
-            let silent = from == [0.0, 0.0] && target == [0.0, 0.0];
-            if !playing || silent {
+            t.send_cur = send_to;
+            let silent = from[..2] == [0.0, 0.0] && target[..2] == [0.0, 0.0] && send_from.iter().chain(&send_to).all(|v| *v == 0.0);
+            let has_rack = t.rack.as_ref().is_some_and(|r| !r.is_empty());
+            // Rechnet die Spur? Beim Abspielen ja (Returns nur mit Signal), sonst nur zum Ausklingen
+            let feeding = playing && t.ret.is_none_or(|_| p.active.load(Ordering::Relaxed));
+            if feeding {
+                t.ring = if has_rack { t.ring_max } else { 0 };
+                t.quiet = 0;
+            }
+            if silent || (!feeding && t.ring == 0) {
                 if let Some(r) = &mut t.rack {
                     r.settle();
                 }
@@ -322,14 +387,24 @@ impl Mix {
             }
             sl.fill(0.0);
             sr.fill(0.0);
-            for c in &t.clips {
-                if c.start >= pos + n as i64 {
-                    break;
+            if feeding {
+                match t.ret {
+                    Some(j) => {
+                        sl.copy_from_slice(&self.aux[j][0][..n]);
+                        sr.copy_from_slice(&self.aux[j][1][..n]);
+                    }
+                    None => {
+                        for c in &t.clips {
+                            if c.start >= pos + n as i64 {
+                                break;
+                            }
+                            if c.start + c.len <= pos {
+                                continue;
+                            }
+                            render_clip(c, pos, n, t.stereo, sl, sr);
+                        }
+                    }
                 }
-                if c.start + c.len <= pos {
-                    continue;
-                }
-                render_clip(c, pos, n, t.stereo, sl, sr);
             }
             // EQ und Kompressor vor dem Fader (rechnen nur, wenn sie wirken oder überblenden)
             t.strip.reduction = 0.0;
@@ -351,48 +426,57 @@ impl Mix {
                     sr[i] = y[1] as f32;
                 }
             }
+            if !feeding {
+                // Ausklingen: still genug (oder zu lange), dann Rack leeren und ruhen
+                let peak = sl.iter().chain(sr.iter()).fold(0f32, |m, v| m.max(v.abs()));
+                t.quiet = if peak < QUIET_LEVEL { t.quiet + n } else { 0 };
+                t.ring = t.ring.saturating_sub(n);
+                if t.quiet >= t.quiet_max {
+                    t.ring = 0;
+                }
+                if t.ring == 0 {
+                    if let Some(r) = &mut t.rack {
+                        r.clear();
+                    }
+                }
+            }
             // Pegel über den Block rampen (kein Zippern beim Fader-Ziehen)
             let inv = 1.0 / n as f32;
+            let ramp = |a: f32, b: f32, k: f32| a + (b - a) * k;
+            let sends_on = if t.ret.is_some() { 0 } else { AUX_COUNT };
+            let [aux0, aux1] = &mut self.aux;
+            let mut aux = [aux0, aux1];
+            for i in 0..n {
+                let k = (i + 1) as f32 * inv;
+                let xl = sl[i];
+                let xr = if wide { sr[i] } else { xl };
+                let pl = xl * ramp(from[0], target[0], k);
+                let pr = xr * ramp(from[1], target[1], k);
+                for (j, bus) in aux.iter_mut().enumerate().take(sends_on) {
+                    let sg = ramp(send_from[j], send_to[j], k);
+                    if sg == 0.0 {
+                        continue;
+                    }
+                    // PRE: vor dem Fader (Mono liegt auf beiden Seiten), POST: hinter Fader und Pan
+                    let (a, b) = if pre[j] { (xl, xr) } else { (pl, pr) };
+                    bus[0][i] += a * sg;
+                    bus[1][i] += b * sg;
+                }
+                let bg = ramp(from[3], target[3], k);
+                out_l[i] += pl * bg;
+                out_r[i] += pr * bg;
+                // Meter hinter dem Fader, vor den Routing-Ordnern. Stereo: hinter der Balance;
+                // Mono: vor dem Pan (Pan-Gesetz herausgerechnet), stereo gewordene Mono-Spur: Mitte
+                if t.stereo {
+                    sl[i] = pl;
+                    sr[i] = pr;
+                } else {
+                    sl[i] = 0.5 * (xl + xr) * ramp(from[2], target[2], k);
+                }
+            }
+            t.params.meter.l.add(sl);
             if t.stereo {
-                debug_assert!(wide);
-                for i in 0..n {
-                    let k = (i + 1) as f32 * inv;
-                    sl[i] *= from[0] + (target[0] - from[0]) * k;
-                    sr[i] *= from[1] + (target[1] - from[1]) * k;
-                }
-                t.params.meter.l.add(sl);
                 t.params.meter.r.add(sr);
-                for i in 0..n {
-                    out_l[i] += sl[i];
-                    out_r[i] += sr[i];
-                }
-            } else if wide {
-                // Mono-Spur, durch das Rack stereo geworden: Pan wirkt wie Balance mit der
-                // Kurve der Mono-Spur (panner.ts), Meter = Mitte beider Seiten nach dem Fader
-                for i in 0..n {
-                    let k = (i + 1) as f32 * inv;
-                    out_l[i] += sl[i] * (from[0] + (target[0] - from[0]) * k);
-                    out_r[i] += sr[i] * (from[1] + (target[1] - from[1]) * k);
-                }
-                let fader = t.params.gain.load();
-                for i in 0..n {
-                    sl[i] = 0.5 * (sl[i] + sr[i]) * fader;
-                }
-                t.params.meter.l.add(sl);
-            } else {
-                // Mono-Spur: Meter hinter dem Fader, vor dem Pan (wie im Browser)
-                for i in 0..n {
-                    let k = (i + 1) as f32 * inv;
-                    let x = sl[i];
-                    out_l[i] += x * (from[0] + (target[0] - from[0]) * k);
-                    out_r[i] += x * (from[1] + (target[1] - from[1]) * k);
-                }
-                // Meter: Pegel nach Fader (Pan-Gesetz herausgerechnet: Mitte = Fader)
-                let fader = t.params.gain.load();
-                for v in sl.iter_mut() {
-                    *v *= fader;
-                }
-                t.params.meter.l.add(sl);
             }
         }
     }
@@ -505,6 +589,92 @@ mod tests {
             in_shape: FadeShape::Lin,
             out_shape: FadeShape::Lin,
         }
+    }
+
+    fn ret(key: u32, gain: f32) -> (Arc<TrackParams>, TrackMix) {
+        let p = Arc::new(TrackParams::new(gain, 0.0, key));
+        p.active.store(true, Ordering::Relaxed);
+        let t = TrackMix::new(p.clone(), true, vec![], 48_000.0, StripSettings::default(), no_rack()).into_return(0);
+        (p, t)
+    }
+
+    /// PRE-Send greift vor dem Fader ab (Mono auf beiden Seiten), POST hinter Fader und Pan
+    #[test]
+    fn sends_feed_return() {
+        let p = Arc::new(TrackParams::new(0.0, 0.0, 1));
+        p.sends[0].store(1.0);
+        p.pre[0].store(true, Ordering::Relaxed);
+        let t = TrackMix::new(
+            p.clone(),
+            false,
+            vec![clip(buf(vec![1.0; 4096]), 0, 4096)],
+            48_000.0,
+            StripSettings::default(),
+            no_rack(),
+        );
+        let (rp, r) = ret(2, 0.5);
+        let mut m = Mix::new(vec![t, r]);
+        let (mut l, mut rr) = (vec![0.0; 64], vec![0.0; 64]);
+        m.render(0, 64, true, &mut l, &mut rr);
+        assert!(
+            (l[63] - 0.5).abs() < 1e-6 && (rr[63] - 0.5).abs() < 1e-6,
+            "PRE bei Fader zu: {} {}",
+            l[63],
+            rr[63]
+        );
+        // POST, Fader auf, ganz rechts: Return bekommt nur rechts
+        p.pre[0].store(false, Ordering::Relaxed);
+        p.gain.store(1.0);
+        p.pan.store(1.0);
+        rp.gain.store(1.0);
+        for b in 1..3 {
+            l.fill(0.0);
+            rr.fill(0.0);
+            m.render(b * 64, 64, true, &mut l, &mut rr);
+        }
+        // Spur rechts (1) + Return rechts (1), links nichts
+        assert!(l[63].abs() < 1e-6, "{}", l[63]);
+        assert!((rr[63] - 2.0).abs() < 1e-5, "{}", rr[63]);
+        // Return ohne Signal: Eingang zu
+        rp.active.store(false, Ordering::Relaxed);
+        l.fill(0.0);
+        rr.fill(0.0);
+        m.render(192, 64, true, &mut l, &mut rr);
+        assert!((rr[63] - 1.0).abs() < 1e-5, "{}", rr[63]);
+    }
+
+    /// Nach dem Stoppen klingt das Echo aus, danach ist das Rack leer
+    #[test]
+    fn rack_rings_out_after_stop() {
+        use super::super::rack::FxUnitSpec;
+        let echo = FxUnitSpec {
+            id: "e".into(),
+            kind: "echo".into(),
+            on: true,
+            params: [("time", 20.0), ("feedback", 0.0), ("wow", 0.0), ("mix", 100.0)]
+                .iter()
+                .map(|(k, v)| (k.to_string(), *v))
+                .collect(),
+        };
+        let rack = Box::new(Rack::new(&[echo], 48_000.0, &mut HashMap::new()));
+        let p = Arc::new(TrackParams::new(1.0, 0.0, 1));
+        let t = TrackMix::new(p, true, vec![clip(buf(vec![0.5; 512]), 0, 512)], 48_000.0, StripSettings::default(), rack);
+        let mut m = Mix::new(vec![t]);
+        let (mut l, mut r) = (vec![0.0; 512], vec![0.0; 512]);
+        m.render(0, 512, true, &mut l, &mut r);
+        // Stopp: das Echo (20 ms = 960 Samples) kommt trotzdem
+        let mut heard = 0f32;
+        for _ in 0..4 {
+            l.fill(0.0);
+            r.fill(0.0);
+            m.render(0, 512, false, &mut l, &mut r);
+            heard = heard.max(l.iter().fold(0.0, |a, v| a.max(v.abs())));
+        }
+        assert!(heard > 0.1, "kein Ausklang: {heard}");
+        for _ in 0..200 {
+            m.render(0, 512, false, &mut l, &mut r);
+        }
+        assert_eq!(m.tracks[0].ring, 0);
     }
 
     #[test]
