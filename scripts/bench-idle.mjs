@@ -39,4 +39,6 @@ await page.evaluate(() => { window.fastdaw.ui.view = 'edit'; window.fastdaw.emit
 await measure('edit idle');
 await page.evaluate(() => { window.fastdaw.ui.view = 'mix'; window.fastdaw.emit(true); });
 await measure('mix idle');
+await page.locator('.topbar .view-mst').tap();
+await measure('console idle');
 await browser.close();
