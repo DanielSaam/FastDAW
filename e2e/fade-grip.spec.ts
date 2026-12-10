@@ -34,3 +34,35 @@ test('Fade-Out: Griff greift auch knapp neben dem Clip-Rand, DUP bleibt aus dem 
   expect(c2.fadeIn).toBeGreaterThan(0.3);
   expect(c2.start).toBe(t.clips[0].start);
 });
+
+// Loops per DUP Stoß an Stoß: kein Material für einen Crossfade. Früher machte der Griff dann
+// einen Crossfade der Länge 0 (also nichts), jetzt einen normalen Fade im Clip.
+test('Fade-Griffe an Clips Stoß an Stoß ohne Überhang ergeben normale Fades', async ({ daw, page }) => {
+  await daw.importAudio([{ name: 'loop.wav', tone: { seconds: 2, freq: 330, amp: 0.3 } }]);
+  const [t] = await daw.tracks();
+  const first = page.locator(`.clip[data-clip="${t.clips[0].id}"]`);
+  await first.tap({ position: { x: 30, y: 40 } });
+  await page.locator('.clip-tools [data-act=dup]').tap();
+  await expect.poll(async () => (await daw.track(t.name)).clips.length).toBe(2);
+  const px = await page.evaluate(() => window.fastdaw.ui.pxPerSec);
+
+  // Fade-Out am ersten Clip (rechts stößt die Kopie an)
+  await first.tap({ position: { x: 30, y: 40 } });
+  const out = await daw.center(first.locator('.fade-h.out'));
+  await daw.drag(out, { x: out.x - 0.5 * px, y: out.y });
+  const clips = (await daw.track(t.name)).clips.sort((x, y) => x.start - y.start);
+  const a = clips[0];
+  let b = clips[1];
+  expect(a.fadeOut).toBeGreaterThan(0.3);
+  expect(a.duration).toBeCloseTo(2, 3);
+  expect(b.start).toBeCloseTo(2, 3);
+
+  // Fade-In an der Kopie (links stößt der erste Clip an)
+  const second = page.locator(`.clip[data-clip="${b.id}"]`);
+  await second.tap({ position: { x: 60, y: 22 } });
+  const inn = await daw.center(second.locator('.fade-h.in'));
+  await daw.drag(inn, { x: inn.x + 0.5 * px, y: inn.y });
+  b = (await daw.track(t.name)).clips.sort((x, y) => x.start - y.start)[1];
+  expect(b.fadeIn).toBeGreaterThan(0.3);
+  expect(b.start).toBeCloseTo(2, 3);
+});

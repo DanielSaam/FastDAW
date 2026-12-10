@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   clampGainDb,
   clipFades,
+  crossfadeRoom,
   fadeCurve,
   fadeEnvelope,
   fadeGainAt,
@@ -201,5 +202,20 @@ describe('Clip-Gain und Speichern', () => {
     p.tracks[0].clips.push(clip('a', 0, 2, { fadeIn: 0.25, fadeOutShape: 's', gainDb: -6 }));
     const n = normalizeProject(JSON.parse(JSON.stringify(p)));
     expect(n.tracks[0].clips[0]).toMatchObject({ fadeIn: 0.25, fadeOutShape: 's', gainDb: -6 });
+  });
+});
+
+describe('crossfadeRoom', () => {
+  it('ist 0 bei Loops Stoß an Stoß ohne Überhang, sonst so groß wie das Material', () => {
+    const a = clip('a', 0, 2);
+    const b = clip('b', 2, 2);
+    expect(crossfadeRoom(a, b, 2)).toBe(0);
+    // a hat 0,5 s Material hinter seinem Ende
+    expect(crossfadeRoom(a, b, 2.5)).toBeCloseTo(0.5, 6);
+    // b beginnt 0,3 s in seiner Datei
+    expect(crossfadeRoom(a, { ...b, offset: 0.3 }, 2)).toBeCloseTo(0.3, 6);
+    // Ändert die Clips nicht
+    expect(a.duration).toBe(2);
+    expect(b.start).toBe(2);
   });
 });

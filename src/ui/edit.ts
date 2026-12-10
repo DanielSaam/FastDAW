@@ -9,7 +9,7 @@ import { DELETE, renameDialog } from './rename';
 import { activeUnits } from '../fx/registry';
 import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
-import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
+import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, crossfadeRoom, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
 import { ancestors, dbToGain, folderContents, shownTracks } from '../model';
 import { startReorder } from './reorder';
 import { folderDialog, groupMenu } from './groups';
@@ -1363,7 +1363,12 @@ export class EditWindow {
     const f = trackFades(track.clips).get(clip.id)!;
     if (other) {
       const [a, b] = side === 'out' ? [clip, other] : [other, clip];
-      return { kind: 'cross', side, track, clip: a, other: b, moved: false, x0, init: overlap(a, b), snap: [{ ...a }, { ...b }], links };
+      const buf = this.app.engine.buffers.get(a.bufferId);
+      // Ohne Material für einen Crossfade (Loops Stoß an Stoß) wird ein normaler Fade daraus,
+      // statt dass der Griff gar nichts tut
+      if (overlap(a, b) > 0 || crossfadeRoom(a, b, buf ? buf.duration : a.offset + a.duration) >= MIN_FADE) {
+        return { kind: 'cross', side, track, clip: a, other: b, moved: false, x0, init: overlap(a, b), snap: [{ ...a }, { ...b }], links };
+      }
     }
     return { kind: 'fade', side, track, clip, moved: false, x0, init: side === 'in' ? f.fadeIn : f.fadeOut, snap: [], links };
   }
