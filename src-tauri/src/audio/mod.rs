@@ -1,3 +1,5 @@
 pub mod engine;
+pub mod fxdsp;
 pub mod mix;
+pub mod rack;
 pub mod strip;

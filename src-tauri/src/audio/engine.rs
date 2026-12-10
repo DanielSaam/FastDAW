@@ -22,7 +22,9 @@ use cpal::HostId;
 use cpal::{FromSample, Sample, SampleFormat, SizedSample, StreamConfig, SupportedBufferSize};
 use serde::{Deserialize, Serialize};
 
+use super::fxdsp::FxParams;
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, MAX_BLOCK};
+use super::rack::{FxUnitSpec, Rack, SlotMeter};
 use super::strip::{StripSettings, StripSpec};
 
 // ---------------------------------------------------------------------------------------------
@@ -179,6 +181,27 @@ enum Cmd {
         key: u32,
         settings: StripSettings,
     },
+    /// Neues FX-Rack einer Spur (andere Module oder Reihenfolge)
+    Rack {
+        key: u32,
+        rack: Box<Rack>,
+    },
+    /// IN und Reglerwerte eines Moduls
+    Unit {
+        key: u32,
+        unit: u64,
+        on: bool,
+        params: Option<FxParams>,
+    },
+}
+
+/// Was der Audio-Thread zum Freigeben an den Steuer-Thread zurückgibt
+enum Garbage {
+    // Felder werden nur fallen gelassen
+    #[allow(dead_code)]
+    Mix(Box<Mix>),
+    #[allow(dead_code)]
+    Rack(Box<Rack>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -200,7 +223,7 @@ fn nanos(i: cpal::StreamInstant) -> u64 {
 
 struct OutState {
     cmds: rtrb::Consumer<Cmd>,
-    garbage: rtrb::Producer<Box<Mix>>,
+    garbage: rtrb::Producer<Garbage>,
     mix: Box<Mix>,
     shared: Arc<Shared>,
     pos: i64,
@@ -221,10 +244,7 @@ impl OutState {
                 Cmd::SetMix(mut m) => {
                     m.inherit(&mut self.mix);
                     let old = std::mem::replace(&mut self.mix, m);
-                    // Freigeben darf nur der Steuer-Thread; ist sein Ring voll, lieber ein Leck
-                    if let Err(rtrb::PushError::Full(old)) = self.garbage.push(old) {
-                        std::mem::forget(old);
-                    }
+                    self.dispose(Garbage::Mix(old));
                 }
                 Cmd::Play { from, lp } => {
                     self.pos = from;
@@ -237,7 +257,23 @@ impl OutState {
                 }
                 Cmd::Metronome(m) => self.metro = m,
                 Cmd::Strip { key, settings } => self.mix.set_strip(key, &settings),
+                Cmd::Rack { key, rack } => {
+                    if let Some(r) = self.mix.set_rack(key, rack) {
+                        self.dispose(Garbage::Rack(r));
+                    }
+                }
+                Cmd::Unit { key, unit, on, params } => self.mix.set_unit(key, unit, on, params),
             }
+        }
+        while let Some(r) = self.mix.take_retired() {
+            self.dispose(Garbage::Rack(r));
+        }
+    }
+
+    /// Freigeben darf nur der Steuer-Thread; ist sein Ring voll, lieber ein Leck
+    fn dispose(&mut self, g: Garbage) {
+        if let Err(rtrb::PushError::Full(g)) = self.garbage.push(g) {
+            std::mem::forget(g);
         }
     }
 
@@ -421,7 +457,7 @@ impl InState {
 struct OutputRig {
     _stream: cpal::Stream,
     cmds: rtrb::Producer<Cmd>,
-    garbage: rtrb::Consumer<Box<Mix>>,
+    garbage: rtrb::Consumer<Garbage>,
     sr: u32,
     channels: u16,
     device: cpal::Device,
@@ -472,6 +508,9 @@ pub struct TrackSpec {
     /// EQ und Kanal-Kompressor
     #[serde(default)]
     pub strip: StripSpec,
+    /// FX-Rack
+    #[serde(default)]
+    pub fx: Vec<FxUnitSpec>,
 }
 
 #[derive(Deserialize, Debug)]
@@ -506,6 +545,8 @@ pub struct Poll {
     pub meters: HashMap<String, [f32; 4]>,
     /// Je Spur größte Pegelreduktion des Kanal-Kompressors (dB) seit dem letzten Abruf
     pub gr: HashMap<String, f32>,
+    /// Pegelreduktion der Rack-Module (dB), Schlüssel "Spur-ID/Modul-ID", nur rechnende Module
+    pub fx: HashMap<String, f32>,
     pub master: [f32; 4],
     pub input: [f32; 4],
     pub xruns: u32,
@@ -522,6 +563,8 @@ pub struct Engine {
     buffers: HashMap<String, Arc<AudioBuf>>,
     params: HashMap<String, Arc<TrackParams>>,
     next_key: u32,
+    /// Meter der Rack-Module je Spur (Schlüssel aus unit_key)
+    fx_meters: HashMap<String, HashMap<u64, Arc<SlotMeter>>>,
     last_mix: Option<MixSpec>,
     metro: Metro,
     host_name: String,
@@ -661,6 +704,7 @@ impl Engine {
             buffers: HashMap::new(),
             params: HashMap::new(),
             next_key: 0,
+            fx_meters: HashMap::new(),
             last_mix: None,
             metro: Metro::default(),
             host_name: String::new(),
@@ -952,9 +996,13 @@ impl Engine {
                     })
                 })
                 .collect();
-            tracks.push(TrackMix::new(p, t.stereo, clips, sr, t.strip.settings()));
+            let meters = self.fx_meters.entry(t.id.clone()).or_default();
+            meters.retain(|k, _| t.fx.iter().any(|u| u.key() == *k));
+            let rack = Box::new(Rack::new(&t.fx, sr, meters));
+            tracks.push(TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), rack));
         }
         self.params.retain(|k, _| ids.contains(k));
+        self.fx_meters.retain(|k, _| ids.contains(k));
         self.shared.master_gain.store(spec.master_gain);
         self.last_mix = Some(spec);
         self.send(Cmd::SetMix(Box::new(Mix::new(tracks))));
@@ -975,6 +1023,37 @@ impl Engine {
                 }
             }
         }
+    }
+
+    /// FX-Rack einer Spur: nur Werte/IN → einzelne Befehle, sonst neues Rack
+    pub fn set_fx(&mut self, id: String, units: Vec<FxUnitSpec>) {
+        let sr = self.sr();
+        let Some(key) = self.params.get(&id).map(|p| p.key) else {
+            return;
+        };
+        let Some(t) = self.last_mix.as_mut().and_then(|m| m.tracks.iter_mut().find(|t| t.id == id)) else {
+            return;
+        };
+        let same = t.fx.len() == units.len() && t.fx.iter().zip(&units).all(|(a, b)| a.id == b.id && a.kind == b.kind);
+        let old = std::mem::replace(&mut t.fx, units);
+        let units = t.fx.clone();
+        if same {
+            for (u, o) in units.iter().zip(&old) {
+                if u.on != o.on || u.params != o.params {
+                    self.send(Cmd::Unit {
+                        key,
+                        unit: u.key(),
+                        on: u.on,
+                        params: u.params(),
+                    });
+                }
+            }
+            return;
+        }
+        let meters = self.fx_meters.entry(id).or_default();
+        meters.retain(|k, _| units.iter().any(|u| u.key() == *k));
+        let rack = Box::new(Rack::new(&units, sr, meters));
+        self.send(Cmd::Rack { key, rack });
     }
 
     pub fn set_params(&mut self, params: Vec<ParamSpec>, master_gain: f32) {
@@ -1034,6 +1113,12 @@ impl Engine {
         };
         let meters = self.params.iter().map(|(id, p)| (id.clone(), side(&p.meter))).collect();
         let gr = self.params.iter().map(|(id, p)| (id.clone(), p.take_reduction())).collect();
+        let fx = self
+            .fx_meters
+            .iter()
+            .filter_map(|(id, m)| self.last_mix.as_ref()?.tracks.iter().find(|t| &t.id == id).map(|t| (t, m)))
+            .flat_map(|(t, m)| t.fx.iter().filter_map(move |u| Some((format!("{}/{}", t.id, u.id), m.get(&u.key())?.take()))))
+            .collect();
         let lat = s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e9;
         let rec_seconds = self
             .input
@@ -1044,6 +1129,7 @@ impl Engine {
             pos: s.render_pos.load(Ordering::Relaxed) as f64 / sr - lat,
             meters,
             gr,
+            fx,
             master: side(&s.master),
             input: side(&s.input),
             xruns: s.xruns.load(Ordering::Relaxed),
@@ -1215,6 +1301,7 @@ mod tests {
                     out_shape: String::new(),
                 }],
                 strip: Default::default(),
+                fx: vec![],
             }],
             master_gain: 1.0,
         });
