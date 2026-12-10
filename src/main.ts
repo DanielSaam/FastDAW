@@ -39,7 +39,12 @@ async function boot(): Promise<void> {
   // FX-Rack: aus Kanalzug und Spurkopf erreichbar, darum außerhalb beider Fenster
   const fx = new FxPanel(app);
   edit.onFx = mix.onFx = (id) => fx.open(id);
-  const transport = new TransportBar(app, { zoom: (f) => edit.zoom(f), menu: () => session.open() });
+  const transport = new TransportBar(app, {
+    zoom: (f) => edit.zoom(f),
+    menu: () => session.open(),
+    console: () => (mastering.isOpen ? mastering.close() : mastering.open()),
+    consoleOpen: () => mastering.isOpen,
+  });
   const rec = new RecView(app);
   // Mastering-Konsole: liegt bildschirmfüllend über allem außer FX-Rack und Dialogen
   const consoleHost = new LocalHost(app, () => fx.open('master'));
@@ -49,6 +54,7 @@ async function boot(): Promise<void> {
     detach: link ? () => void openConsoleWindow((msg) => app.setStatus(`Mastering-Fenster: ${msg}`, true)) : undefined,
   });
   mix.onConsole = () => mastering.open();
+  mastering.onClose = () => transport.render();
   const main = document.createElement('main');
   main.append(edit.el, mix.el, rec.el);
   root.append(transport.el, main, mastering.el, fx.el, session.el, session.browser.el, locations.el);

@@ -6502,3 +6502,50 @@ body.reordering * {
 .native-audio select {
   max-width: 260px;
 }
+
+/* Einstieg in die Mastering-Konsole: eigene Taste neben EDIT/MIX, bernsteinfarben wie die Konsole */
+.seg-btn.view-mst {
+  color: #8a5a00;
+  font-weight: bold;
+}
+
+.seg-btn.view-mst.on {
+  color: #ffb02e;
+}
+
+.view-mst .mst-short {
+  display: none;
+}
+
+@media (max-width: 1060px) {
+  .view-mst .mst-long {
+    display: none;
+  }
+
+  .view-mst .mst-short {
+    display: inline;
+  }
+}
+
+/* Kleinstes Handy quer (780 px): Leiste minimal enger, damit MST noch hineinpasst */
+@media (max-width: 820px) and (orientation: landscape) {
+  .topbar-row .seg-btn {
+    min-width: 33px;
+    padding: 0 2px;
+  }
+
+  .topbar-row .tp {
+    width: 35px;
+  }
+
+  .topbar-row .counter {
+    min-width: 112px;
+  }
+}
+
+/* Hochformat: die vier Ansichtstasten füllen ihre Zelle (so breit wie der Transport darunter) */
+@media (orientation: portrait) and (max-width: 700px) {
+  .seg-views .seg-btn {
+    flex: 1;
+  }
+}
