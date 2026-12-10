@@ -11,13 +11,13 @@
 use super::strip::{biquad_coefs, FilterSetting, FilterType};
 
 /// Wie HEADROOM in src/fx/shaper.ts
-const HEADROOM: f64 = 16.0;
+pub(super) const HEADROOM: f64 = 16.0;
 /// Wie CURVE_POINTS in src/fx/shaper.ts
-const CURVE_POINTS: usize = 4097;
+pub(super) const CURVE_POINTS: usize = 4097;
 /// Laufzeit des Oversampling-Shapers in Samples (wie Chrome, shaperLatencyFrames)
 pub const SHAPER_LATENCY: usize = 192;
 /// Zeitkonstante der Regler (setTargetAtTime(v, now, 0.02))
-const PARAM_TAU: f64 = 0.02;
+pub(super) const PARAM_TAU: f64 = 0.02;
 /// Filterlänge des Oversamplings (bei 4-facher Rate), ungerade: Laufzeit 256 = 64 Samples je Filter.
 /// Länge, Ecke und Fenster sind so gewählt, dass das Ergebnis Chrome am nächsten kommt (Test close_to_chrome)
 const OS_TAPS: usize = 513;
@@ -31,32 +31,32 @@ fn lin(db: f64) -> f64 {
 
 /// Glättet einen Wert wie AudioParam.setTargetAtTime
 #[derive(Clone, Copy)]
-struct Smooth {
-    cur: f64,
-    target: f64,
+pub(super) struct Smooth {
+    pub(super) cur: f64,
+    pub(super) target: f64,
 }
 
 impl Smooth {
-    fn new(v: f64) -> Self {
+    pub(super) fn new(v: f64) -> Self {
         Self { cur: v, target: v }
     }
 
     #[inline]
-    fn next(&mut self, k: f64) -> f64 {
+    pub(super) fn next(&mut self, k: f64) -> f64 {
         self.cur = self.target + (self.cur - self.target) * k;
         self.cur
     }
 
-    fn snap(&mut self) {
+    pub(super) fn snap(&mut self) {
         self.cur = self.target;
     }
 
-    fn moving(&self) -> bool {
+    pub(super) fn moving(&self) -> bool {
         self.cur != self.target
     }
 
     /// Ganzen Block auf einmal gleiten (für Filterfrequenzen, die je Block neu berechnet werden)
-    fn block(&mut self, k_block: f64) -> f64 {
+    pub(super) fn block(&mut self, k_block: f64) -> f64 {
         self.cur = self.target + (self.cur - self.target) * k_block;
         if (self.cur - self.target).abs() <= 1e-9 * self.target.abs().max(1.0) {
             self.cur = self.target;
@@ -67,7 +67,7 @@ impl Smooth {
 
 /// BiquadFilterNode: Koeffizienten nach Spezifikation, Direktform I in f64, zwei Kanäle
 #[derive(Clone, Copy)]
-struct Biquad {
+pub(super) struct Biquad {
     set: FilterSetting,
     c: [f64; 5],
     st: [[f64; 4]; 2],
@@ -78,7 +78,7 @@ struct Biquad {
 }
 
 impl Biquad {
-    fn new(kind: FilterType, freq: f64, q: f64, gain: f64) -> Self {
+    pub(super) fn new(kind: FilterType, freq: f64, q: f64, gain: f64) -> Self {
         Self {
             set: FilterSetting {
                 kind,
@@ -96,13 +96,13 @@ impl Biquad {
         }
     }
 
-    fn target(&mut self, freq: f64, q: f64, gain: f64) {
+    pub(super) fn target(&mut self, freq: f64, q: f64, gain: f64) {
         self.freq.target = freq;
         self.q.target = q;
         self.gain.target = gain;
     }
 
-    fn snap(&mut self) {
+    pub(super) fn snap(&mut self) {
         self.freq.snap();
         self.q.snap();
         self.gain.snap();
@@ -110,7 +110,7 @@ impl Biquad {
     }
 
     /// Koeffizienten für den nächsten Block (gleitende Regler)
-    fn update(&mut self, k_block: f64, sr: f64) {
+    pub(super) fn update(&mut self, k_block: f64, sr: f64) {
         if self.freq.moving() || self.q.moving() || self.gain.moving() || self.dirty {
             self.set.frequency = self.freq.block(k_block);
             self.set.q = self.q.block(k_block);
@@ -120,12 +120,12 @@ impl Biquad {
         }
     }
 
-    fn reset(&mut self) {
+    pub(super) fn reset(&mut self) {
         self.st = [[0.0; 4]; 2];
     }
 
     #[inline]
-    fn tick(&mut self, x: f64, ch: usize) -> f64 {
+    pub(super) fn tick(&mut self, x: f64, ch: usize) -> f64 {
         let [b0, b1, b2, a1, a2] = self.c;
         let s = &mut self.st[ch];
         let mut y = b0 * x + b1 * s[0] + b2 * s[1] - a1 * s[2] - a2 * s[3];
@@ -249,17 +249,7 @@ impl Shaper {
     /// Kennlinie wie in der Spezifikation: (Länge - 1) / 2 · (x + 1), linear zwischen den Stützstellen
     #[inline]
     fn curve(&self, x: f64) -> f64 {
-        let n = self.curve.len();
-        let v = (n - 1) as f64 * 0.5 * (x + 1.0);
-        if v <= 0.0 {
-            return self.curve[0] as f64;
-        }
-        if v >= (n - 1) as f64 {
-            return self.curve[n - 1] as f64;
-        }
-        let k = v as usize;
-        let f = v - k as f64;
-        (1.0 - f) * self.curve[k] as f64 + f * self.curve[k + 1] as f64
+        curve_at(&self.curve, x)
     }
 
     /// Ein Sample-Paar durch die Kennlinie (stereo: false rechnet nur links)
@@ -294,6 +284,22 @@ impl Shaper {
         }
         self.tail.tick(out)
     }
+}
+
+/// WaveShaperNode ohne Oversampling: (Länge - 1) / 2 · (x + 1), linear zwischen den Stützstellen
+#[inline]
+pub(super) fn curve_at(curve: &[f32], x: f64) -> f64 {
+    let n = curve.len();
+    let v = (n - 1) as f64 * 0.5 * (x + 1.0);
+    if v <= 0.0 {
+        return curve[0] as f64;
+    }
+    if v >= (n - 1) as f64 {
+        return curve[n - 1] as f64;
+    }
+    let k = v as usize;
+    let f = v - k as f64;
+    (1.0 - f) * curve[k] as f64 + f * curve[k + 1] as f64
 }
 
 /// Tiefpass für das Oversampling: gefensterter Sinc (Kaiser)
@@ -336,7 +342,11 @@ fn bessel_i0(x: f64) -> f64 {
 
 /// tapeShape in shaper.ts
 fn tape_shape(u: f64) -> f64 {
-    let bias: f64 = 0.15;
+    tape_shape_bias(u, 0.15)
+}
+
+/// tapeShape(u, bias) in shaper.ts
+pub(super) fn tape_shape_bias(u: f64, bias: f64) -> f64 {
     let t = bias.tanh();
     ((u + bias).tanh() - t) / (1.0 - t * t)
 }

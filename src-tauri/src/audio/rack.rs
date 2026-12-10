@@ -20,6 +20,7 @@ use std::sync::Arc;
 use serde::Deserialize;
 
 use super::color::Delay;
+use super::conv::Convolver;
 use super::fxdsp::{FxDsp, FxKind, FxParams};
 use super::mix::MAX_BLOCK;
 
@@ -137,6 +138,7 @@ impl Rack {
                 let dsp = params.map(|p| {
                     let mut d = Box::new(FxDsp::new(p.kind, sr));
                     d.set(&p);
+                    d.prepare();
                     d.reset();
                     d
                 });
@@ -202,6 +204,7 @@ impl Rack {
                 if let Some(p) = &s.params {
                     a.set(p);
                 }
+                a.adopt(b);
             }
         }
     }
@@ -249,11 +252,32 @@ impl Rack {
         }
     }
 
-    /// Rechnet den Block an Ort und Stelle (r = None: Mono-Spur)
-    pub fn process(&mut self, l: &mut [f32], mut r: Option<&mut [f32]>, n: usize) {
+    /// Neue Faltung (Hall) für ein Modul; gibt zurück, was freizugeben ist
+    pub fn load_ir(&mut self, key: u64, conv: Box<Convolver>) -> Option<Box<Convolver>> {
+        let targets = self.slots.iter_mut().chain(self.pending.iter_mut().flat_map(|p| p.slots.iter_mut()));
+        match targets.filter(|s| s.key == key).find_map(|s| s.dsp.as_mut()) {
+            Some(d) => d.load_ir(conv),
+            None => Some(conv),
+        }
+    }
+
+    /// Ausgeblendete Faltung eines Moduls zum Freigeben
+    pub fn take_spent(&mut self) -> Option<Box<Convolver>> {
+        self.slots.iter_mut().find_map(|s| s.dsp.as_mut().and_then(|d| d.take_spent()))
+    }
+
+    /// Rechnet den Block an Ort und Stelle. stereo = false: Mono-Spur, nur l zählt; macht ein
+    /// Modul daraus Stereo (CHORUS, Hall), kopiert das Rack l nach r. Gibt zurück, ob r gilt.
+    pub fn process(&mut self, l: &mut [f32], r: &mut [f32], stereo: bool, n: usize) -> bool {
         let k_slot = (-1.0 / (SLOT_TAU * self.sr)).exp();
+        let mut wide = stereo;
         for s in &mut self.slots {
             let Some(dsp) = &mut s.dsp else { continue };
+            if !wide && dsp.kind().widens() && (s.on || s.active) {
+                r[..n].copy_from_slice(&l[..n]);
+                wide = true;
+            }
+            let mut r = if wide { Some(&mut r[..]) } else { None };
             let target = if s.on { 1.0 } else { 0.0 };
             if let Some(align) = &mut s.align {
                 // Laufzeit: trockener Weg immer verzögert, auch wenn das Modul aus ist
@@ -312,7 +336,8 @@ impl Rack {
                 s.meter.clear();
             }
         }
-        self.rewire(l, r, n);
+        self.rewire(l, if wide { Some(r) } else { None }, n);
+        wide
     }
 
     /// Ohne Wiedergabe: Umschaltungen sofort fertig machen (es klingt ja nichts)
@@ -396,7 +421,7 @@ mod tests {
         for b in 0..20 {
             let mut x = signal(b);
             let mut y = x.clone();
-            rack.process(&mut x, None, 128);
+            rack.process(&mut x, &mut [0.0; 128], false, 128);
             dsp.process(&mut y, None, 128);
             assert_eq!(x, y, "Block {b}");
         }
@@ -405,11 +430,11 @@ mod tests {
         rack.set_unit(unit_key("a"), false, None);
         for b in 20..80 {
             let mut x = signal(b);
-            rack.process(&mut x, None, 128);
+            rack.process(&mut x, &mut [0.0; 128], false, 128);
         }
         let mut x = signal(80);
         let want = x.clone();
-        rack.process(&mut x, None, 128);
+        rack.process(&mut x, &mut [0.0; 128], false, 128);
         assert_eq!(x, want);
         assert!(!rack.slots[0].active);
     }
@@ -423,7 +448,7 @@ mod tests {
         let mut rack = Rack::new(&[a.clone(), b.clone()], sr, &mut meters);
         for blk in 0..10 {
             let mut x = signal(blk);
-            rack.process(&mut x, None, 128);
+            rack.process(&mut x, &mut [0.0; 128], false, 128);
         }
         let next = Box::new(Rack::new(&[b, a], sr, &mut meters));
         rack.replace(next);
@@ -431,7 +456,7 @@ mod tests {
         let mut min = f32::MAX;
         for blk in 10..40 {
             let mut x = signal(blk);
-            rack.process(&mut x, None, 128);
+            rack.process(&mut x, &mut [0.0; 128], false, 128);
             min = min.min(x.iter().fold(0f32, |m, v| m.max(v.abs())));
         }
         // Kurz ganz zu, dann umgesteckt und wieder offen
@@ -457,12 +482,46 @@ mod tests {
         }
     }
 
+    /// Mono-Spur: vor dem CHORUS mono, dahinter stereo; ohne Chorus bleibt sie mono
+    #[test]
+    fn chorus_widens_mono_track() {
+        let sr = 48_000.0;
+        let mut meters = HashMap::new();
+        let mut rack = Rack::new(&[unit("t", "tube", true, &[]), unit("c", "chorus", true, &[("mix", 100.0)])], sr, &mut meters);
+        let mut wide_diff = 0f32;
+        for b in 0..40 {
+            let mut l = signal(b);
+            let mut r = vec![0.0; 128];
+            assert!(rack.process(&mut l, &mut r, false, 128));
+            wide_diff = wide_diff.max(l.iter().zip(&r).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max));
+        }
+        assert!(wide_diff > 0.01, "links und rechts gleich: {wide_diff}");
+        let mut plain = Rack::new(&[unit("t", "tube", true, &[])], sr, &mut meters);
+        assert!(!plain.process(&mut signal(0), &mut [0.0; 128], false, 128));
+        // Hall: eine Spur mit einem einzelnen Impuls klingt danach auf beiden Seiten nach
+        let mut verb = Rack::new(&[unit("v", "reverb", true, &[("decay", 0.5), ("predelay", 0.0)])], sr, &mut meters);
+        let mut energy = [0.0f64; 2];
+        for b in 0..60 {
+            let mut l = vec![0.0f32; 128];
+            if b == 0 {
+                l[0] = 1.0;
+            }
+            let mut r = vec![0.0; 128];
+            assert!(verb.process(&mut l, &mut r, false, 128));
+            for i in 0..128 {
+                energy[0] += (l[i] as f64).powi(2);
+                energy[1] += (r[i] as f64).powi(2);
+            }
+        }
+        assert!(energy[0] > 1e-6 && energy[1] > 1e-6, "{energy:?}");
+    }
+
     #[test]
     fn unknown_modules_pass_through() {
-        let mut rack = Rack::new(&[unit("t", "chorus", true, &[])], 48_000.0, &mut HashMap::new());
+        let mut rack = Rack::new(&[unit("t", "future", true, &[])], 48_000.0, &mut HashMap::new());
         let mut x = signal(0);
         let want = x.clone();
-        rack.process(&mut x, None, 128);
+        rack.process(&mut x, &mut [0.0; 128], false, 128);
         assert_eq!(x, want);
     }
 }

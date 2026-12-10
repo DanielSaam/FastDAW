@@ -67,13 +67,15 @@ Audio-Engine in Rust** statt Web Audio: kleinere Puffer und damit deutlich wenig
 
 Was der Prototyp nativ kann: Clips abspielen (mit Fades, Crossfades, Clip-Gain), Loop, eine Spur aufnehmen
 (auch Punch und Loop-Aufnahme), Metronom und Vorzähler, Fader/Pan/Mute/Solo samt Automation, Meter,
-Kanal-EQ (BRIT und NASH 32) und Kanal-Kompressor samt GR-Anzeige, im FX-Rack OPTO, FET, DE-ESSER, GATE, TUBE,
-TAPE, PROGRAM EQ und PITCH TUNE, dazu der Laufzeitausgleich (TUBE und TAPE verzögern um 192 Samples, PITCH TUNE um
+Kanal-EQ (BRIT und NASH 32) und Kanal-Kompressor samt GR-Anzeige, das ganze FX-Rack (OPTO, FET, DE-ESSER, GATE, TUBE,
+TAPE, PROGRAM EQ, PITCH TUNE, CHORUS ENSEMBLE, TAPE ECHO, PLATE · SPRING; eine Mono-Spur wird hinter CHORUS oder Hall
+stereo), dazu der Laufzeitausgleich (TUBE und TAPE verzögern um 192 Samples, PITCH TUNE um
 576, wie im Browser).
 Kanalzug und Rack-Module rechnen in Rust dieselben Formeln wie im Browser (Tests gegen Referenzen aus dem Web-Code,
-`scripts/strip-fixture.ts`, `scripts/fx-fixture.ts`, für TUBE/TAPE/PROGRAM EQ aus Chromium `scripts/color-fixture.ts`:
-Abweichung unter -69 dB).
-Noch nicht zu hören: CHORUS, Hall, Echo, Sends und Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter über Web Audio rechnet).
+`scripts/strip-fixture.ts`, `scripts/fx-fixture.ts`, für die Web-Audio-Module aus Chromium `scripts/color-fixture.ts` und `scripts/space-fixture.ts`:
+Abweichung unter -69 dB). Der Hall faltet ohne Laufzeit (direkter Kopf plus zwei FFT-Stufen, die große über
+einen Block verteilt).
+Noch nicht zu hören: Sends und Master-Sektion (die Regler sind da, wirken aber erst im Bounce, der weiter über Web Audio rechnet).
 
 ![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
 
