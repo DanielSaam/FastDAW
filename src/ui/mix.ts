@@ -550,20 +550,38 @@ export class MixWindow {
       if (dragged) return;
       void trackMenu(app, scribble, strip.track.id);
     };
-    scribble.addEventListener('contextmenu', (e) => e.preventDefault());
+    // Android: langes Drücken würde sonst den Text im Scribble-Strip markieren bzw. ein Menü öffnen
+    // und dabei den Pointer abbrechen, bevor das Umsortieren beginnt
+    for (const ev of ['contextmenu', 'selectstart', 'dragstart']) scribble.addEventListener(ev, (e) => e.preventDefault());
     scribble.addEventListener('pointerdown', (e) => {
-      if (app.engine.recording) return;
+      if (app.engine.recording || !e.isPrimary) return;
       dragged = false;
       const x0 = e.clientX, y0 = e.clientY;
+      const touch = e.pointerType === 'touch';
       const cancel = () => {
         if (press !== null) clearTimeout(press);
         press = null;
         window.removeEventListener('pointermove', moved);
         window.removeEventListener('pointerup', cancel);
-        window.removeEventListener('pointercancel', cancel);
+        window.removeEventListener('pointercancel', pointerCancel);
+        window.removeEventListener('touchmove', touchMoved);
+        window.removeEventListener('touchend', touchEnd);
+        window.removeEventListener('touchcancel', touchEnd);
       };
+      const far = (x: number, y: number) => Math.hypot(x - x0, y - y0) > 8;
       const moved = (ev: PointerEvent) => {
-        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > 8) cancel();
+        if (ev.pointerId === e.pointerId && far(ev.clientX, ev.clientY)) cancel();
+      };
+      // Bei Touch zählt der Finger selbst: Android meldet pointercancel teils schon beim Halten.
+      // Wischt er weg (Mixer scrollt), ist es kein langes Drücken mehr.
+      const pointerCancel = (ev: PointerEvent) => {
+        if (ev.pointerId === e.pointerId && !touch) cancel();
+      };
+      const touchMoved = (ev: TouchEvent) => {
+        if (ev.touches.length > 1 || Array.from(ev.touches).every((tc) => far(tc.clientX, tc.clientY))) cancel();
+      };
+      const touchEnd = (ev: TouchEvent) => {
+        if (ev.touches.length === 0) cancel();
       };
       press = window.setTimeout(() => {
         cancel();
@@ -579,7 +597,12 @@ export class MixWindow {
       }, LONG_PRESS_MS);
       window.addEventListener('pointermove', moved);
       window.addEventListener('pointerup', cancel);
-      window.addEventListener('pointercancel', cancel);
+      window.addEventListener('pointercancel', pointerCancel);
+      if (touch) {
+        window.addEventListener('touchmove', touchMoved, { passive: true });
+        window.addEventListener('touchend', touchEnd);
+        window.addEventListener('touchcancel', touchEnd);
+      }
     });
     return strip;
   }

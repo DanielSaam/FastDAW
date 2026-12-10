@@ -269,6 +269,9 @@ export class VuMeter {
   private w = 0;
   private h = 0;
   private radius = 0;
+  /** Zeigerlager (y) und Tick-Länge, wie sie drawFace für diese Größe berechnet hat */
+  private cy = 0;
+  private tick = 0;
   private size: ElementSize;
   /** Stereo-Kanalzug: Ziffernblatt trägt die Aufschrift STEREO wie ein Doppel-VU an der Konsole */
   private stereoFace = false;
@@ -319,11 +322,29 @@ export class VuMeter {
     g.fillStyle = bg;
     g.fillRect(0, 0, w, h);
     const cx = w / 2;
-    const cy = h * 1.12;
     const fs = Math.max(6, h * 0.12);
-    // Radius so wählen, dass Skala und Beschriftung auch auf breiten Metern ins Fenster passen
-    const r = Math.min(h * 0.86, (w / 2 - fs * 1.4) / Math.sin((VU_SWEEP / 2) * (Math.PI / 180)) - h * 0.17);
+    const half = Math.sin((VU_SWEEP / 2) * (Math.PI / 180));
+    // Schmale Meter (Narrow Mix) sind gebaut wie echte Mini-VUs: der Skalenbogen nutzt die ganze
+    // Breite, die Zahlen stehen knapp darüber (an den Enden nach innen gerückt), das Zeigerlager
+    // sitzt am unteren Rand. Vorher bestimmte die Zahlenbreite den Radius, und die Skala schrumpfte
+    // zu einem kleinen Bogen unten in der Mitte.
+    const narrow = w <= 60;
+    const tick = narrow ? Math.max(2.5, h * 0.08) : h * 0.08;
+    const labelR = narrow ? tick + fs * 0.85 : h * 0.17;
+    let cy = h * 1.12;
+    let r: number;
+    if (narrow) {
+      // Ticks müssen ganz ins Fenster passen, die Zahlen oben auch
+      const top = fs * 0.6 + Math.max(1.5, h * 0.05);
+      r = Math.max(6, Math.min(h * 0.86, (w / 2 - 2) / half - tick, cy - labelR - top));
+      cy = Math.min(cy, r + labelR + top);
+    } else {
+      // Radius so wählen, dass Skala und Beschriftung auch auf breiten Metern ins Fenster passen
+      r = Math.min(h * 0.86, (w / 2 - fs * 1.4) / half - labelR);
+    }
     this.radius = r;
+    this.cy = cy;
+    this.tick = tick;
     // Skalenbogen: schwarz bis 0, rot ab 0
     const arc = (from: number, to: number, color: string, width: number) => {
       g.beginPath();
@@ -332,27 +353,32 @@ export class VuMeter {
       g.lineWidth = width;
       g.stroke();
     };
-    arc(VU_MIN, 0, '#222', 1.2);
-    arc(0, VU_MAX, '#c8201b', 3.2);
+    arc(VU_MIN, 0, '#222', narrow ? 1 : 1.2);
+    arc(0, VU_MAX, '#c8201b', narrow ? 2.4 : 3.2);
     const ticks = [-20, -10, -7, -5, -3, -2, -1, 0, 1, 2, 3];
     g.textAlign = 'center';
     g.textBaseline = 'middle';
     g.font = `600 ${fs}px "Arial Narrow", Arial, sans-serif`;
+    // Schmale Meter nur mit den wichtigsten Zahlen, sonst laufen sie ineinander
+    const shown = w > 60 ? ticks : w >= 56 ? [-20, -10, -5, 0, 3] : [-20, -7, 0, 3];
     for (const t of ticks) {
       const a = vuToAngle(t);
       const s = Math.sin(a);
       const c = Math.cos(a);
       g.beginPath();
       g.moveTo(cx + s * r, cy - c * r);
-      g.lineTo(cx + s * (r + h * 0.08), cy - c * (r + h * 0.08));
+      g.lineTo(cx + s * (r + tick), cy - c * (r + tick));
       g.strokeStyle = t > 0 ? '#c8201b' : '#222';
-      g.lineWidth = 1.2;
+      g.lineWidth = narrow ? 1 : 1.2;
       g.stroke();
-      // Schmale Meter (Narrow Mix) nur mit den wichtigsten Zahlen, sonst laufen sie ineinander
-      if (w > 60 || (w >= 56 ? [-20, -10, -5, 0, 3] : [-20, -7, 0, 3]).includes(t)) {
+      if (shown.includes(t)) {
         g.fillStyle = t >= 0 ? '#c8201b' : '#222';
-        const lr = r + h * 0.17;
-        g.fillText(t > 0 ? `+${t}` : `${Math.abs(t)}`, cx + s * lr, cy - c * lr);
+        const text = t > 0 ? `+${t}` : `${Math.abs(t)}`;
+        let x = cx + s * labelR + s * r;
+        // Am Rand nach innen rücken statt abschneiden
+        const tw = g.measureText(text).width / 2 + 1;
+        if (narrow) x = Math.min(w - tw, Math.max(tw, x));
+        g.fillText(text, x, cy - c * (r + labelR));
       }
     }
     g.fillStyle = '#222';
@@ -361,8 +387,15 @@ export class VuMeter {
     if (w >= 56) g.fillText(this.el.dataset.label ?? 'VU', cx, h * (this.stereoFace ? 0.55 : 0.62));
     // Stereo: kleine Zweitaufschrift unter VU (schmal nur ST), damit der Spurname frei bleibt
     if (this.stereoFace) {
-      g.font = `700 ${Math.max(6, fs * 0.8)}px "Arial Narrow", Arial, sans-serif`;
-      g.fillText(w >= 56 ? 'STEREO' : 'ST', cx, h * (w >= 56 ? 0.77 : 0.82));
+      const sf = Math.max(6, fs * 0.8);
+      g.font = `700 ${sf}px "Arial Narrow", Arial, sans-serif`;
+      // Schmal: im freien Feld über der Lagerabdeckung, nicht zwischen den Skalenzahlen
+      const sy = w >= 56 ? h * 0.77 : Math.min(h * 0.8, cy - r * 0.42, Math.min(h * 0.86, cy - 2) - sf * 0.6);
+      g.fillText(w >= 56 ? 'STEREO' : 'ST', cx, sy);
+    }
+    if (narrow) {
+      this.face = f;
+      return;
     }
     // Minus/Plus-Zeichen an den Enden
     g.font = `700 ${fs}px Arial`;
@@ -444,8 +477,9 @@ export class VuMeter {
     g.drawImage(this.face!, 0, 0);
     g.scale(dpr, dpr);
     const cx = w / 2;
-    const cy = h * 1.12;
-    const len = this.radius * 1.16;
+    const cy = this.cy;
+    // Schmal: Zeigerspitze endet in den Ticks, nicht in den Zahlen
+    const len = w <= 60 ? this.radius + this.tick * 0.9 : this.radius * 1.16;
     // Zeiger mit leichtem Schatten; beim Doppelzeiger-VU zuerst der rote (rechts) darunter
     const needles: [number, string][] = angR === null ? [[ang, '#111']] : [[angR, '#c8201b'], [ang, '#111']];
     for (const [a, color] of needles) {
@@ -466,7 +500,8 @@ export class VuMeter {
     }
     // Abdeckung des Zeigerlagers
     g.fillStyle = '#2a2a2a';
-    g.fillRect(0, h * 0.86, w, h * 0.14);
+    const cover = Math.min(h * 0.86, cy - 2);
+    g.fillRect(0, cover, w, h - cover);
     // Glasreflexion
     const gl = g.createLinearGradient(0, 0, 0, h);
     gl.addColorStop(0, 'rgba(255,255,255,0.35)');

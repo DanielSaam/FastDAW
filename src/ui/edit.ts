@@ -27,6 +27,9 @@ const RULER_H = 46;
 /** Fangbereich (px) für Marker und Loop-Enden beim Antippen */
 const HIT_PX = 16;
 const LONG_PRESS_MS = 550;
+/** Fangradius (px) der Fade-Griffe um ihre Mitte: Finger bzw. Maus */
+const FADE_REACH_TOUCH = 24;
+const FADE_REACH_MOUSE = 10;
 const MIN_PX = 4;
 const MAX_PX = 400;
 /** Breite einer Wellenform-Kachel in CSS-Pixeln */
@@ -1088,7 +1091,7 @@ export class EditWindow {
         return;
       }
       if (hit) autoTap = hit;
-      const editEl = (e.target as HTMLElement).closest<HTMLElement>('.fade-h, .clip-gain, .xf-h, .xfade');
+      const editEl = (e.target as HTMLElement).closest<HTMLElement>('.fade-h, .clip-gain, .xf-h') ?? this.handleNear(e) ?? (e.target as HTMLElement).closest<HTMLElement>('.xfade');
       if (editEl && !this.app.engine.recording) {
         ce = this.clipEditStart(editEl, e.clientX);
         if (ce) {
@@ -1305,6 +1308,26 @@ export class EditWindow {
   // ---------- Fades, Crossfades, Clip-Gain ----------
 
   private lastGainTap = 0;
+
+  /**
+   * Fade- oder Crossfade-Griff in Fingernähe. Die Griffe sind klein und ihr Fangbereich endet am
+   * Clip-Rand (overflow: hidden), am Fade-Out also gerade da, wo der Daumen meist landet. Darum
+   * zählt hier der Abstand zur Griffmitte, auch knapp außerhalb des Clips.
+   */
+  private handleNear(e: PointerEvent): HTMLElement | null {
+    const reach = e.pointerType === 'touch' ? FADE_REACH_TOUCH : FADE_REACH_MOUSE;
+    let best: HTMLElement | null = null;
+    let bestD = reach;
+    for (const h of this.lanes.querySelectorAll<HTMLElement>('.fade-h, .xf-h')) {
+      const r = h.getBoundingClientRect();
+      const d = Math.hypot(e.clientX - (r.left + r.width / 2), e.clientY - (r.top + r.height / 2));
+      if (d < bestD) {
+        best = h;
+        bestD = d;
+      }
+    }
+    return best;
+  }
 
   /** Griff angefasst: Ausgangszustand merken, damit jede Bewegung vom Anfang aus rechnet. */
   private clipEditStart(el: HTMLElement, x0: number): ClipEdit | null {

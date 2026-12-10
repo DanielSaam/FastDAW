@@ -115,23 +115,68 @@ export function startReorder(e: PointerEvent, o: ReorderOptions): void {
     raf = requestAnimationFrame(tick);
   };
 
+  // Android bricht den Pointer-Strom gern ab (pointercancel), etwa wenn nach langem Drücken die
+  // Textauswahl oder ein Kontextmenü anläuft. Die Touch-Events desselben Fingers laufen dann aber
+  // weiter. Bei Touch folgt das Ziehen deshalb dem Finger über Touch-Events und endet erst mit
+  // touchend/touchcancel; ein zweiter Finger (eigene Kennung) bleibt außen vor.
+  const touch = e.pointerType === 'touch';
+  let tid: number | null = null;
+  const follow = (cx: number, cy: number) => {
+    x = cx;
+    y = cy;
+    if (!active && Math.hypot(x - x0, y - y0) >= slop) begin();
+  };
   const move = (ev: PointerEvent) => {
     if (ev.pointerId !== pid) return;
-    x = ev.clientX;
-    y = ev.clientY;
-    if (!active && Math.hypot(x - x0, y - y0) >= slop) begin();
+    follow(ev.clientX, ev.clientY);
     if (active) ev.preventDefault();
+  };
+  /** Der ziehende Finger: beim ersten Mal der, der am nächsten an der letzten Position liegt */
+  const ownTouch = (list: TouchList): Touch | null => {
+    let best: Touch | null = null;
+    let bestD = Infinity;
+    for (const tc of Array.from(list)) {
+      if (tid !== null) {
+        if (tc.identifier === tid) return tc;
+        continue;
+      }
+      const d = Math.hypot(tc.clientX - x, tc.clientY - y);
+      if (d < bestD) {
+        best = tc;
+        bestD = d;
+      }
+    }
+    if (best && bestD < 60) tid = best.identifier;
+    return tid === null ? null : best;
   };
   // Touch: einmal gestartet darf der Browser nicht mehr selbst scrollen
   const touchMove = (ev: TouchEvent) => {
+    if (touch) {
+      const tc = ownTouch(ev.touches);
+      if (tc) follow(tc.clientX, tc.clientY);
+    }
     if (active && ev.cancelable) ev.preventDefault();
+  };
+  const touchEnd = (ev: TouchEvent) => {
+    const gone = tid === null ? ev.touches.length === 0 : Array.from(ev.changedTouches).some((tc) => tc.identifier === tid);
+    if (gone) finish(ev.type === 'touchend');
   };
   const end = (ev: PointerEvent) => {
     if (ev.pointerId !== pid) return;
+    // Abgebrochener Touch-Pointer: weiter dem Finger folgen (siehe oben)
+    if (touch && ev.type === 'pointercancel') return;
+    finish(ev.type === 'pointerup');
+  };
+  let done = false;
+  const finish = (commit: boolean) => {
+    if (done) return;
+    done = true;
     window.removeEventListener('pointermove', move);
     window.removeEventListener('pointerup', end);
     window.removeEventListener('pointercancel', end);
     window.removeEventListener('touchmove', touchMove);
+    window.removeEventListener('touchend', touchEnd);
+    window.removeEventListener('touchcancel', touchEnd);
     cancelAnimationFrame(raf);
     ghost.remove();
     line.remove();
@@ -140,7 +185,7 @@ export function startReorder(e: PointerEvent, o: ReorderOptions): void {
     document.body.classList.remove('reordering');
     let moved = false;
     // Geht es nicht, nennt moveTrack den Grund in der Statuszeile
-    if (active && ev.type === 'pointerup' && drop) moved = app.moveTrack(t.id, drop);
+    if (active && commit && drop) moved = app.moveTrack(t.id, drop);
     if (active) o.onEnd?.(moved);
     active = false;
   };
@@ -148,5 +193,9 @@ export function startReorder(e: PointerEvent, o: ReorderOptions): void {
   window.addEventListener('pointerup', end);
   window.addEventListener('pointercancel', end);
   window.addEventListener('touchmove', touchMove, { passive: false });
+  if (touch) {
+    window.addEventListener('touchend', touchEnd);
+    window.addEventListener('touchcancel', touchEnd);
+  }
   if (slop === 0) begin();
 }
