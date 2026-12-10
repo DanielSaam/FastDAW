@@ -372,7 +372,7 @@ button {
 .loop-shade {
   position: absolute;
   top: 46px;
-  bottom: 0;
+  height: var(--tracks-h, 0);
   display: none;
   pointer-events: none;
   z-index: 1;
@@ -907,6 +907,8 @@ button {
 .add-track {
   position: sticky;
   left: 0;
+  /* Über Rasterlinien und Loop-Bereich, wie die Spurköpfe */
+  z-index: 2;
   height: 44px;
   margin: 6px 0;
 }
@@ -929,7 +931,7 @@ button {
 .edit-cursor {
   position: absolute;
   top: 0;
-  bottom: 0;
+  height: calc(46px + var(--tracks-h, 0px));
   width: 1px;
   pointer-events: none;
   z-index: 1;

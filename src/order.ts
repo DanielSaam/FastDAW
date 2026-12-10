@@ -100,3 +100,21 @@ export function dropProblem(tracks: readonly OrderSource[], id: string, drop: Tr
   }
   return canNest(tracks, t, parent) ? null : 'deep';
 }
+
+/**
+ * Eine Stelle hoch (-1) oder runter (+1) innerhalb derselben Ebene (Spurmenü „Nach oben/unten“).
+ * Die Spur bleibt in ihrem Ordner; ein Ordner nimmt seinen Inhalt mit. Ausgeblendete Spuren
+ * zählen nicht als Nachbarn. null = es gibt in dieser Richtung keinen Platz mehr.
+ */
+export function stepDrop(tracks: readonly (OrderSource & { hidden?: boolean })[], id: string, dir: -1 | 1): TrackDrop | null {
+  const t = tracks.find((x) => x.id === id);
+  if (!t) return null;
+  const parent = t.folderId ?? null;
+  const siblings = tracks.filter((x) => (x.folderId ?? null) === parent && (!x.hidden || x.id === id));
+  const i = siblings.indexOf(t);
+  if (dir < 0) return i > 0 ? { kind: 'before', id: siblings[i - 1].id } : null;
+  if (i >= siblings.length - 1) return null;
+  const after = siblings[i + 2];
+  if (after) return { kind: 'before', id: after.id };
+  return parent === null ? { kind: 'end' } : { kind: 'inside', id: parent };
+}

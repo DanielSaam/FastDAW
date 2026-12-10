@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { mixTail } from '../src/aux';
 import { createUnit } from '../src/fx/registry';
 import { edgePartner } from '../src/groups';
-import { canDrop, dropAt, dropProblem, moveTrack } from '../src/order';
+import { canDrop, dropAt, dropProblem, moveTrack, stepDrop } from '../src/order';
 import {
   type Clip,
   type Project,
@@ -254,5 +254,46 @@ describe('Edit-Gruppe: Partner für Fades', () => {
     expect(edgePartner(clips, 4, 'out')?.id).toBe('a');
     expect(edgePartner(clips, 8.5, 'in')).toBeUndefined();
     expect(edgePartner(clips, 12.3, 'out')?.id).toBe('c');
+  });
+});
+
+describe('Spurmenü: Nach oben / Nach unten', () => {
+  type T = { id: string; kind: 'audio' | 'folder'; folderId: string | null; hidden?: boolean };
+  const order = (ts: T[]) => ts.map((x) => x.id).join(' ');
+  const step = (ts: T[], id: string, dir: -1 | 1) => {
+    const d = stepDrop(ts, id, dir);
+    return d ? moveTrack(ts, id, d) : null;
+  };
+
+  it('tauscht mit dem Nachbarn auf derselben Ebene, Ordner samt Inhalt', () => {
+    const ts: T[] = [
+      { id: 'a', kind: 'audio', folderId: null },
+      { id: 'F', kind: 'folder', folderId: null },
+      { id: 'f1', kind: 'audio', folderId: 'F' },
+      { id: 'f2', kind: 'audio', folderId: 'F' },
+      { id: 'b', kind: 'audio', folderId: null },
+    ];
+    expect(order(step(ts, 'b', -1)!)).toBe('a b F f1 f2');
+    expect(order(step(ts, 'a', 1)!)).toBe('F f1 f2 a b');
+    expect(order(step(ts, 'F', 1)!)).toBe('a b F f1 f2');
+    // Im Ordner bleibt die Spur drin
+    const down = step(ts, 'f1', 1)!;
+    expect(order(down)).toBe('a F f2 f1 b');
+    expect(down.find((x) => x.id === 'f1')!.folderId).toBe('F');
+    expect(order(step(ts, 'f2', -1)!)).toBe('a F f2 f1 b');
+  });
+
+  it('am Rand der Ebene geht es nicht weiter, ausgeblendete Spuren zählen nicht', () => {
+    const ts: T[] = [
+      { id: 'a', kind: 'audio', folderId: null },
+      { id: 'F', kind: 'folder', folderId: null },
+      { id: 'f1', kind: 'audio', folderId: 'F' },
+      { id: 'h', kind: 'audio', folderId: null, hidden: true },
+    ];
+    expect(stepDrop(ts, 'a', -1)).toBeNull();
+    expect(stepDrop(ts, 'f1', -1)).toBeNull();
+    expect(stepDrop(ts, 'f1', 1)).toBeNull();
+    expect(stepDrop(ts, 'F', 1)).toBeNull();
+    expect(order(step(ts, 'F', -1)!)).toBe('F f1 a h');
   });
 });
