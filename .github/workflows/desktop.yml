@@ -1,0 +1,93 @@
+# Baut die Desktop-App (Tauri + native Audio-Engine in Rust) für Windows und Linux.
+#
+# - Release veröffentlicht: Installer (.msi, .exe, .deb, .AppImage) kommen an das Release.
+# - Pull Request, der Desktop-Teile ändert, oder "Run workflow" von Hand: Installer liegen als
+#   Artefakt am Workflow-Lauf (Actions → Lauf → Artifacts), zum Testen vor einem Release.
+#
+# Die Web-Version (GitHub Pages) baut weiter deploy.yml; dieser Workflow ändert daran nichts.
+name: Desktop-App
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'src-tauri/**'
+      - 'src/audio/native/**'
+      - 'src/audio/create.ts'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/desktop.yml'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: desktop-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          # 24.04: PipeWire-Header ab 0.3.53 nötig (22.04 hat 0.3.48)
+          - os: ubuntu-24.04
+            name: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux-Pakete (WebKitGTK, ALSA, PipeWire, JACK)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libasound2-dev libpipewire-0.3-dev libjack-jackd2-dev libclang-dev patchelf
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - run: npm ci
+
+      - name: Rust-Tests (Mischer)
+        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Desktop-App bauen
+        # Unter Windows lädt cpal (asio-sys) das ASIO-SDK von Steinberg und braucht libclang
+        env:
+          LIBCLANG_PATH: ${{ runner.os == 'Windows' && 'C:\Program Files\LLVM\bin' || '' }}
+        run: npx tauri build
+
+      - name: Installer einsammeln
+        shell: bash
+        run: |
+          mkdir -p out
+          find src-tauri/target/release/bundle \( -name '*.msi' -o -name '*-setup.exe' -o -name '*.deb' -o -name '*.AppImage' \) -exec cp {} out/ \;
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fastdaw-desktop-${{ matrix.name }}
+          path: out/*
+          retention-days: 14
+
+      - name: An das Release hängen
+        if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "${{ github.event.release.tag_name }}" out/* --clobber

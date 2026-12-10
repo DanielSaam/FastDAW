@@ -54,6 +54,41 @@ Einmalig nötig: In den Repo-Einstellungen unter *Settings → Pages → Build a
 Der Vite-Build nutzt relative Pfade (`base: './'`), Manifest und Service Worker ebenfalls. Deshalb läuft der Build
 unter `/FastDAW/` genauso wie lokal, ohne extra Konfiguration.
 
+## Desktop-App (Prototyp, Windows und Linux)
+
+Dieselbe Oberfläche läuft auch als Desktop-App ([Tauri](https://tauri.app)), mit einer **nativen
+Audio-Engine in Rust** statt Web Audio: kleinere Puffer und damit deutlich weniger Latenz beim Einspielen.
+
+- **Windows:** ASIO (z. B. UAD Volt), sonst WASAPI. Ist ein ASIO-Treiber installiert, wird er automatisch genommen.
+- **Linux:** PipeWire (Standard), JACK oder ALSA.
+- Treiber, Ein-/Ausgang, Kanäle, Samplerate und Puffer: Session-Menü → *Audio-Engine (Desktop, nativ)*.
+- Oben rechts zeigt die App Treiber, Samplerate/Puffer und die Roundtrip-Latenz (RTL) laut Treiber.
+- Aufnahmen werden über die Zeitstempel des Treibers ausgerichtet (Ein- plus Ausgangslatenz), Feinabgleich im selben Menü.
+
+Was der Prototyp nativ kann: Clips abspielen (mit Fades, Crossfades, Clip-Gain), Loop, eine Spur aufnehmen
+(auch Punch und Loop-Aufnahme), Metronom und Vorzähler, Fader/Pan/Mute/Solo samt Automation, Meter.
+Noch nicht zu hören: EQ, Kompressor, FX-Rack, Sends und Master-Sektion (die Regler sind da, wirken aber
+erst im Bounce, der weiter über Web Audio rechnet).
+
+![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
+
+**Installer:** Bei jedem GitHub-Release baut `.github/workflows/desktop.yml` `.msi`/`.exe` (Windows) und
+`.deb`/`.AppImage` (Linux) und hängt sie an das Release. Pull Requests, die Desktop-Teile ändern, legen die
+Installer als Artefakt am Workflow-Lauf ab.
+
+**Selbst bauen:** Rust (stable) und unter Linux die Pakete aus dem Workflow, dann
+
+```bash
+npm install
+npx tauri dev     # Entwicklung (Vite-Server + App)
+npx tauri build   # Installer nach src-tauri/target/release/bundle/
+```
+
+Aufbau: `src-tauri/src/audio/engine.rs` (Geräte, Streams, Aufnahme), `mix.rs` (Echtzeit-Mischer, ohne
+Allokation im Audio-Thread), `src/audio/native/` (Brücke und `NativeEngine`, die von `AudioEngine` erbt).
+`src/audio/create.ts` wählt zur Laufzeit: im Browser Web Audio, in der Desktop-App die native Engine.
+Loopback-Test über JACK: `jackd -d dummy &` und `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored loopback`.
+
 ## Funktionen (MVP)
 
 - **Spuren**: kein festes Limit. **+ Neue Spur** im Edit-Fenster bzw. der **+ KANAL**-Einschub rechts im Mixer legt eine

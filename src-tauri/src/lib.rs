@@ -1,0 +1,152 @@
+//! FastDAW Desktop: Tauri-Hülle um die Web-Oberfläche plus native Audio-Engine.
+//! Die Oberfläche spricht die Engine über die Befehle unten an (src/audio/native/ im Web-Code).
+
+mod audio;
+
+use std::path::PathBuf;
+
+use audio::engine::{AudioConfig, AudioStatus, EngineHandle, HostInfo, MixSpec, ParamSpec, Poll};
+use tauri::ipc::{InvokeBody, Request, Response};
+use tauri::{Manager, State};
+
+struct App {
+    engine: EngineHandle,
+    config_file: Option<PathBuf>,
+}
+
+fn load_config(path: &Option<PathBuf>) -> AudioConfig {
+    path.as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default()
+}
+
+#[tauri::command(async)]
+fn audio_hosts(app: State<'_, App>) -> Result<Vec<HostInfo>, String> {
+    app.engine.call(|_| audio::engine::list_hosts())
+}
+
+#[tauri::command(async)]
+fn audio_status(app: State<'_, App>) -> Result<AudioStatus, String> {
+    app.engine.call(|e| e.status())
+}
+
+#[tauri::command(async)]
+fn audio_configure(app: State<'_, App>, config: AudioConfig) -> Result<AudioStatus, String> {
+    if let Some(p) = &app.config_file {
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(p, serde_json::to_string_pretty(&config).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    }
+    app.engine.call(move |e| e.configure(config))
+}
+
+/// Aufnahme hochladen: Rohdaten f32 little endian, Kanäle hintereinander; Kopfzeilen x-id, x-channels
+#[tauri::command(async)]
+fn engine_upload(app: State<'_, App>, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("Rohdaten erwartet".into());
+    };
+    let header = |k: &str| request.headers().get(k).and_then(|v| v.to_str().ok()).map(str::to_string);
+    let id = header("x-id").ok_or("x-id fehlt")?;
+    let channels: usize = header("x-channels").and_then(|c| c.parse().ok()).unwrap_or(1);
+    let data = data.clone();
+    app.engine.call(move |e| e.upload(id, channels, &data))?
+}
+
+#[tauri::command(async)]
+fn engine_buffers(app: State<'_, App>) -> Result<Vec<String>, String> {
+    app.engine.call(|e| e.buffer_ids())
+}
+
+#[tauri::command(async)]
+fn engine_drop_buffers(app: State<'_, App>, keep: Vec<String>) -> Result<(), String> {
+    app.engine.call(move |e| e.drop_buffers(keep))
+}
+
+#[tauri::command(async)]
+fn engine_mix(app: State<'_, App>, spec: MixSpec) -> Result<(), String> {
+    app.engine.call(move |e| e.set_mix(spec))
+}
+
+#[tauri::command(async)]
+fn engine_params(app: State<'_, App>, params: Vec<ParamSpec>, master_gain: f32) -> Result<(), String> {
+    app.engine.call(move |e| e.set_params(params, master_gain))
+}
+
+#[tauri::command(async)]
+fn engine_play(app: State<'_, App>, from: f64, loop_start: Option<f64>, loop_end: Option<f64>) -> Result<(), String> {
+    app.engine.call(move |e| e.play(from, loop_start.zip(loop_end)))
+}
+
+#[tauri::command(async)]
+fn engine_stop(app: State<'_, App>) -> Result<(), String> {
+    app.engine.call(|e| e.stop())
+}
+
+#[tauri::command(async)]
+fn engine_metronome(app: State<'_, App>, on: bool, bpm: f64, beats: u32, count_in_until: Option<f64>) -> Result<(), String> {
+    app.engine.call(move |e| e.metronome(on, bpm, beats, count_in_until))
+}
+
+#[tauri::command(async)]
+fn engine_poll(app: State<'_, App>) -> Result<Poll, String> {
+    app.engine.call(|e| e.poll())
+}
+
+#[tauri::command(async)]
+fn engine_open_mic(app: State<'_, App>, channels: u16) -> Result<u16, String> {
+    app.engine.call(move |e| e.open_mic(channels))?
+}
+
+#[tauri::command(async)]
+fn engine_close_mic(app: State<'_, App>) -> Result<(), String> {
+    app.engine.call(|e| e.close_mic())
+}
+
+#[tauri::command(async)]
+fn engine_rec_start(app: State<'_, App>, from: f64, loop_start: Option<f64>, loop_end: Option<f64>) -> Result<(), String> {
+    app.engine.call(move |e| e.start_recording(from, loop_start.zip(loop_end)))?
+}
+
+#[tauri::command(async)]
+fn engine_rec_position(app: State<'_, App>) -> Result<Option<f64>, String> {
+    app.engine.call(|e| e.recording_start())
+}
+
+#[tauri::command(async)]
+fn engine_rec_stop(app: State<'_, App>) -> Result<Response, String> {
+    Ok(Response::new(app.engine.call(|e| e.stop_recording())?))
+}
+
+pub fn run() {
+    tauri::Builder::default()
+        .setup(|app| {
+            let config_file = app.path().app_config_dir().ok().map(|d| d.join("audio.json"));
+            let engine = EngineHandle::start(load_config(&config_file));
+            app.manage(App { engine, config_file });
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            audio_hosts,
+            audio_status,
+            audio_configure,
+            engine_upload,
+            engine_buffers,
+            engine_drop_buffers,
+            engine_mix,
+            engine_params,
+            engine_play,
+            engine_stop,
+            engine_metronome,
+            engine_poll,
+            engine_open_mic,
+            engine_close_mic,
+            engine_rec_start,
+            engine_rec_position,
+            engine_rec_stop,
+        ])
+        .run(tauri::generate_context!())
+        .expect("FastDAW konnte nicht starten");
+}

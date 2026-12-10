@@ -1,0 +1,139 @@
+// Verbindung zur nativen Audio-Engine der Desktop-App (src-tauri/). Im Browser gibt es sie nicht:
+// isDesktop() ist dann false und keiner der Befehle wird aufgerufen.
+import { invoke, isTauri } from '@tauri-apps/api/core';
+
+/** Läuft die Oberfläche in der Desktop-App (Tauri)? */
+export function isDesktop(): boolean {
+  try {
+    return isTauri();
+  } catch {
+    return false;
+  }
+}
+
+export interface AudioConfig {
+  host: string | null;
+  output: string | null;
+  input: string | null;
+  sampleRate: number | null;
+  buffer: number | null;
+  outChannel: number;
+  inChannel: number;
+}
+
+export interface DeviceInfo {
+  id: string;
+  name: string;
+  channels: number;
+  rates: number[];
+  bufferMin: number | null;
+  bufferMax: number | null;
+}
+
+export interface HostInfo {
+  name: string;
+  outputs: DeviceInfo[];
+  inputs: DeviceInfo[];
+}
+
+export interface AudioStatus {
+  running: boolean;
+  host: string;
+  output: string;
+  input: string;
+  sampleRate: number;
+  buffer: number | null;
+  block: number;
+  outChannels: number;
+  inChannels: number;
+  outLatencyMs: number;
+  inLatencyMs: number;
+  xruns: number;
+  error: string | null;
+  config: AudioConfig;
+}
+
+/** [Spitze L, RMS L, Spitze R, RMS R] */
+export type MeterValues = [number, number, number, number];
+
+export interface PollResult {
+  playing: boolean;
+  pos: number;
+  meters: Record<string, MeterValues>;
+  master: MeterValues;
+  input: MeterValues;
+  xruns: number;
+  recording: boolean;
+  recSeconds: number;
+  error: string | null;
+}
+
+export interface ClipSpec {
+  buffer: string;
+  start: number;
+  offset: number;
+  duration: number;
+  gain: number;
+  fadeIn: number;
+  fadeOut: number;
+  inShape: string;
+  outShape: string;
+}
+
+export interface TrackSpec {
+  id: string;
+  gain: number;
+  pan: number;
+  stereo: boolean;
+  clips: ClipSpec[];
+}
+
+export interface MixSpec {
+  tracks: TrackSpec[];
+  masterGain: number;
+}
+
+export interface ParamSpec {
+  id: string;
+  gain: number;
+  pan: number;
+}
+
+export const native = {
+  hosts: () => invoke<HostInfo[]>('audio_hosts'),
+  status: () => invoke<AudioStatus>('audio_status'),
+  configure: (config: AudioConfig) => invoke<AudioStatus>('audio_configure', { config }),
+  /** Aufnahme in die Engine laden (Kanäle hintereinander, f32) */
+  upload: (id: string, buf: AudioBuffer) => {
+    const ch = Math.min(2, buf.numberOfChannels);
+    const data = new Float32Array(buf.length * ch);
+    for (let c = 0; c < ch; c++) data.set(buf.getChannelData(c), c * buf.length);
+    return invoke<void>('engine_upload', new Uint8Array(data.buffer), { headers: { 'x-id': id, 'x-channels': String(ch) } });
+  },
+  buffers: () => invoke<string[]>('engine_buffers'),
+  dropBuffers: (keep: string[]) => invoke<void>('engine_drop_buffers', { keep }),
+  mix: (spec: MixSpec) => invoke<void>('engine_mix', { spec }),
+  params: (params: ParamSpec[], masterGain: number) => invoke<void>('engine_params', { params, masterGain }),
+  play: (from: number, loop: { start: number; end: number } | null) => invoke<void>('engine_play', { from, loopStart: loop?.start ?? null, loopEnd: loop?.end ?? null }),
+  stop: () => invoke<void>('engine_stop'),
+  metronome: (on: boolean, bpm: number, beats: number, countInUntil: number | null) => invoke<void>('engine_metronome', { on, bpm, beats, countInUntil }),
+  poll: () => invoke<PollResult>('engine_poll'),
+  openMic: (channels: 1 | 2) => invoke<number>('engine_open_mic', { channels }),
+  closeMic: () => invoke<void>('engine_close_mic'),
+  recStart: (from: number, loop: { start: number; end: number } | null) => invoke<void>('engine_rec_start', { from, loopStart: loop?.start ?? null, loopEnd: loop?.end ?? null }),
+  recPosition: () => invoke<number | null>('engine_rec_position'),
+  recStop: () => invoke<ArrayBuffer>('engine_rec_stop'),
+};
+
+/** Antwort von engine_rec_stop zerlegen: Kopf (Kanäle, Überläufe, Start in s), dann Kanäle als f32 */
+export function parseTake(raw: ArrayBuffer): { channels: Float32Array[]; start: number; overflows: number } | null {
+  if (raw.byteLength < 16) return null;
+  const v = new DataView(raw);
+  const count = v.getUint32(0, true);
+  const overflows = v.getUint32(4, true);
+  const start = v.getFloat64(8, true);
+  const frames = Math.floor((raw.byteLength - 16) / 4 / Math.max(1, count));
+  const channels: Float32Array[] = [];
+  for (let c = 0; c < count; c++) channels.push(new Float32Array(raw.slice(16 + c * frames * 4, 16 + (c + 1) * frames * 4)));
+  return { channels, start, overflows };
+}

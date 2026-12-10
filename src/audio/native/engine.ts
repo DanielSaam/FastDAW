@@ -1,0 +1,478 @@
+// Native Audio-Engine der Desktop-App: Wiedergabe, Aufnahme, Fader/Pan/Mute und Meter laufen in
+// Rust (src-tauri/src/audio/), nah am Treiber (ASIO, WASAPI, PipeWire, JACK, ALSA).
+//
+// NativeEngine erbt von der Web-Audio-Engine, damit die ganze Oberfläche unverändert bleibt:
+// Dekodieren, Export (OfflineAudioContext), Wellenformen und alles, was die native Engine noch
+// nicht kann (EQ, Kompressor, FX-Rack, Sends, Master-Sektion), laufen weiter über Web Audio bzw.
+// sind im Desktop-Prototyp nur nicht zu hören. Der Web-Audio-Kontext bleibt angehalten und gibt
+// nichts aus. Überschrieben wird, was die native Engine selbst macht.
+import { AudioEngine, type LoopRecord, type RecordResult } from '../engine';
+import { audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../../automation';
+import { clipGainDb, trackFades } from '../../fades';
+import { replaceRange } from '../../clips';
+import { type Clip, type Project, type Track, busChain, dbToGain } from '../../model';
+import type { Range } from '../../timeline';
+import { type AudioStatus, type MeterValues, type MixSpec, type ParamSpec, type PollResult, native, parseTake } from './bridge';
+
+/** Ersetzt einen AnalyserNode für die Meter der Oberfläche (readPeak, VU-RMS) */
+class NativeMeter {
+  readonly fftSize = 2048;
+  peak = 0;
+  rms = 0;
+  readonly context: { readonly currentTime: number; readonly sampleRate: number };
+
+  constructor(sampleRate: number) {
+    this.context = {
+      get currentTime() {
+        return performance.now() / 1000;
+      },
+      sampleRate,
+    };
+  }
+
+  set(peak: number, rms: number): void {
+    this.peak = peak;
+    this.rms = rms;
+  }
+
+  /** Ein Block, dessen Spitze und RMS den gemessenen Werten entsprechen */
+  getFloatTimeDomainData(a: Float32Array): void {
+    const n = a.length;
+    if (!n) return;
+    const { peak, rms } = this;
+    const rest = n > 1 ? Math.min(peak, Math.sqrt(Math.max(0, (n * rms * rms - peak * peak) / (n - 1)))) : peak;
+    a.fill(rest);
+    a[n - 1] = peak;
+  }
+}
+
+/** Hat sich an den Clips etwas geändert (dann neuer Mix), oder nur an Pegeln (dann Parameter)? */
+function clipKey(spec: MixSpec): string {
+  return spec.tracks.map((t) => `${t.id}:${t.stereo}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}`).join('|');
+}
+
+/** Wie oft die Engine abgefragt wird (ms): Position, Meter, Aussetzer */
+const POLL_MS = 16;
+/** Wie oft der Gerätezustand (Latenz, Blockgröße) aktualisiert wird (ms) */
+const STATUS_MS = 1000;
+/** Eigener Latenz-Feinabgleich in ms (localStorage), zusätzlich zur vom Treiber gemeldeten Latenz */
+const OFFSET_KEY = 'fastdaw.native.offsetMs';
+
+export function loadOffsetMs(): number {
+  const v = Number(localStorage.getItem(OFFSET_KEY));
+  return Number.isFinite(v) ? v : 0;
+}
+
+export function saveOffsetMs(ms: number): void {
+  localStorage.setItem(OFFSET_KEY, String(Math.round(ms * 10) / 10));
+}
+
+export class NativeEngine extends AudioEngine {
+  readonly native = true;
+  status: AudioStatus;
+  /** Gerätezustand hat sich geändert (Latenz-Anzeige) */
+  onStatus: ((s: AudioStatus) => void) | null = null;
+
+  private xruns: { total: number };
+  private uploaded = new Set<string>();
+  private uploading = new Map<string, Promise<void>>();
+  /** Aufträge an die Engine der Reihe nach (Mix vor Play usw.) */
+  private chain: Promise<unknown> = Promise.resolve();
+  private lastClipKey = '';
+  private lastParams = '';
+  private spec: MixSpec | null = null;
+  private syncQueued = false;
+
+  private _nplaying = false;
+  private _nrecording = false;
+  private nloop: Range | null = null;
+  private nstartPos = 0;
+  private pollPos = 0;
+  private pollAt = 0;
+  private lastPos = 0;
+  private recFirst: number | null = null;
+  private silence: LoopRecord | null = null;
+  private micCount: 0 | 1 | 2 = 0;
+
+  private meters = new Map<string, NativeMeter[]>();
+  private masterFake: [NativeMeter, NativeMeter];
+  private inputFake: [NativeMeter, NativeMeter];
+  private silent: NativeMeter;
+  private lastError: string | null = null;
+
+  constructor(status: AudioStatus) {
+    const xruns = { total: 0 };
+    super({ sampleRate: status.sampleRate || undefined, underruns: () => ({ underrunEvents: xruns.total, underrunDuration: 0 }) });
+    this.xruns = xruns;
+    this.status = status;
+    // Der Web-Audio-Kontext dient nur noch zum Dekodieren und Exportieren: nichts ausgeben
+    void this.ctx.suspend();
+    const sr = this.ctx.sampleRate;
+    this.masterFake = [new NativeMeter(sr), new NativeMeter(sr)];
+    this.inputFake = [new NativeMeter(sr), new NativeMeter(sr)];
+    this.silent = new NativeMeter(sr);
+    this.pollLoop();
+    this.statusLoop();
+  }
+
+  // ---------- Zustand ----------
+
+  override async resume(): Promise<void> {
+    /* Der Web-Audio-Kontext bleibt angehalten */
+  }
+
+  override get playing(): boolean {
+    return this._nplaying;
+  }
+
+  override get recording(): boolean {
+    return this._nrecording;
+  }
+
+  override get looping(): boolean {
+    return this._nplaying && this.nloop !== null;
+  }
+
+  override get outputLatency(): number {
+    return this.status.outLatencyMs / 1000;
+  }
+
+  /** Roundtrip laut Treiber (Eingang + Ausgang) in ms */
+  get roundTripMs(): number {
+    return this.status.inLatencyMs + this.status.outLatencyMs;
+  }
+
+  override estimateLatencyMs(): number {
+    return Math.round(this.roundTripMs);
+  }
+
+  /** Die Aufnahme wird schon über die Zeitstempel des Treibers ausgerichtet; dazu nur der Feinabgleich */
+  override latencyOverrideMs(): number {
+    return Math.round(this.roundTripMs + loadOffsetMs());
+  }
+
+  override async measureLatency(): Promise<number | null> {
+    throw new Error('In der Desktop-App kommt die Latenz vom Audiotreiber (Session-Menü → Audio-Engine)');
+  }
+
+  // ---------- Meter ----------
+
+  private fake(id: string, n: 1 | 2): NativeMeter[] {
+    let m = this.meters.get(id);
+    if (!m || m.length !== n) {
+      m = Array.from({ length: n }, () => new NativeMeter(this.ctx.sampleRate));
+      this.meters.set(id, m);
+    }
+    return m;
+  }
+
+  override metersFor(trackId: string): AnalyserNode[] | undefined {
+    const t = this.spec?.tracks.find((x) => x.id === trackId);
+    if (!t) return undefined;
+    return this.fake(trackId, t.stereo ? 2 : 1) as unknown as AnalyserNode[];
+  }
+
+  override inputMeters(): AnalyserNode[] {
+    return (this.micCount === 2 ? this.inputFake : [this.inputFake[0]]) as unknown as AnalyserNode[];
+  }
+
+  override get masterMeters(): readonly [AnalyserNode, AnalyserNode] {
+    return this.masterFake as unknown as [AnalyserNode, AnalyserNode];
+  }
+
+  override returnMeter(): AnalyserNode | undefined {
+    return this.silent as unknown as AnalyserNode;
+  }
+
+  // ---------- Mix ----------
+
+  /** Pegel einer Spur (Fader, Mute/Solo, Automation, Routing-Ordner) und ihr Pan */
+  private levels(p: Project, t: Track, pos: number | null): { gain: number; pan: number } {
+    const at = (tr: Track, param: 'volume' | 'pan' | 'mute') => (pos !== null && autoOn(tr, param) ? valueAt(tr.auto[param], pos, param, staticValue(tr, param)) : staticValue(tr, param));
+    const level = (tr: Track) => {
+      const audible = audibleStatic(p, tr) && !(pos !== null && autoOn(tr, 'mute') && at(tr, 'mute') >= 0.5);
+      return audible ? audioValue('volume', at(tr, 'volume')) : 0;
+    };
+    let gain = level(t);
+    // Routing-Ordner: ihr Fader wirkt auf alle Spuren darin (Pan des Ordners fehlt im Prototyp)
+    for (const bus of busChain(p, t)) gain *= level(bus);
+    return { gain, pan: at(t, 'pan') };
+  }
+
+  private nativeClips(t: Track): Clip[] {
+    const s = this.silence;
+    if (!s || s.trackId !== t.id) return t.clips;
+    return t.clips.flatMap((c) => replaceRange([{ ...c }], s.range.start, s.range.end));
+  }
+
+  private buildSpec(p: Project): MixSpec {
+    const pos = this._nplaying ? this.position() : null;
+    const tracks = p.tracks
+      .filter((t) => !t.hidden && t.kind !== 'folder')
+      .map((t) => {
+        const clips = this.nativeClips(t).filter((c) => this.buffers.has(c.bufferId));
+        const fades = trackFades(clips);
+        return {
+          id: t.id,
+          stereo: t.stereo,
+          ...this.levels(p, t, pos),
+          clips: clips.map((c) => {
+            const f = fades.get(c.id)!;
+            return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
+          }),
+        };
+      });
+    return { tracks, masterGain: dbToGain(p.masterDb) };
+  }
+
+  private queue<T>(f: () => Promise<T>): Promise<T> {
+    const next = this.chain.then(f);
+    this.chain = next.catch((e) => console.warn('Native Engine:', e));
+    return next;
+  }
+
+  /** Fehlende Aufnahmen hochladen (einmal je Aufnahme) */
+  private ensureUploaded(ids: Iterable<string>): Promise<void> {
+    const jobs: Promise<void>[] = [];
+    for (const id of ids) {
+      if (this.uploaded.has(id)) continue;
+      const buf = this.buffers.get(id);
+      if (!buf) continue;
+      let job = this.uploading.get(id);
+      if (!job) {
+        job = native.upload(id, buf).then(() => {
+          this.uploaded.add(id);
+          this.uploading.delete(id);
+        });
+        this.uploading.set(id, job);
+      }
+      jobs.push(job);
+    }
+    return Promise.all(jobs).then(() => {});
+  }
+
+  override sync(p: Project): void {
+    super.sync(p);
+    this.project_ = p;
+    // Viele Änderungen in einem Zug (Fader ziehen) zu einem Auftrag bündeln
+    if (this.syncQueued) return;
+    this.syncQueued = true;
+    queueMicrotask(() => {
+      this.syncQueued = false;
+      void this.pushMix();
+    });
+  }
+
+  private project_: Project | null = null;
+
+  /** Mix an die Engine: neue Clips → ganzer Mix, sonst nur Pegel */
+  private pushMix(): Promise<void> {
+    const p = this.project_;
+    if (!p) return Promise.resolve();
+    const spec = this.buildSpec(p);
+    this.spec = spec;
+    const key = clipKey(spec);
+    const params: ParamSpec[] = spec.tracks.map((t) => ({ id: t.id, gain: t.gain, pan: t.pan }));
+    const paramKey = JSON.stringify([params, spec.masterGain]);
+    if (key !== this.lastClipKey) {
+      this.lastClipKey = key;
+      this.lastParams = paramKey;
+      const ids = new Set(spec.tracks.flatMap((t) => t.clips.map((c) => c.buffer)));
+      return this.queue(async () => {
+        await this.ensureUploaded(ids);
+        await native.mix(spec);
+      });
+    }
+    if (paramKey !== this.lastParams) {
+      this.lastParams = paramKey;
+      return this.queue(() => native.params(params, spec.masterGain));
+    }
+    return Promise.resolve();
+  }
+
+  // ---------- Transport ----------
+
+  override position(): number {
+    if (!this._nplaying) return this.nstartPos;
+    let pos = this.pollPos + (performance.now() - this.pollAt) / 1000;
+    const loop = this.nloop;
+    if (loop && pos >= loop.end && this.pollPos < loop.end) pos = loop.start + (pos - loop.end);
+    // Nicht rückwärts zittern (die Engine meldet blockweise)
+    if (pos < this.lastPos && this.lastPos - pos < 0.05) pos = this.lastPos;
+    this.lastPos = pos;
+    return pos;
+  }
+
+  override play(p: Project, from: number, loop: Range | null = null): void {
+    this.startNative(p, from, loop, null);
+  }
+
+  private startNative(p: Project, from: number, loop: Range | null, record: { channels: 1 | 2; countInUntil: number | null } | null): Promise<void> {
+    this.project_ = p;
+    this.nloop = loop && from < loop.end ? loop : null;
+    this.nstartPos = from;
+    this._nplaying = true;
+    this.pollPos = from - this.outputLatency;
+    this.pollAt = performance.now();
+    this.lastPos = -Infinity;
+    this.dropouts.start();
+    void this.pushMix();
+    const metro = native.metronome.bind(null, p.metronome, p.bpm, p.beatsPerBar, record?.countInUntil ?? null);
+    return this.queue(async () => {
+      await metro();
+      if (record) await native.recStart(from, this.nloop);
+      else await native.play(from, this.nloop);
+    });
+  }
+
+  override stop(): void {
+    if (this._nplaying) this.nstartPos = Math.max(0, this.position());
+    this._nplaying = false;
+    this.nloop = null;
+    void this.queue(() => native.stop());
+    if (this.project_) this.sync(this.project_);
+  }
+
+  override seek(pos: number): void {
+    this.nstartPos = Math.max(0, pos);
+  }
+
+  override setMetronome(p: Project): void {
+    void this.queue(() => native.metronome(p.metronome, p.bpm, p.beatsPerBar, null));
+  }
+
+  // ---------- Aufnahme ----------
+
+  override get micOpen(): boolean {
+    return this.micCount > 0;
+  }
+
+  override get micStereo(): boolean {
+    return this.micCount === 2;
+  }
+
+  override get recordingChannels(): 1 | 2 {
+    return this.micCount === 2 ? 2 : 1;
+  }
+
+  override async openMic(channels: 1 | 2 = 1): Promise<void> {
+    const n = await this.queue(() => native.openMic(channels));
+    this.micCount = n === 2 ? 2 : 1;
+  }
+
+  override closeMic(): void {
+    this.micCount = 0;
+    void this.queue(() => native.closeMic());
+  }
+
+  override async startRecording(p: Project, from: number, preRollBars: number, countIn: boolean, channels: 1 | 2 = 1, loop: LoopRecord | null = null): Promise<void> {
+    await this.openMic(channels);
+    // Loop-Aufnahme: die aufnehmende Spur spielt im Loop-Bereich nicht (wie im Browser)
+    this.silence = loop;
+    this.recFirst = null;
+    this._nrecording = true;
+    const pre = (60 / p.bpm) * p.beatsPerBar * preRollBars;
+    await this.startNative(p, from - pre, loop?.range ?? null, { channels, countInUntil: countIn && !p.metronome ? from : null });
+  }
+
+  override async stopRecording(): Promise<RecordResult | null> {
+    this.nstartPos = this._nplaying ? Math.max(0, this.position()) : this.nstartPos;
+    this._nplaying = false;
+    this._nrecording = false;
+    this.nloop = null;
+    const raw = await this.queue(() => native.recStop());
+    this.silence = null;
+    if (this.project_) this.sync(this.project_);
+    const take = parseTake(raw);
+    if (!take || !take.channels.length || !take.channels[0].length || !Number.isFinite(take.start)) return null;
+    const length = take.channels[0].length;
+    const buffer = new AudioBuffer({ length, numberOfChannels: take.channels.length, sampleRate: this.ctx.sampleRate });
+    take.channels.forEach((c, i) => buffer.copyToChannel(c as Float32Array<ArrayBuffer>, i));
+    if (take.overflows) console.warn('Native Aufnahme: Ring übergelaufen', take.overflows);
+    // Der Start kommt schon latenzkorrigiert (Zeitstempel des Treibers); dazu der Feinabgleich
+    return { buffer, start: take.start - loadOffsetMs() / 1000 };
+  }
+
+  override recordingStart(): number | null {
+    return this._nrecording && this.recFirst !== null ? this.recFirst - loadOffsetMs() / 1000 : null;
+  }
+
+  // ---------- Abfrage ----------
+
+  private apply(r: PollResult): void {
+    const set = (m: NativeMeter[], v: MeterValues) => {
+      m[0]?.set(v[0], v[1]);
+      m[1]?.set(v[2], v[3]);
+    };
+    for (const [id, v] of Object.entries(r.meters)) {
+      const t = this.spec?.tracks.find((x) => x.id === id);
+      if (t) set(this.fake(id, t.stereo ? 2 : 1), v);
+    }
+    set(this.masterFake, r.master);
+    set(this.inputFake, r.input);
+    if (this._nplaying && r.playing) {
+      this.pollPos = r.pos;
+      this.pollAt = performance.now();
+    }
+    if (r.xruns !== this.xruns.total) {
+      this.xruns.total = r.xruns;
+      if (this._nplaying && this.dropouts.check() > 0) this.onDropout?.(this.dropouts.total);
+    }
+    if (r.error && r.error !== this.lastError && (this._nplaying || this._nrecording)) this.onInterrupt?.(`Audiotreiber: ${r.error}`);
+    this.lastError = r.error;
+  }
+
+  private pollLoop(): void {
+    let autoAt = 0;
+    const tick = async () => {
+      try {
+        this.apply(await native.poll());
+        if (this._nrecording && this.recFirst === null) this.recFirst = await native.recPosition();
+        // Automation während der Wiedergabe: Pegel laufend nachführen
+        const p = this.project_;
+        const now = performance.now();
+        if (p && this._nplaying && now - autoAt > 20 && p.tracks.some((t) => t.auto && t.auto.mode !== 'off')) {
+          autoAt = now;
+          void this.pushMix();
+        }
+      } catch (e) {
+        console.warn('Native Engine: Abfrage fehlgeschlagen', e);
+      }
+      setTimeout(() => void tick(), POLL_MS);
+    };
+    void tick();
+  }
+
+  private statusLoop(): void {
+    const tick = async () => {
+      try {
+        this.status = await native.status();
+        this.onStatus?.(this.status);
+        // Aufnahmen im Hintergrund vorladen, damit Play sofort startet; gelöschte freigeben
+        if (!this._nplaying) {
+          const missing = [...this.buffers.keys()].filter((id) => !this.uploaded.has(id));
+          if (missing.length) await this.ensureUploaded(missing);
+          const gone = [...this.uploaded].filter((id) => !this.buffers.has(id));
+          if (gone.length) {
+            gone.forEach((id) => this.uploaded.delete(id));
+            await native.dropBuffers([...this.uploaded]);
+          }
+          if (missing.length && this.project_) this.sync(this.project_);
+        }
+      } catch (e) {
+        console.warn('Native Engine: Status fehlgeschlagen', e);
+      }
+      setTimeout(() => void tick(), STATUS_MS);
+    };
+    void tick();
+  }
+
+  /** Nach Änderung der Geräte-Einstellungen */
+  async reconfigure(status: AudioStatus): Promise<void> {
+    this.status = status;
+    this.onStatus?.(status);
+    // Streams wurden neu aufgebaut: Mix kommt in der Engine wieder an (sie merkt ihn sich)
+    this.lastClipKey = '';
+    if (this.project_) this.sync(this.project_);
+  }
+}

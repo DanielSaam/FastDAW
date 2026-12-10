@@ -5,6 +5,8 @@ import { copyName } from '../sessions';
 import { WAV_FORMATS, type WavBits } from '../audio/export';
 import { BUFFER_SIZES, type BufferSize, loadBufferSize, saveBufferSize } from '../audio/buffer';
 import { SessionBrowser, askName } from './sessions';
+import { nativeEngine } from '../audio/create';
+import { NativeAudioSection } from '../audio/native/panel';
 
 export class SessionPanel {
   readonly el: HTMLElement;
@@ -36,7 +38,7 @@ export class SessionPanel {
           <button class="hw-flat" data-act="bounce">Bounce to Disk (WAV)</button>
           <label>Format <select name="wavbits">${WAV_FORMATS.map((f) => `<option value="${f.bits}">${f.label}</option>`).join('')}</select></label>
         </div>
-        <fieldset>
+        <fieldset class="web-audio">
           <legend>Audio-Puffer</legend>
           <div class="panel-row">
             <label>Größe <select name="buffer">${BUFFER_SIZES.map((b) => `<option value="${b.id}">${b.label}</option>`).join('')}</select></label>
@@ -44,7 +46,7 @@ export class SessionPanel {
           </div>
           <p class="hint buffer-info"></p>
         </fieldset>
-        <fieldset>
+        <fieldset class="web-audio">
           <legend>Latenzausgleich für Aufnahmen</legend>
           <div class="panel-row">
             <label><input type="checkbox" name="auto"> automatisch</label>
@@ -75,6 +77,14 @@ export class SessionPanel {
     // Kein accept-Filter: Android kennt die Endung .fastdaw nicht und würde die Datei sonst ausgrauen
     this.backupInput.hidden = true;
     this.el.append(this.fileInput, this.backupInput);
+    // Desktop-App: Geräte der nativen Engine statt Browser-Puffer und Latenzmessung
+    const ne = nativeEngine(app.engine);
+    if (ne) {
+      this.nativeSection = new NativeAudioSection(ne);
+      const web = this.el.querySelectorAll<HTMLElement>('.web-audio');
+      web.forEach((f) => (f.hidden = true));
+      web[0].before(this.nativeSection.el);
+    }
     this.browser = new SessionBrowser(app);
     this.browser.onRestore = () => this.backupInput.click();
     this.backupInput.onchange = async () => {
@@ -186,8 +196,12 @@ export class SessionPanel {
     });
   }
 
+  /** Nur in der Desktop-App */
+  private nativeSection: NativeAudioSection | null = null;
+
   open(): void {
     this.sync();
+    void this.nativeSection?.open();
     void this.showStorage(false);
     this.el.classList.remove('hidden');
   }
