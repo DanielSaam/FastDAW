@@ -2,7 +2,7 @@
 import { AudioEngine } from './audio/engine';
 import { type WavBits, download, encodeWav, renderMix, renderTrack } from './audio/export';
 import { type TrackDrop, dropProblem, moveTrack } from './order';
-import { type Clip, type Project, type Track, MAX_NEST, clipBuffers, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, uid, visibleTracks } from './model';
+import { type Clip, type Project, type Track, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, trackBufferIds, uid, visibleTracks } from './model';
 import { MAX_GROUPS, type TrackGroup, clipsInRange, groupLetter, linkedTracks, relativeDb } from './groups';
 import { bounceTarget, suffixName } from './bounce';
 import * as db from './storage/db';
@@ -14,6 +14,7 @@ import { resampleBuffer } from './audio/resample';
 import { stretchBuffer } from './audio/stretchclient';
 import { type ClipWarp, type WarpMode, bpmFromName, fmtBpm, guessMode, sameRender, scaleClipTimes, warpFactor, warpFactorOk } from './warp';
 import { History } from './history';
+import { MIN_COMP, type Take, compTake, loopPasses, nextTakeNumber, segmentAt, takeName } from './takes';
 import { TakeSaver } from './recovery';
 import {
   AUTO_MODE_LABEL,
@@ -59,6 +60,8 @@ export interface UiState {
   cursor: number;
   /** Track View im Edit-Fenster je Spur: Clips (fehlt) oder eine Automationslinie */
   autoView: Record<string, AutoParam>;
+  /** Spuren, deren Take-Spuren (Loop-Aufnahme) im Edit-Fenster aufgeklappt sind */
+  takesOpen: Record<string, boolean>;
 }
 
 /** Eine laufende Automationsfahrt: ein Regler schreibt während der Wiedergabe. */
@@ -99,6 +102,7 @@ export class App {
     selectedClipId: null,
     cursor: 0,
     autoView: {},
+    takesOpen: {},
   };
   status = '';
   private listeners: Listener[] = [];
@@ -347,7 +351,7 @@ export class App {
   private audioInUse(): Set<string> {
     const keep = this.history.bufferIds();
     for (const id of this.pendingAudio) keep.add(id);
-    for (const t of this.project.tracks) for (const c of t.clips) for (const id of clipBuffers(c)) keep.add(id);
+    for (const t of this.project.tracks) for (const id of trackBufferIds(t)) keep.add(id);
     return keep;
   }
 
@@ -756,12 +760,16 @@ export class App {
       return;
     }
     const punch = this.punchRange;
+    // Loop-Aufnahme: mit Loop Playback läuft der Loop-Bereich immer wieder durch, jeder Durchlauf wird ein Take
+    const loop = this.activeLoop;
+    const range = loop ?? punch;
     try {
-      this.recordFrom = punch ? punch.start : this.ui.cursor;
-      this.recordTo = punch ? punch.end : Infinity;
-      // Punch-In läuft immer mit einem Takt Vorlauf, den man schon hört
-      const preRoll = punch || this.project.countIn ? 1 : 0;
-      await this.engine.startRecording(this.project, this.recordFrom, preRoll, this.project.countIn, armed.stereo ? 2 : 1);
+      this.recordFrom = range ? range.start : this.ui.cursor;
+      this.recordTo = range ? range.end : Infinity;
+      this.recordLoop = loop ? { ...loop } : null;
+      // Punch-In und Loop-Aufnahme laufen immer mit einem Takt Vorlauf, den man schon hört
+      const preRoll = range || this.project.countIn ? 1 : 0;
+      await this.engine.startRecording(this.project, this.recordFrom, preRoll, this.project.countIn, armed.stereo ? 2 : 1, loop ? { trackId: armed.id, range: { ...loop } } : null);
       this.takeSaver.begin({
         sessionId: this.project.id,
         trackId: armed.id,
@@ -772,11 +780,27 @@ export class App {
         sampleRate: this.engine.ctx.sampleRate,
         channels: this.engine.recordingChannels,
         startedAt: Date.now(),
+        loop: this.recordLoop,
       });
       this.lockScreen(true);
       // Stereo-Spur, aber der Eingang liefert nur einen Kanal: mono auf beide Seiten
       const monoNote = armed.stereo && !this.engine.micStereo ? ' (Eingang nur mono)' : '';
-      if (punch) {
+      if (loop) {
+        const label = `Loop-Aufnahme auf ${armed.name}: Takt ${this.barAt(loop.start)}–${this.barAt(loop.end)}${monoNote}`;
+        const next = nextTakeNumber(armed.takes);
+        this.setStatus(`${label}, Take ${next}…`, true);
+        // Jeden Loop-Sprung mitzählen: der laufende Durchlauf wird Take n
+        let pass = 0;
+        let last = -Infinity;
+        this.punchTimer = window.setInterval(() => {
+          const pos = this.engine.position();
+          if (pos < last - (loop.end - loop.start) / 2) {
+            pass++;
+            this.setStatus(`${label}, Take ${next + pass}…`, true);
+          }
+          last = pos;
+        }, 50);
+      } else if (punch) {
         this.setStatus(`Punch-In auf ${armed.name}: Takt ${this.barAt(punch.start)}–${this.barAt(punch.end)}${monoNote}`, true);
         // Am Ende des Bereichs automatisch stoppen
         this.punchTimer = window.setInterval(() => {
@@ -785,12 +809,15 @@ export class App {
       } else this.setStatus(`Aufnahme auf ${armed.name}${monoNote}…`, true);
     } catch (e) {
       console.error(e);
+      this.recordLoop = null;
       this.setStatus('Kein Mikrofonzugriff: ' + (e as Error).message);
     }
   }
 
   private recordFrom = 0;
   private recordTo = Infinity;
+  /** Loop-Bereich der laufenden Loop-Aufnahme, sonst null */
+  private recordLoop: Range | null = null;
 
   /** Taktnummer (ab 1, mit Bruchteil) für Meldungen. */
   private barAt(t: number): string {
@@ -803,7 +830,22 @@ export class App {
     const res = await this.engine.stopRecording(this.latencyMs());
     this.takeSaver.flush();
     if (!res || !armed) {
+      this.recordLoop = null;
       await this.takeSaver.finish();
+      return;
+    }
+    const loop = this.recordLoop;
+    this.recordLoop = null;
+    if (loop) {
+      const takes = await this.placeLoopTakes(armed, res.buffer, res.start, loop);
+      await this.takeSaver.finish();
+      this.engine.dropouts.check();
+      const drops = this.engine.dropouts.total;
+      const warn = drops > 0 ? `. ⚠ ${drops} Aussetzer während der Aufnahme: Takes anhören, ggf. Audio-Puffer größer stellen` : '';
+      if (takes.length) {
+        const nums = takes.length === 1 ? `Take ${takes[0].n}` : `Takes ${takes[0].n}–${takes[takes.length - 1].n}`;
+        this.setStatus(`Aufgenommen: ${nums} auf ${armed.name}. Comp: Take-Spur antippen oder darüber wischen${warn}`);
+      } else this.setStatus('Loop-Aufnahme zu kurz: kein Take');
       return;
     }
     const clip = await this.placeTake(armed, res.buffer, res.start, this.recordFrom, this.recordTo);
@@ -813,6 +855,102 @@ export class App {
     const drops = this.engine.dropouts.total;
     const warn = drops > 0 ? `. ⚠ ${drops} Aussetzer während der Aufnahme: Take anhören, ggf. Audio-Puffer größer stellen` : '';
     if (clip) this.setStatus(`Aufgenommen: ${clip.name} (${clip.duration.toFixed(1)} s, Latenzausgleich ${this.latencyMs()} ms)${warn}`);
+  }
+
+  /**
+   * Loop-Aufnahme ablegen: jeder Durchlauf wird ein Take (Take-Spur unter der Spur), alle teilen
+   * sich einen Buffer. Der letzte vollständige Durchlauf kommt in den Comp (wie in Pro Tools liegt
+   * der zuletzt gesungene Take oben). Gibt die neuen Takes zurück.
+   */
+  private async placeLoopTakes(track: Track, buffer: AudioBuffer, takeAt: number, loop: Range): Promise<Take[]> {
+    const passes = loopPasses(takeAt, buffer.duration, loop);
+    if (!passes.length) return [];
+    const id = uid();
+    await this.storeAudio(id, buffer);
+    let n = nextTakeNumber(track.takes);
+    const takes: Take[] = passes.map((p) => {
+      const k = n++;
+      return { id: uid(), bufferId: id, name: takeName(track.name, k), n: k, start: p.start, offset: p.offset, duration: p.duration };
+    });
+    track.takes.push(...takes);
+    const best = [...passes].reverse().findIndex((p) => p.complete);
+    const top = takes[best < 0 ? takes.length - 1 : takes.length - 1 - best];
+    track.clips = compTake(track.clips, top, top.start, top.start + top.duration, (b) => this.bufferLength(b));
+    this.pendingAudio.delete(id);
+    this.ui.takesOpen[track.id] = true;
+    this.ui.selectedTrackId = track.id;
+    this.ui.selectedClipId = null;
+    void this.ensurePersistent();
+    this.changed(true);
+    return takes;
+  }
+
+  /** Länge eines geladenen Audiobuffers in s (0, wenn unbekannt) */
+  private bufferLength(id: string): number {
+    return this.engine.buffers.get(id)?.duration ?? 0;
+  }
+
+  // ---------- Takes und Comping ----------
+
+  /** Take-Spuren einer Spur auf- oder zuklappen (nur Ansicht, nicht im Undo) */
+  toggleTakes(trackId: string, open = !this.ui.takesOpen[trackId]): void {
+    this.ui.takesOpen[trackId] = open;
+    this.emit(true);
+  }
+
+  private findTake(trackId: string, takeId: string): { track: Track; take: Take } | null {
+    const track = this.track(trackId);
+    const take = track?.takes.find((t) => t.id === takeId);
+    return track && take ? { track, take } : null;
+  }
+
+  /** Bereich [from, to) eines Takes in den Comp legen ("Swipe Comping") */
+  compRange(trackId: string, takeId: string, from: number, to: number): boolean {
+    if (this.engine.recording) return false;
+    const f = this.findTake(trackId, takeId);
+    if (!f) return false;
+    const a = Math.max(from, f.take.start), b = Math.min(to, f.take.start + f.take.duration);
+    if (b - a < MIN_COMP) return false;
+    f.track.clips = compTake(f.track.clips, f.take, a, b, (id) => this.bufferLength(id));
+    this.ui.selectedTrackId = trackId;
+    this.ui.selectedClipId = null;
+    this.changed(true);
+    this.setStatus(`Comp: T${f.take.n} von ${a.toFixed(2)} bis ${b.toFixed(2)} s`);
+    return true;
+  }
+
+  /** Den Comp-Abschnitt an Position t aus diesem Take nehmen (Take-Spur antippen) */
+  compSegmentAt(trackId: string, takeId: string, t: number): boolean {
+    const f = this.findTake(trackId, takeId);
+    if (!f) return false;
+    const seg = segmentAt(f.track.clips, f.take, t);
+    return seg ? this.compRange(trackId, takeId, seg.start, seg.end) : false;
+  }
+
+  /** Ganzen Take in den Comp legen */
+  compWholeTake(trackId: string, takeId: string): boolean {
+    const f = this.findTake(trackId, takeId);
+    return f ? this.compRange(trackId, takeId, f.take.start, f.take.start + f.take.duration) : false;
+  }
+
+  /** Take löschen (was davon im Comp liegt, bleibt) */
+  deleteTake(trackId: string, takeId: string): void {
+    if (this.engine.recording) return;
+    const t = this.track(trackId);
+    if (!t) return;
+    t.takes = t.takes.filter((x) => x.id !== takeId);
+    if (!t.takes.length) this.ui.takesOpen[trackId] = false;
+    this.changed(true);
+  }
+
+  /** Alle Takes einer Spur löschen, der Comp bleibt als normale Clips */
+  clearTakes(trackId: string): void {
+    if (this.engine.recording) return;
+    const t = this.track(trackId);
+    if (!t || !t.takes.length) return;
+    t.takes = [];
+    this.ui.takesOpen[trackId] = false;
+    this.changed(true);
   }
 
   /**
@@ -861,6 +999,12 @@ export class App {
       track = this.addTrack(channels.length === 2) ?? undefined;
       if (!track) return this.setStatus('Kein Platz für eine weitere Spur: Aufnahme bleibt gesichert');
       track.name = info.trackName.slice(0, 12);
+    }
+    if (info.loop) {
+      const takes = await this.placeLoopTakes(track, buffer, info.start ?? info.loop.start, info.loop);
+      await db.takeClear();
+      this.setStatus(takes.length ? `Loop-Aufnahme wiederhergestellt: ${takes.length} Take${takes.length === 1 ? '' : 's'}` : 'Gesicherte Aufnahme war leer');
+      return;
     }
     const clip = await this.placeTake(track, buffer, info.start ?? info.recordFrom, info.recordFrom, info.recordTo ?? Infinity);
     await db.takeClear();

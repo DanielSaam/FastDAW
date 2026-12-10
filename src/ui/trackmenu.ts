@@ -3,14 +3,14 @@
 // vom Mixer (Scribble-Strip) geöffnet.
 import type { App } from '../app';
 import { popupMenu } from './menu';
-import { confirmRemoveTrack } from './confirm';
+import { confirmDialog, confirmRemoveTrack } from './confirm';
 import { DELETE, renameDialog } from './rename';
 import { folderDialog, groupDialog } from './groups';
 import { colorDialog } from './color';
 import { canNest, insideFolder } from '../model';
 import { stepDrop } from '../order';
 
-type TrackAct = 'up' | 'down' | 'rename' | 'color' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'into' | 'collapse';
+type TrackAct = 'takes' | 'clearTakes' | 'up' | 'down' | 'rename' | 'color' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'into' | 'collapse';
 
 /** Neue Spur: erst fragen, ob mono oder stereo (wie "New Track" in Pro Tools). */
 export async function chooseNewTrack(app: App, anchor: HTMLElement): Promise<boolean> {
@@ -65,6 +65,13 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
         { label: 'Farbe…', value: 'color' as const },
         { label: 'Mono', value: 'mono' as const, checked: !t.stereo, disabled: busy, sep: true },
         { label: 'Stereo', value: 'stereo' as const, checked: t.stereo, disabled: busy },
+        // Takes der Loop-Aufnahme: Take-Spuren unter der Spur zeigen bzw. alle löschen
+        ...(t.takes.length
+          ? [
+              { label: `Takes zeigen (${t.takes.length})`, value: 'takes' as const, checked: !!app.ui.takesOpen[t.id], sep: true },
+              { label: 'Takes löschen…', value: 'clearTakes' as const, disabled: busy },
+            ]
+          : []),
         { label: group ? `Gruppe ${app.groupLetter(t)}: ${group.name}…` : 'Gruppe…', value: 'group' as const, sep: true },
         { label: t.folderId ? `Ordner: ${app.track(t.folderId)?.name ?? ''}…` : 'In Ordner…', value: 'folder' as const },
         { label: 'Bounce in Place…', value: 'bounce' as const, sep: true, disabled: busy || !t.clips.length || app.bouncing },
@@ -85,7 +92,11 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
     }
   } else if (v === 'color') await colorDialog(app, trackId);
   else if (v === 'into') await chooseFolder(app, anchor, trackId);
-  else if (v === 'mono' || v === 'stereo') app.setTrackStereo(trackId, v === 'stereo');
+  else if (v === 'takes') app.toggleTakes(trackId);
+  else if (v === 'clearTakes') {
+    const ok = await confirmDialog(`Alle ${t.takes.length} Takes von ${t.name} löschen?`, 'Der Comp auf der Spur bleibt erhalten. Rückgängig mit Undo.', { ok: 'Löschen', danger: true });
+    if (ok) app.clearTakes(trackId);
+  } else if (v === 'mono' || v === 'stereo') app.setTrackStereo(trackId, v === 'stereo');
   else if (v === 'bounce') await bounceDialog(app, trackId);
   else if (v === 'hide') app.hideTrack(trackId);
   else if (v === 'collapse') app.toggleFolder(trackId);

@@ -1,7 +1,7 @@
 // Projektverwaltung: mehrere Sessions nebeneinander in IndexedDB.
 // Hier nur die reine Logik (Übersicht, Namen, Sortierung, Aufräumen); Speichern in storage/db.ts,
 // der Dialog in ui/sessions.ts.
-import { type Project, clipBuffers, projectLength } from './model';
+import { type Project, projectLength, trackBufferIds } from './model';
 
 /** Eine Zeile im Session-Browser. */
 export interface SessionInfo {
@@ -21,7 +21,7 @@ export type SessionSort = 'name' | 'savedAt' | 'tracks' | 'length' | 'bytes';
 /** Alle Aufnahmen, auf die ein Clip der Session verweist. */
 export function sessionAudioIds(p: Pick<Project, 'tracks'>): Set<string> {
   const ids = new Set<string>();
-  for (const t of p.tracks ?? []) for (const c of t.clips ?? []) for (const id of clipBuffers(c)) ids.add(id);
+  for (const t of p.tracks ?? []) for (const id of trackBufferIds(t)) ids.add(id);
   return ids;
 }
 

@@ -5366,3 +5366,148 @@ body.reordering * {
 .hw-flat:disabled {
   color: #888;
 }
+
+/* ---------- Takes und Comping (Loop-Aufnahme) ---------- */
+
+/* Take-Spuren unter der Spur, wie Playlist-Spuren in Pro Tools: etwas dunkler, eingerückt */
+.take-block {
+  background: #8d8d89;
+}
+
+.take-row {
+  display: flex;
+  border-bottom: 1px solid #77776f;
+}
+
+/* Die letzte Take-Spur schließt wie eine Spur ab */
+.take-row:last-child {
+  border-bottom-color: #555;
+}
+
+.take-head {
+  position: sticky;
+  left: 0;
+  z-index: 2;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding-right: 4px;
+  background: linear-gradient(90deg, #b6b6b2, #9d9d99);
+  border-right: 2px solid #444;
+  box-shadow: inset 1px 1px 0 #ddd;
+}
+
+/* Farbstreifen der Spur, eingerückt: gehört zur Spur darüber */
+.tk-stripe {
+  align-self: stretch;
+  width: 4px;
+  margin-left: 4px;
+  background: var(--c);
+  opacity: 0.7;
+}
+
+.tk-num {
+  min-width: 30px;
+  height: 22px;
+  line-height: 20px;
+  text-align: center;
+  font-size: 11px;
+  border: 1px solid #444;
+  border-radius: 2px;
+  background: #5d5d59;
+  color: #c9c9c4;
+}
+
+/* Leuchtet wie eine Lampe, wenn der Take im Comp liegt (halb: nur Teile davon) */
+.tk-num.on {
+  background: linear-gradient(#ffe27a, #e0a91c);
+  color: #2b2000;
+}
+
+.tk-num.part {
+  background: linear-gradient(#7a6a35, #5d5022);
+  color: #ffe27a;
+}
+
+.tk-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: bold;
+  font-size: 11px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tk-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border: 1px solid #444;
+  border-radius: 2px;
+  background: linear-gradient(#efefec, #b8b8b5);
+  font-weight: bold;
+  font-size: 12px;
+}
+
+.tk-btn:active {
+  background: linear-gradient(#b8b8b5, #efefec);
+}
+
+.tk-del {
+  color: #8a1010;
+}
+
+.take-lane {
+  position: relative;
+  flex: 1;
+  touch-action: none;
+}
+
+/* Take: gedeckte Wellenform; was im Comp liegt, ist hell umrandet */
+.tclip {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  background: color-mix(in srgb, var(--c) 30%, #9a9a96);
+  border: 1px solid #3a3a36;
+  border-radius: 2px;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.tclip .wave {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  opacity: 0.55;
+}
+
+.tclip .wave canvas {
+  position: absolute;
+  top: 0;
+  height: 100%;
+}
+
+.comp-seg {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  pointer-events: none;
+  background: rgba(255, 226, 122, 0.38);
+  border: 2px solid #ffd24a;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px #000;
+}
+
+/* Beim Wischen: Bereich, der in den Comp kommt */
+.comp-swipe {
+  position: absolute;
+  top: 1px;
+  bottom: 1px;
+  pointer-events: none;
+  z-index: 1;
+  background: rgba(255, 210, 74, 0.35);
+  border: 2px dashed #ffd24a;
+}

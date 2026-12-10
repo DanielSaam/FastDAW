@@ -20,6 +20,7 @@ import { GRID_VALUES, type GridLine, formatBBT, gridLines } from '../grid';
 import { MAX_REPEAT } from '../clips';
 import { warpDialog } from './warp';
 import { fmtBpm } from '../warp';
+import { type Take, compSegments } from '../takes';
 
 /** Spurkopf; etwas breiter seit Track View und Automationsmodus darin sitzen */
 const HEADER_W = 172;
@@ -39,6 +40,8 @@ const TILE = 512;
 /** Fangbereich (px) für Breakpoints und für die Automationslinie */
 const AUTO_HIT = 18;
 const LINE_HIT = 10;
+/** Höhe einer Take-Spur (Loop-Aufnahme) unter der Spur */
+const TAKE_H = 40;
 
 export class EditWindow {
   readonly el: HTMLElement;
@@ -67,6 +70,11 @@ export class EditWindow {
   private tileFrame: number | null = null;
   /** Clips, die über die Edit-Gruppe mit dem gewählten Clip mitgehen (werden mit markiert) */
   private linkedSel = new Set<string>();
+  /**
+   * Angezeigte Zeilen von oben nach unten: Spuren und darunter ggf. ihre Take-Spuren. Die Höhen
+   * stehen beim Rendern fest, so muss niemand pro Frame das Layout lesen.
+   */
+  private rows: { track: Track; top: number; h: number; el: HTMLElement; takes: boolean }[] = [];
 
   constructor(private app: App) {
     this.el = document.createElement('div');
@@ -136,8 +144,8 @@ export class EditWindow {
 
   private trackAt(clientY: number): Track | undefined {
     const r = this.lanes.getBoundingClientRect();
-    const i = Math.floor((clientY - r.top) / this.trackH);
-    return shownTracks(this.app.project)[i];
+    const y = clientY - r.top;
+    return this.rows.find((x) => y >= x.top && y < x.top + x.h)?.track;
   }
 
   render(): void {
@@ -151,12 +159,27 @@ export class EditWindow {
     this.linkedSel = new Set(this.app.linkedClips(ui.selectedClipId).map((x) => x.clip.id));
     this.trackH = Math.max(64, Math.min(120, Math.floor(avail / Math.max(4, shown.length))));
     this.lanes.innerHTML = '';
-    // Loop-Bereich, Cursor und Playhead enden an der letzten Spur, nicht über „+ Neue Spur“
-    this.tracksH = shown.length * this.trackH;
-    this.content.style.setProperty('--tracks-h', `${this.tracksH}px`);
     // Spurnummern zählen wie im Mixer alle sichtbaren Spuren, auch die eingeklappter Ordner
     const numbered = project.tracks.filter((t) => !t.hidden && t.kind !== 'folder');
-    shown.forEach((t) => this.lanes.append(this.renderTrack(t, numbered.indexOf(t))));
+    this.rows = [];
+    let y = 0;
+    for (const t of shown) {
+      const el = this.renderTrack(t, numbered.indexOf(t));
+      this.lanes.append(el);
+      this.rows.push({ track: t, top: y, h: this.trackH, el, takes: false });
+      y += this.trackH;
+      if (this.takesShown(t)) {
+        // Take-Spuren der Loop-Aufnahme direkt unter der Spur (wie Playlist-Spuren in Pro Tools)
+        const block = this.renderTakes(t);
+        this.lanes.append(block);
+        const h = t.takes.length * TAKE_H;
+        this.rows.push({ track: t, top: y, h, el: block, takes: true });
+        y += h;
+      }
+    }
+    // Loop-Bereich, Cursor und Playhead enden an der letzten Spur, nicht über „+ Neue Spur“
+    this.tracksH = y;
+    this.content.style.setProperty('--tracks-h', `${this.tracksH}px`);
     const add = document.createElement('button');
     add.className = 'add-track hw-flat';
     add.textContent = '+ Neue Spur';
@@ -200,15 +223,14 @@ export class EditWindow {
     const viewW = this.scroller.clientWidth - HEADER_W;
     const total = Math.max(Math.max(60, this.projectEnd() + 30) * this.px, viewW);
     this.content.style.width = `${HEADER_W + total}px`;
-    const byId = new Map<string, Clip>();
-    for (const t of this.app.project.tracks) for (const c of t.clips) byId.set(c.id, c);
-    this.lanes.querySelectorAll<HTMLElement>('.clip').forEach((el) => {
+    const byId = this.clipsById();
+    this.lanes.querySelectorAll<HTMLElement>('.clip, .tclip').forEach((el) => {
       const c = byId.get(el.dataset.clip!);
       if (!c) return;
       el.style.left = `${c.start * this.px}px`;
       el.style.width = `${Math.max(2, c.duration * this.px)}px`;
     });
-    this.lanes.querySelectorAll<HTMLElement>('.xfade, .folder-span').forEach((el) => {
+    this.lanes.querySelectorAll<HTMLElement>('.xfade, .folder-span, .comp-seg').forEach((el) => {
       el.style.left = `${Number(el.dataset.from) * this.px}px`;
       el.style.width = `${Number(el.dataset.len) * this.px}px`;
     });
@@ -226,7 +248,7 @@ export class EditWindow {
   private projectEnd(): number {
     const p = this.app.project;
     let end = p.loop?.end ?? 0;
-    for (const t of p.tracks) for (const c of t.clips) end = Math.max(end, c.start + c.duration);
+    for (const t of p.tracks) for (const c of [...t.clips, ...t.takes]) end = Math.max(end, c.start + c.duration);
     for (const m of p.markers) end = Math.max(end, m.time);
     for (const s of p.sections) end = Math.max(end, s.end);
     return end;
@@ -427,6 +449,81 @@ export class EditWindow {
     if (sel && !view && !this.app.engine.recording) lane.append(this.clipTools(sel));
   }
 
+  /** Clips und Takes aller Spuren nach id (für Wellenformen und Zoom) */
+  private clipsById(): Map<string, Clip> {
+    const byId = new Map<string, Clip>();
+    for (const t of this.app.project.tracks) for (const c of t.clips) byId.set(c.id, c);
+    for (const t of this.app.project.tracks) for (const c of t.takes) byId.set(c.id, c);
+    return byId;
+  }
+
+  /** Sind die Take-Spuren dieser Spur aufgeklappt? */
+  private takesShown(t: Track): boolean {
+    return t.kind !== 'folder' && t.takes.length > 0 && !!this.app.ui.takesOpen[t.id];
+  }
+
+  /**
+   * Take-Spuren unter einer Spur: je Take eine Zeile mit Wellenform. Was davon gerade im Comp (auf
+   * der Spur) liegt, ist hell umrandet. Antippen nimmt den Comp-Abschnitt an dieser Stelle aus
+   * diesem Take, Wischen nach links/rechts legt genau den überstrichenen Bereich in den Comp.
+   */
+  private renderTakes(t: Track): HTMLElement {
+    const block = document.createElement('div');
+    block.className = 'take-block';
+    block.dataset.takesOf = t.id;
+    block.style.setProperty('--c', t.color);
+    for (const tk of t.takes) block.append(this.renderTakeRow(t, tk));
+    return block;
+  }
+
+  private renderTakeRow(t: Track, tk: Take): HTMLElement {
+    const row = document.createElement('div');
+    row.className = 'take-row';
+    row.style.height = `${TAKE_H}px`;
+    const segs = compSegments(t.clips, tk);
+    const inComp = segs.reduce((sum, r) => sum + r.end - r.start, 0);
+    const state = inComp >= tk.duration - 0.02 ? 'on' : inComp > 0 ? 'part' : '';
+    const head = document.createElement('div');
+    head.className = 'take-head';
+    head.style.width = `${HEADER_W}px`;
+    head.innerHTML = `<i class="tk-stripe"></i>
+      <b class="tk-num ${state}" title="${state === 'on' ? 'Ganz im Comp' : state === 'part' ? 'Teilweise im Comp' : 'Nicht im Comp'}">T${tk.n}</b>
+      <span class="tk-name">Take ${tk.n}</span>
+      <button class="tk-btn" data-act="use" title="Ganzen Take in den Comp" aria-label="Take ${tk.n} ganz in den Comp">▲</button>
+      <button class="tk-btn tk-del" data-act="del" title="Take löschen" aria-label="Take ${tk.n} löschen">✕</button>`;
+    head.addEventListener('pointerdown', (e) => e.stopPropagation());
+    head.addEventListener('click', (e) => {
+      const act = (e.target as HTMLElement).closest('button')?.dataset.act;
+      if (act === 'use') this.app.compWholeTake(t.id, tk.id);
+      else if (act === 'del') this.app.deleteTake(t.id, tk.id);
+    });
+    const lane = document.createElement('div');
+    lane.className = 'take-lane';
+    lane.dataset.owner = t.id;
+    lane.dataset.take = tk.id;
+    const clip = document.createElement('div');
+    clip.className = 'tclip';
+    clip.dataset.clip = tk.id;
+    clip.dataset.h = String(TAKE_H - 6);
+    clip.style.left = `${tk.start * this.px}px`;
+    clip.style.width = `${Math.max(2, tk.duration * this.px)}px`;
+    const wave = document.createElement('div');
+    wave.className = 'wave';
+    clip.append(wave);
+    lane.append(clip);
+    for (const r of segs) {
+      const seg = document.createElement('div');
+      seg.className = 'comp-seg';
+      seg.dataset.from = String(r.start);
+      seg.dataset.len = String(r.end - r.start);
+      seg.style.left = `${r.start * this.px}px`;
+      seg.style.width = `${Math.max(2, (r.end - r.start) * this.px)}px`;
+      lane.append(seg);
+    }
+    row.append(head, lane);
+    return row;
+  }
+
   /**
    * Kleine Leiste rechts neben dem gewählten Clip: DUP legt eine Kopie direkt dahinter
    * ("Duplicate"), ×N wiederholt ihn mehrfach ("Repeat"). Sitzt außerhalb des Clips, damit sie
@@ -619,16 +716,17 @@ export class EditWindow {
     const keepTo = sl + viewW * 3;
     const drawFrom = sl - viewW * 0.5;
     const drawTo = sl + viewW * 1.5;
-    const h = this.trackH - 18;
+    const clipH = this.trackH - 18;
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const byId = new Map<string, Clip>();
-    for (const t of this.app.project.tracks) for (const c of t.clips) byId.set(c.id, c);
+    const byId = this.clipsById();
     const used = new Set<string>();
-    this.lanes.querySelectorAll<HTMLElement>('.clip').forEach((el) => {
+    this.lanes.querySelectorAll<HTMLElement>('.clip, .tclip').forEach((el) => {
       const c = byId.get(el.dataset.clip!);
       const wave = el.querySelector<HTMLElement>('.wave');
       const buf = c && this.app.engine.buffers.get(c.bufferId);
       if (!c || !wave || !buf) return;
+      // Take-Spuren sind niedriger als die Spur
+      const h = el.dataset.h ? Number(el.dataset.h) : clipH;
       const left = c.start * this.px;
       const w = Math.max(1, Math.round(c.duration * this.px));
       // Mit Clip-id: Duplikate teilen sich sonst Kachel-Canvases, die nur in einem Clip hängen können
@@ -961,18 +1059,17 @@ export class EditWindow {
     }
     if (this.app.automationWriting) this.drawAutomation();
     // Nur die Meter der sichtbaren Spuren zeichnen (bei vielen Spuren liegt der Rest außerhalb)
-    const tracks = shownTracks(this.app.project);
-    const top = this.scroller.scrollTop;
-    const first = Math.max(0, Math.floor(top / this.trackH) - 1);
-    const last = Math.min(tracks.length, Math.ceil((top + this.scroller.clientHeight) / this.trackH) + 1);
-    for (let i = first; i < last; i++) {
-      const t = tracks[i];
+    const top = this.scroller.scrollTop - this.trackH;
+    const bottom = this.scroller.scrollTop + this.scroller.clientHeight + this.trackH;
+    for (const row of this.rows) {
+      if (row.takes || row.top + row.h < top || row.top > bottom) continue;
+      const t = row.track;
       const m = this.meters.get(t.id);
       const a = t.armed && e.micOpen ? e.inputMeters() : e.metersFor(t.id) ?? null;
       m?.update(a, dt);
       // M-Taste folgt der Mute-Automation
       if (playing && t.auto.mute.length) {
-        const btn = this.lanes.children[i]?.querySelector('.mini.mute');
+        const btn = row.el.querySelector('.mini.mute');
         btn?.classList.toggle('on', this.app.liveValue(t, 'mute') >= 0.5);
       }
     }
@@ -984,7 +1081,13 @@ export class EditWindow {
 
   private installGestures(): void {
     const pointers = new Map<number, { x: number; y: number }>();
-    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' | 'select' | 'ruler' | 'auto' | 'clipEdit' = 'none';
+    let mode: 'none' | 'pan' | 'clip' | 'pinch' | 'tap' | 'select' | 'ruler' | 'auto' | 'clipEdit' | 'take' = 'none';
+    /** Finger in einer Take-Spur: Antippen tauscht den Comp-Abschnitt, Wischen legt den Bereich in den Comp */
+    let tk: { trackId: string; takeId: string; lane: HTMLElement; swipe: boolean; preview: HTMLElement | null; range: { start: number; end: number } | null } | null = null;
+    const dropTake = () => {
+      tk?.preview?.remove();
+      tk = null;
+    };
     /** Breakpoint, der gezogen wird (bzw. Linie, auf der ein neuer entsteht) */
     let ad: (AutoHit & { moved: boolean }) | null = null;
     /** Antippen in einer Automationsspur abseits der Linie: neuer Punkt beim Loslassen */
@@ -1039,7 +1142,7 @@ export class EditWindow {
     };
 
     sc.addEventListener('pointerdown', (e) => {
-      if ((e.target as HTMLElement).closest('.track-head, .add-track, .ruler-corner')) return;
+      if ((e.target as HTMLElement).closest('.track-head, .take-head, .add-track, .ruler-corner')) return;
       sc.setPointerCapture(e.pointerId);
       pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
       this.gestureActive = true;
@@ -1057,6 +1160,7 @@ export class EditWindow {
         ce = null;
         if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
         commitRuler();
+        dropTake();
         mode = 'pinch';
         const m = mid();
         pinch = { dist: dist(), px: this.px, time: this.timeAt(m.x), midX: m.x, midY: m.y, st: sc.scrollTop };
@@ -1083,6 +1187,13 @@ export class EditWindow {
             navigator.vibrate?.(15);
           }, LONG_PRESS_MS);
         }
+        return;
+      }
+      // Take-Spur: Comping (mit jedem Werkzeug, nicht während der Aufnahme)
+      const takeLane = (e.target as HTMLElement).closest<HTMLElement>('.take-lane');
+      if (takeLane) {
+        mode = 'take';
+        tk = { trackId: takeLane.dataset.owner!, takeId: takeLane.dataset.take!, lane: takeLane, swipe: false, preview: null, range: null };
         return;
       }
       // Automationsspur mit Grabber: Breakpoints ziehen, auf der Linie neue anlegen
@@ -1188,6 +1299,25 @@ export class EditWindow {
         this.dragRuler(rul, this.timeAt(e.clientX), start.sl - dx);
         return;
       }
+      if (mode === 'take' && tk) {
+        if (!tk.swipe) {
+          if (Math.hypot(dx, dy) < 8) return;
+          // Senkrecht: einfach scrollen. Waagerecht: Bereich für den Comp überstreichen
+          if (Math.abs(dy) > Math.abs(dx) || this.app.engine.recording) {
+            dropTake();
+            mode = 'pan';
+          } else {
+            tk.swipe = true;
+            tk.preview = document.createElement('div');
+            tk.preview.className = 'comp-swipe';
+            tk.lane.append(tk.preview);
+          }
+        }
+        if (tk?.swipe) {
+          this.takeSwipe(tk, this.app.snap(this.timeAt(start.x)), this.app.snap(this.timeAt(e.clientX)));
+          return;
+        }
+      }
       if (mode === 'tap' && Math.hypot(dx, dy) > 8) {
         // Selector: Ziehen wählt einen Zeitbereich (wird zum Loop-Bereich), Grabber: Clip/Scrollen
         mode = drag ? 'clip' : this.app.ui.tool === 'select' ? 'select' : 'pan';
@@ -1254,6 +1384,12 @@ export class EditWindow {
         this.drawAutomation();
       }
       if (mode === 'select') this.app.setLoop(this.app.project.loop, true);
+      if (mode === 'take' && tk) {
+        const g = tk;
+        dropTake();
+        if (g.swipe && g.range) this.app.compRange(g.trackId, g.takeId, g.range.start, g.range.end);
+        else if (!g.swipe && e.type === 'pointerup' && !this.app.engine.recording) this.app.compSegmentAt(g.trackId, g.takeId, this.timeAt(e.clientX));
+      }
       if (mode === 'clipEdit' && ce) {
         if (ce.moved) this.app.changed(true);
         else if (e.type === 'pointerup') this.clipEditTap(ce);
@@ -1294,6 +1430,19 @@ export class EditWindow {
       },
       { passive: false },
     );
+  }
+
+  /** Vorschau beim Wischen über eine Take-Spur: der Bereich, der in den Comp kommt */
+  private takeSwipe(g: { trackId: string; takeId: string; preview: HTMLElement | null; range: { start: number; end: number } | null }, a: number, b: number): void {
+    const take = this.app.track(g.trackId)?.takes.find((x) => x.id === g.takeId);
+    if (!take || !g.preview) return;
+    const from = Math.max(take.start, Math.min(a, b));
+    const to = Math.min(take.start + take.duration, Math.max(a, b));
+    g.range = to > from ? { start: from, end: to } : null;
+    g.preview.style.display = g.range ? 'block' : 'none';
+    if (!g.range) return;
+    g.preview.style.left = `${from * this.px}px`;
+    g.preview.style.width = `${(to - from) * this.px}px`;
   }
 
   /** Was ein Finger in einer Automationsspur anfasst (nur mit dem Grabber). */

@@ -3,7 +3,8 @@ import { AUX_COUNT, createReturns, returnActive, sendLive } from '../aux';
 import { createMaster } from '../master';
 import { AUTO_PARAMS, type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, isSendParam, staticValue, valueAt } from '../automation';
 import { clipGainDb, trackFades } from '../fades';
-import { type Project, type Track, dbToGain, isBus, nestDepth, outputOf } from '../model';
+import { replaceRange } from '../clips';
+import { type Clip, type Project, type Track, dbToGain, isBus, nestDepth, outputOf } from '../model';
 import { type AutoTargets, holdParam, scheduleLane } from './automation';
 import { clipVoice } from './clipgain';
 import { ChannelSends, ReturnChain } from './auxbus';
@@ -102,6 +103,12 @@ function clipSignature(t: Track, has: (id: string) => boolean): string {
     .map((c) => [c.id, c.bufferId, has(c.bufferId), c.start, c.offset, c.duration, c.fadeIn, c.fadeOut, c.fadeInShape, c.fadeOutShape].join('|'))
     .sort()
     .join(';');
+}
+
+/** Loop-Aufnahme: welche Spur in welchem Bereich aufnimmt */
+export interface LoopRecord {
+  trackId: string;
+  range: Range;
 }
 
 export interface RecordResult {
@@ -681,7 +688,8 @@ export class AudioEngine {
     let done = this.planned.get(seg);
     if (!done) this.planned.set(seg, (done = new Set()));
     let fades: ReturnType<typeof trackFades> | null = null;
-    for (const c of track.clips) {
+    const clips = this.playClips(track);
+    for (const c of clips) {
       if (done.has(c.id)) continue;
       const buf = this.buffers.get(c.bufferId);
       const end = Math.min(c.start + c.duration, seg.to);
@@ -689,7 +697,7 @@ export class AudioEngine {
       let when = at + Math.max(0, c.start - pos);
       if (when >= horizon) continue;
       done.add(c.id);
-      fades ??= trackFades(track.clips);
+      fades ??= trackFades(clips);
       let skip = Math.max(0, pos - c.start);
       let dur = end - Math.max(c.start, pos);
       // Takt kam zu spät (Gerät stand): nicht verspätet von vorn, sondern an der richtigen Stelle einsetzen
@@ -748,7 +756,7 @@ export class AudioEngine {
       };
     }
     this.sources = keep;
-    const ids = new Set(track.clips.map((c) => c.id));
+    const ids = new Set(this.playClips(track).map((c) => c.id));
     for (const v of keep) if (v.trackId === track.id) ids.delete(v.clipId);
     const horizon = this.ctx.currentTime + CLIP_LOOKAHEAD;
     for (const seg of this.segments) {
@@ -961,15 +969,16 @@ export class AudioEngine {
    * Startet Aufnahme + Wiedergabe. preRoll Takte Vorlauf (Vorzähler bzw. Punch-Vorlauf),
    * countIn klickt diesen Vorlauf ein, wenn das Metronom aus ist.
    */
-  async startRecording(p: Project, from: number, preRollBars: number, countIn: boolean, channels: 1 | 2 = 1): Promise<void> {
+  async startRecording(p: Project, from: number, preRollBars: number, countIn: boolean, channels: 1 | 2 = 1, loop: LoopRecord | null = null): Promise<void> {
     await this.openMic(channels);
+    this.recSilence = loop;
     this.recChunks = [];
     this.recFirstTime = 0;
     this._recording = true;
     this.recorder!.port.postMessage({ cmd: 'start', channels: this.recChannels });
     const beat = 60 / p.bpm;
     const pre = beat * p.beatsPerBar * preRollBars;
-    this.play(p, from - pre);
+    this.play(p, from - pre, loop?.range ?? null);
     if (countIn && !p.metronome) {
       for (let i = 0; i < p.beatsPerBar * preRollBars; i++) this.click(this.startCtxTime + i * beat + this.chainLatency, i % p.beatsPerBar === 0);
     }
@@ -988,6 +997,7 @@ export class AudioEngine {
       this.recDone = null;
     }
     this._recording = false;
+    this.recSilence = null;
     this.stop();
     const chans = this.recChunks.map(concatChunks);
     this.recChunks = [];
@@ -1007,6 +1017,24 @@ export class AudioEngine {
   recordingStart(latencyMs: number): number | null {
     if (!this._recording || this.recFirstTime === 0) return null;
     return takeStart(this.startPos, this.startCtxTime, this.recFirstTime, latencyMs) - this.chainLatency;
+  }
+
+  /**
+   * Loop-Aufnahme: Spur, die aufgenommen wird, und der Loop-Bereich. Wie in Pro Tools spielt diese
+   * Spur im Aufnahmebereich nicht ab (man hört nicht den alten Take, während man den neuen singt).
+   */
+  private recSilence: LoopRecord | null = null;
+
+  /** Clips, die eine Spur gerade abspielt: bei der Loop-Aufnahme ohne den Aufnahmebereich */
+  private playClips(track: Track): Clip[] {
+    const s = this.recSilence;
+    if (!s || s.trackId !== track.id) return track.clips;
+    const out: Clip[] = [];
+    for (const c of track.clips) {
+      // Feste ids für die Reste, damit erneutes Planen dieselben Clips wiedererkennt
+      for (const r of replaceRange([{ ...c }], s.range.start, s.range.end)) out.push({ ...r, id: r.start > c.start ? `${c.id}~r` : c.id });
+    }
+    return out;
   }
 
   /** Kanalzahl der laufenden Aufnahme */
