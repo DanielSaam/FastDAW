@@ -178,6 +178,28 @@ async function boot(): Promise<void> {
 
   if ('serviceWorker' in navigator && import.meta.env.PROD) {
     navigator.serviceWorker.register('./sw.js').catch((e) => console.warn('Service Worker:', e));
+    // Android holt eine installierte App oft nur aus dem Hintergrund zurück, statt sie neu zu
+    // starten: dann beim Zurückkommen nachsehen, ob es eine neue Version gibt, und Bescheid sagen
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') void checkForUpdate(app);
+    });
+  }
+}
+
+let lastUpdateCheck = 0;
+
+/** Vergleicht das Haupt-Skript der veröffentlichten index.html mit dem laufenden. */
+async function checkForUpdate(app: App): Promise<void> {
+  if (Date.now() - lastUpdateCheck < 60_000) return;
+  lastUpdateCheck = Date.now();
+  const running = document.querySelector<HTMLScriptElement>('script[type=module][src*="assets/index-"]')?.src.match(/assets\/index-[^/]+\.js/)?.[0];
+  if (!running) return;
+  try {
+    const html = await (await fetch('./', { cache: 'no-store' })).text();
+    const latest = html.match(/assets\/index-[^"']+\.js/)?.[0];
+    if (latest && latest !== running) app.setStatus('Neue Version da: App schließen und neu öffnen', true);
+  } catch {
+    // offline: egal
   }
 }
 

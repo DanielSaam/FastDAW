@@ -1,6 +1,6 @@
 // Einfacher Offline-Cache: App-Dateien werden beim ersten Laden gespeichert,
 // danach startet FastDAW auch ohne Netz. Navigation: erst Netz, dann Cache.
-const CACHE = 'fastdaw-v1';
+const CACHE = 'fastdaw-v2';
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(['./', './index.html', './recorder-worklet.js', './manifest.webmanifest'])));
@@ -17,9 +17,13 @@ self.addEventListener('activate', (e) => {
 self.addEventListener('fetch', (e) => {
   const req = e.request;
   if (req.method !== 'GET' || new URL(req.url).origin !== location.origin) return;
+  // Versionsprüfung der App (main.ts): immer direkt vom Server
+  if (req.cache === 'no-store') return;
   if (req.mode === 'navigate') {
+    // Am HTTP-Cache vorbei: GitHub Pages erlaubt dem Browser sonst 10 Minuten lang die alte
+    // index.html, und ein Neustart der App direkt nach einem Update zeigte noch die alte Version
     e.respondWith(
-      fetch(req)
+      fetch(req, { cache: 'no-store' })
         .then((res) => {
           caches.open(CACHE).then((c) => c.put(req, res.clone()));
           return res;
