@@ -110,6 +110,10 @@ export interface Levels {
 export interface TrackSpec extends Levels {
   id: string;
   stereo: boolean;
+  /** Routing-Ordner (Bus): eigener Kanalzug ohne Clips, Eingang = seine Spuren */
+  folder?: boolean;
+  /** Ausgang: id des Routing-Ordners, in dem die Spur steckt (null = Summe), wie outputOf */
+  out?: string | null;
   clips: ClipSpec[];
   /** EQ und Kompressor */
   strip: NativeStrip;
