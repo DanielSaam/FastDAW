@@ -241,7 +241,8 @@ export const AUTO_STEP = 256;
 export function parseRender(raw: ArrayBuffer): { sampleRate: number; channels: [Float32Array, Float32Array] } {
   const sampleRate = new DataView(raw).getFloat64(0, true);
   const frames = Math.floor((raw.byteLength - 8) / 8);
-  return { sampleRate, channels: [new Float32Array(raw.slice(8, 8 + frames * 4)), new Float32Array(raw.slice(8 + frames * 4, 8 + frames * 8))] };
+  // Ansichten statt Kopien (Versatz 8 ist durch 4 teilbar): spart bei langen Exporten Hunderte MB
+  return { sampleRate, channels: [new Float32Array(raw, 8, frames), new Float32Array(raw, 8 + frames * 4, frames)] };
 }
 
 /** Antwort von engine_rec_stop zerlegen: Kopf (Kanäle, Überläufe, Start in s), dann Kanäle als f32 */
