@@ -295,6 +295,21 @@ export class NativeEngine extends AudioEngine {
     return Promise.all(jobs).then(() => {});
   }
 
+  /** Desktop: Vorhören trocken über eine eigene Web-Audio-Ausgabe (siehe MidiRenderer.preview) */
+  override previewInput(): AudioNode | null {
+    return null;
+  }
+
+  /** Neu gerechnete MIDI-Clips: neu hochladen, die Engine baut den Mix mit dem neuen Puffer um */
+  override refreshBuffers(ids: readonly string[]): void {
+    for (const id of ids) {
+      this.uploaded.delete(id);
+      this.uploading.delete(id);
+    }
+    this.lastClipKey = '';
+    if (this.project_) this.sync(this.project_);
+  }
+
   override sync(p: Project): void {
     super.sync(p);
     this.project_ = p;

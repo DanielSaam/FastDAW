@@ -465,6 +465,26 @@ export class AudioEngine {
     return this.channels.get(trackId)?.fx.activeCount ?? 0;
   }
 
+  /**
+   * Eingang des Kanalzugs einer Spur fürs Vorhören (Piano Roll): klingt mit EQ, FX und Fader der
+   * Spur. null = nicht über diese Engine (Desktop: Web Audio steht dort still).
+   */
+  previewInput(trackId: string): AudioNode | null {
+    return this.channels.get(trackId)?.play ?? null;
+  }
+
+  /**
+   * Puffer mit diesen ids haben neuen Inhalt (MIDI-Clip neu gerechnet): Während der Wiedergabe die
+   * Clips der betroffenen Spuren nahtlos neu ansetzen.
+   */
+  refreshBuffers(ids: readonly string[]): void {
+    if (!this._playing || !this.project) return;
+    for (const t of this.project.tracks) {
+      const ch = this.channels.get(t.id);
+      if (ch && t.clips.some((c) => ids.includes(c.bufferId))) this.replanClips(t, ch);
+    }
+  }
+
   /** Gleicht die Kanalzüge mit dem Projekt ab (Lautstärke, Pan, Mute/Solo). */
   sync(p: Project): void {
     // Nach Undo oder Laden ist es ein neues Objekt: Loop-Durchläufe und Automation planen danach.

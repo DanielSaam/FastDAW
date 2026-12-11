@@ -17,6 +17,7 @@ import { isPortrait, onPortraitChange } from './ui/portrait';
 import { nativeEngine, prepareEngine } from './audio/create';
 import { isDesktop } from './audio/native/bridge';
 import { mountLatencyBadge } from './audio/native/panel';
+import { PianoRoll } from './ui/pianoroll';
 
 async function boot(): Promise<void> {
   // Desktop-App: zweites Fenster nur mit der Mastering-Konsole
@@ -56,10 +57,13 @@ async function boot(): Promise<void> {
     detach: link ? () => void openConsoleWindow((msg) => app.setStatus(`Mastering-Fenster: ${msg}`, true)) : undefined,
   });
   mix.onConsole = () => mastering.open();
+  const roll = new PianoRoll(app);
+  edit.onPianoRoll = (id) => roll.open(id);
+  roll.onClose = () => app.emit(true);
   mastering.onClose = () => transport.render();
   const main = document.createElement('main');
   main.append(edit.el, mix.el, rec.el);
-  root.append(transport.el, main, mastering.el, fx.el, session.el, session.browser.el, locations.el);
+  root.append(transport.el, main, mastering.el, roll.el, fx.el, session.el, session.browser.el, locations.el);
 
   let lastView = '';
   const render = (structural: boolean) => {
@@ -80,6 +84,7 @@ async function boot(): Promise<void> {
     else if (app.ui.view === 'mix') mix.render();
     else rec.render();
     mastering.render();
+    roll.render();
     fx.render();
   };
   app.subscribe(render);
@@ -95,7 +100,8 @@ async function boot(): Promise<void> {
       app.autoTick();
       app.tickLoudness();
       // Die Mastering-Konsole deckt alles ab (auch die Transportleiste): darunter nichts zeichnen
-      if (!mastering.isOpen) {
+      if (roll.isOpen) roll.tick();
+      else if (!mastering.isOpen) {
         transport.tick();
         if (app.ui.view === 'edit') edit.tick(dt);
         else if (app.ui.view === 'mix') mix.tick(dt);
