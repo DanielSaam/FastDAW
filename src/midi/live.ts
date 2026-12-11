@@ -8,6 +8,9 @@ import type { Track } from '../model';
 import type { MidiRenderer } from './renderer';
 import workletUrl from './synth-worklet.ts?worker&url';
 
+/** So lange klingt ein Anschlag mindestens, dessen Loslassen kam, bevor der Worklet bereit war */
+const TAP_MS = 120;
+
 interface Slot {
   node: AudioWorkletNode;
   dest: AudioNode;
@@ -112,16 +115,26 @@ export class LivePlayer {
       return;
     }
     if (t.instrument.kind === 'plugin') return;
-    void this.slot(t).then((s) => s?.node.port.postMessage({ on: p, v }));
+    void this.slot(t).then((s) => {
+      if (!s) return;
+      s.node.port.postMessage({ on: p, v });
+      // Schon wieder losgelassen, während der Worklet noch lud (erster Anschlag, kurzes Antippen):
+      // das Loslassen fand keinen Worklet und ging verloren. Kurz klingen lassen, dann nachschicken
+      // (außer die Taste ist inzwischen wieder gedrückt, dann kommt ihr eigenes Loslassen)
+      if (!this.down.get(t.id)?.has(p)) {
+        setTimeout(() => {
+          if (!this.down.get(t.id)?.has(p)) s.node.port.postMessage({ off: p });
+        }, TAP_MS);
+      }
+    });
   }
 
   noteOff(trackId: string, p: number): void {
     this.down.get(trackId)?.delete(p);
     const nt = this.native.get(trackId);
     if (nt && this.engine.liveNote(nt, p, 0)) return;
-    const s = this.slots.get(trackId);
-    if (s) s.node.port.postMessage({ off: p });
-    else void Promise.resolve().then(() => this.slots.get(trackId)?.node.port.postMessage({ off: p }));
+    // Ohne Worklet (lädt noch) schickt noteOn das Loslassen hinterher
+    this.slots.get(trackId)?.node.port.postMessage({ off: p });
   }
 
   /** Alle Töne aus (Spurwechsel, Stop, Panik) */

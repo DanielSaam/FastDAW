@@ -102,3 +102,25 @@ for (const [w, h] of [
     expect(head.y).toBeGreaterThan(h * 0.15);
   });
 }
+
+// Ganz kurzer erster Anschlag: der Worklet lädt noch, das Loslassen darf trotzdem nicht verloren gehen
+test('Kurz angetippte Taste klingt nicht endlos weiter', async ({ daw, page }) => {
+  await daw.ready();
+  await openSheet(page, daw);
+  const level = () =>
+    page.evaluate(() => {
+      const d = new Float32Array(4096);
+      let m = 0;
+      for (const a of window.fastdaw.engine.masterMeters) {
+        a.getFloatTimeDomainData(d);
+        for (const v of d) m = Math.max(m, Math.abs(v));
+      }
+      return m;
+    });
+  const key = page.locator('.inst-keys .ik-w').nth(3);
+  await key.dispatchEvent('pointerdown', { pointerId: 9, bubbles: true });
+  await key.dispatchEvent('pointerup', { pointerId: 9, bubbles: true });
+  await expect.poll(level, { timeout: 5000 }).toBeGreaterThan(0.001);
+  // STRAHL: Release und Echo/Hall sind nach ein paar Sekunden durch
+  await expect.poll(level, { timeout: 12000 }).toBeLessThan(1e-4);
+});
