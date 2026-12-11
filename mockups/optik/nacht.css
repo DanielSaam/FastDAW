@@ -1,0 +1,313 @@
+/* Vorschlag A "Studio bei Nacht": alles in dunklem, eloxiertem Metall wie der Mixer, damit Edit,
+   Topbar und Konsole aus einem Guss sind. Cyan-VFD als durchgehende Anzeigefarbe, Spurfarben
+   leuchten als Farbkante statt Pastellfläche.
+
+canvas-map {
+  ".ruler": { "#c9c9c4": "#1c1f23", "#6d6d6a": "#000000", "#222": "#9aa3ad", "#555": "#5d656e", "#777": "#4b525a", "#888": "#000000" },
+  ".grid-lines": { "rgba(20,24,40,0.55)": "rgba(160,190,220,0.22)", "rgba(20,24,40,0.3)": "rgba(160,190,220,0.12)", "rgba(20,24,40,0.15)": "rgba(160,190,220,0.06)", "rgba(20,24,40,0.22)": "rgba(160,190,220,0.10)" },
+  ".wave": { "rgba(10,20,10,0.85)": "rgba(236,242,248,0.9)" },
+  "gradient": { "#b4b4b0": "#2a2e33", "#a3a39f": "#202327" },
+  ".pr-ruler, .pr-corner-cv": { "#c9c9c5": "#1c1f23", "#e2e2dc": "#24282d", "#333": "#9aa3ad" }
+} end-map */
+
+:root {
+  --vfd: #6fe9ff;
+}
+
+body {
+  background: #111315;
+}
+
+/* ---------- Topbar: schwarz eloxierte Frontplatte mit Gummitasten ---------- */
+.topbar {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 3px),
+    linear-gradient(#2c3035, #1b1d20);
+  border-bottom: 1px solid #000;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 2px 6px rgba(0, 0, 0, 0.6);
+}
+
+.seg {
+  border: 1px solid #000;
+  border-radius: 4px;
+  overflow: hidden;
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.seg-btn {
+  background: linear-gradient(#3d4248, #2a2e33);
+  color: #c9ced6;
+  border-right: 1px solid #111;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.seg-btn.on {
+  background: linear-gradient(#24303b, #1a232c);
+  color: var(--vfd);
+  text-shadow: 0 0 6px rgba(111, 233, 255, 0.55);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.8), inset 0 -2px 0 var(--vfd);
+}
+
+.seg-btn:disabled {
+  color: #5b6168;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.transport {
+  background: linear-gradient(#141618, #0c0d0e);
+  border-radius: 6px;
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.1);
+}
+
+.tp {
+  border: 1px solid #000;
+  border-radius: 5px;
+  background: linear-gradient(#4a5057, #2d3136);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 0 2px 2px #000;
+  color: #e4e8ee;
+}
+
+.tp:active {
+  background: linear-gradient(#2d3136, #3d4248);
+}
+
+.tp-play.on {
+  background: linear-gradient(#2e4a2a, #1c2f19);
+  color: #7dff6a;
+  box-shadow: inset 0 0 8px rgba(125, 255, 106, 0.35), inset 0 2px 3px #000;
+}
+
+.tp-rec {
+  color: #ff4a3d;
+}
+
+.lcd,
+.lcd-btn {
+  background: radial-gradient(ellipse at 50% 0%, #0f1c22, #05090b 70%);
+  border: 1px solid #000;
+  border-radius: 3px;
+  box-shadow: inset 0 0 10px #000, 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.menu-btn {
+  border: 1px solid #000;
+  border-radius: 4px;
+}
+
+/* ---------- Edit-Fenster ---------- */
+.edit-window {
+  background: #16181b;
+}
+
+.ruler-row {
+  background: #1c1f23;
+  border-bottom: 1px solid #000;
+}
+
+.ruler-corner {
+  background: linear-gradient(#2c3035, #212428);
+  border-right: 1px solid #000;
+  color: #8d949c;
+}
+
+.rc-btn,
+.th-view,
+.mini,
+.hw-flat {
+  border: 1px solid #0b0c0d;
+  background: linear-gradient(#41464d, #2c3035);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #d5dae0;
+}
+
+.rc-btn:active {
+  background: linear-gradient(#2c3035, #41464d);
+}
+
+.rc-loop.on {
+  background: linear-gradient(#2e4a2a, #1c2f19);
+  color: #7dff6a;
+}
+
+.track-row {
+  background: #1d2023;
+  border-bottom: 1px solid #0b0c0d;
+}
+
+.track-row:nth-child(even) {
+  background: #1a1c1f;
+}
+
+.track-row.selected {
+  background: #212a33;
+}
+
+.track-head {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 3px),
+    linear-gradient(90deg, #33373c, #2a2d31);
+  border-right: 1px solid #000;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 3px 0 6px rgba(0, 0, 0, 0.4);
+  color: #e6e9ed;
+}
+
+.track-row.selected .track-head {
+  background: linear-gradient(90deg, #36414c, #2b333c);
+}
+
+.th-color {
+  width: 5px;
+  border-right: none;
+  box-shadow: 0 0 6px var(--c);
+}
+
+.th-name b {
+  color: #6b737c;
+}
+
+.mini.rec.on {
+  background: #e3261c;
+  color: #fff;
+  box-shadow: 0 0 8px rgba(227, 38, 28, 0.7);
+}
+
+.mini.solo.on {
+  background: #f2d21b;
+  color: #222;
+}
+
+.mini.mute.on {
+  background: #ef8f1a;
+  color: #222;
+}
+
+.mini.fx.on {
+  background: #2a2e33;
+  color: #ffb44a;
+  box-shadow: inset 0 0 0 1px #ffb44a;
+}
+
+.th-auto {
+  background: #1c1f22;
+  color: var(--am);
+  border-color: #0b0c0d;
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--am) 50%, transparent);
+}
+
+/* Clips: dunkler Körper in Spurfarbe getönt, helle Wellenform, kräftige Kopfzeile */
+.clip {
+  background: color-mix(in srgb, var(--c) 28%, #15171a);
+  border: 1px solid color-mix(in srgb, var(--c) 60%, #000);
+  border-radius: 4px;
+}
+
+.clip-name {
+  background: linear-gradient(color-mix(in srgb, var(--c) 95%, #fff), color-mix(in srgb, var(--c) 75%, #000));
+  color: #fff;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.6);
+  font-weight: bold;
+}
+
+.clip.selected {
+  border-color: var(--vfd);
+  box-shadow: 0 0 0 1px var(--vfd), 0 0 10px rgba(111, 233, 255, 0.35);
+}
+
+.clip.selected .wave {
+  background: rgba(111, 233, 255, 0.08);
+}
+
+.add-track .hw-flat,
+.add-track {
+  color: #c9ced6;
+}
+
+/* ---------- Mixer: etwas tiefer, Scribble als blaues Hintergrund-LCD ---------- */
+.mix-window {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.02) 0 1px, transparent 1px 3px),
+    linear-gradient(#2a2d31, #17191c);
+}
+
+.strip {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 2px),
+    linear-gradient(90deg, #2f3338, #3d4248 12%, #363a40 50%, #2e3237 88%, #25282c);
+  border-left: 1px solid #50565d;
+  border-right: 1px solid #0b0c0d;
+}
+
+.scribble-name {
+  color: #d9f6ff;
+  text-shadow: 0 0 6px rgba(111, 233, 255, 0.7);
+  background:
+    repeating-linear-gradient(90deg, rgba(0, 0, 0, 0.18) 0 1px, transparent 1px 2px),
+    radial-gradient(ellipse at 50% 30%, #1f5f86, #133e5a 70%, #0d2c40);
+  box-shadow: inset 0 0 6px rgba(0, 0, 0, 0.6);
+}
+
+.knob-cap {
+  background: radial-gradient(circle at 40% 30%, #6a7079, #2c3036 55%, #15171a 85%);
+}
+
+.knob-cap i {
+  background: var(--c, #6fe9ff);
+  box-shadow: 0 0 3px var(--c, #6fe9ff);
+}
+
+/* ---------- Piano Roll / Instrument ---------- */
+.piano-roll,
+.pr-bar {
+  background: #1b1d20;
+}
+
+.pr-bar {
+  background: linear-gradient(#2c3035, #1b1d20);
+  border-bottom: 1px solid #000;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+}
+
+.pr-tools {
+  border: 1px solid #000;
+  box-shadow: none;
+}
+
+.pr-btn,
+.kl-tab,
+.inst-panel .seg-btn {
+  border-color: #0b0c0d;
+  background: linear-gradient(#3d4248, #2a2e33);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+  color: #d5dae0;
+}
+
+.pr-btn small {
+  color: #8d949c;
+}
+
+.pr-btn.on,
+.kl-tab.on {
+  background: linear-gradient(#24303b, #1a232c);
+  color: var(--vfd);
+  box-shadow: inset 0 2px 4px rgba(0, 0, 0, 0.8), inset 0 -2px 0 var(--vfd);
+}
+
+.pr-btn.on small {
+  color: #6fa9b8;
+}
+
+.pr-tools .pr-btn {
+  border-right: 1px solid #111;
+}
+
+/* ---------- Mastering-Pult ---------- */
+.mc-head {
+  background: linear-gradient(#2c3035, #1b1d20);
+  border-bottom: 1px solid #000;
+}
+
+.mc-desk {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 2px),
+    linear-gradient(#383c42, #2c2f34 40%, #24272b);
+}
