@@ -122,10 +122,29 @@ test('Kurz angetippte Taste klingt nicht endlos weiter', async ({ daw, page }) =
   const key = page.locator('.inst-keys .ik-w').nth(3);
   await key.dispatchEvent('pointerdown', { pointerId: 9, bubbles: true });
   await key.dispatchEvent('pointerup', { pointerId: 9, bubbles: true });
-  for (let i = 0; i < 6; i++) {
-    await page.waitForTimeout(500);
-    console.log('DIAG', await level(), await page.evaluate(() => { const c = window.fastdaw.engine.masterMeters[0].context as AudioContext; return `${c.state} ${c.sampleRate} ${c.currentTime.toFixed(2)}`; }));
-  }
+  await page.waitForTimeout(1500);
+  console.log('DIAG0', await page.evaluate(async () => {
+    const live = (window.fastdaw as unknown as { live: { slots: Map<string, { node: AudioWorkletNode; dest: AudioNode }> } }).live;
+    const out: string[] = [`slots ${live.slots.size}`];
+    for (const [, sl] of live.slots) {
+      const n = sl.node;
+      n.onprocessorerror = (e) => console.log('PROCERR', String(e));
+      const an = new AnalyserNode(n.context, { fftSize: 4096 });
+      n.connect(an);
+      const d = new Float32Array(4096);
+      for (let k = 0; k < 10; k++) {
+        await new Promise((r) => setTimeout(r, 100));
+        an.getFloatTimeDomainData(d);
+        out.push(d.reduce((m, v) => Math.max(m, Math.abs(v)), 0).toFixed(5));
+      }
+      out.push(`dest ${sl.dest.constructor.name} ${sl.dest.numberOfOutputs}`);
+    }
+    return out.join(' ');
+  }));
+  await key.dispatchEvent('pointerdown', { pointerId: 9, bubbles: true });
+  await page.waitForTimeout(400);
+  console.log('DIAG2', await level());
+  await key.dispatchEvent('pointerup', { pointerId: 9, bubbles: true });
   await expect.poll(level, { timeout: 5000 }).toBeGreaterThan(0.001);
   // STRAHL: Release und Echo/Hall sind nach ein paar Sekunden durch
   await expect.poll(level, { timeout: 12000 }).toBeLessThan(1e-4);
