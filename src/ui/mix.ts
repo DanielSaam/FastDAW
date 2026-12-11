@@ -17,6 +17,7 @@ import { chooseMode } from './automation';
 import { MIX_SECTIONS, MIX_SECTION_LABEL, type MixSection, type MixView, abbreviateName, loadMixView, saveMixView, toggleSection } from '../mixview';
 import { popupMenu } from './menu';
 import { trace } from './touchlog';
+import { isPortrait } from './portrait';
 
 /** So viele Zeichen passen in den schmalen Scribble-Strip */
 const NARROW_NAME = 6;
@@ -820,7 +821,9 @@ export class MixWindow {
     }
     if (meters) this.returns.forEach((r, i) => r.vu.update(e.returnMeter(i) ?? null, dt));
     this.compPanel.tick(dt);
-    if (this.bank.offsetParent !== null) this.updateRail();
+    // Bank-Leiste gibt es nur hochkant (gleiche Media Query wie in styles.css). Nicht per
+    // offsetParent prüfen: das erzwänge jedes Bild ein Layout, nachdem die Meter gezeichnet haben
+    if (isPortrait()) this.updateRail();
     this.masterVu[0].update(e.masterMeters[0], dt);
     this.masterVu[1].update(e.masterMeters[1], dt);
     this.peakMeter.update(e.masterMeters, dt);

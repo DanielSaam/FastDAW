@@ -390,8 +390,9 @@ export class LoudnessDsp {
   private count = 0;
   private acc = new Float64Array(LOUD_FIELDS);
   private out: number[] = [];
-  private hl = new Float64Array(2 * LIMIT_TP_DELAY);
-  private hr = new Float64Array(2 * LIMIT_TP_DELAY);
+  /** Verlauf für True Peak, doppelt abgelegt: die letzten HW Werte liegen immer am Stück */
+  private hl = new Float64Array(4 * LIMIT_TP_DELAY);
+  private hr = new Float64Array(4 * LIMIT_TP_DELAY);
   private hPos = 0;
 
   constructor(sr: number) {
@@ -419,7 +420,7 @@ export class LoudnessDsp {
 
   process(l: Float32Array, r: Float32Array, n = l.length): number {
     const { pre, rlb, st, acc, hl, hr } = this;
-    const hw = hl.length;
+    const hw = hl.length >> 1;
     const [t1, t2, t3] = TP_TAPS;
     let hPos = this.hPos;
     for (let i = 0; i < n; i++) {
@@ -433,9 +434,9 @@ export class LoudnessDsp {
       acc[4] += x * x;
       acc[5] += y * y;
       // True Peak: Sample und drei Zwischenwerte (wie im Limiter)
-      hl[hPos] = x;
-      hr[hPos] = y;
-      hPos = (hPos + 1) % hw;
+      hl[hPos] = hl[hPos + hw] = x;
+      hr[hPos] = hr[hPos + hw] = y;
+      hPos = hPos + 1 === hw ? 0 : hPos + 1;
       let peak = Math.max(Math.abs(x), Math.abs(y));
       for (let ch = 0; ch < 2; ch++) {
         const h = ch ? hr : hl;
@@ -443,7 +444,7 @@ export class LoudnessDsp {
           b = 0,
           c = 0;
         for (let j = 0; j < hw; j++) {
-          const v = h[(hPos + j) % hw];
+          const v = h[hPos + j];
           a += v * t1[j];
           b += v * t2[j];
           c += v * t3[j];

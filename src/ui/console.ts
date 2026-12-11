@@ -691,11 +691,11 @@ export class MasteringConsole {
         a.meter.add(host.spectrum(), host.loudness);
       } else if (a.started) this.finishAssist();
       const label = this.btn.auto.querySelector('span')!;
-      if (this.assist) label.textContent = `${Math.floor(a.secs)} s`;
+      if (this.assist) setText(label, `${Math.floor(a.secs)} s`);
     }
     this.btn.auto.classList.toggle('on', !!this.assist);
     this.btn.auto.classList.toggle('blink', !!this.assist);
-    if (!this.assist) this.btn.auto.querySelector('span')!.textContent = 'AUTO';
+    if (!this.assist) setText(this.btn.auto.querySelector('span')!, 'AUTO');
     const meters = host.meters;
     this.vus[0].update(meters[0], dt);
     this.vus[1].update(meters[1], dt);
@@ -707,7 +707,7 @@ export class MasteringConsole {
     const pos = host.position;
     const min = Math.floor(pos / 60);
     const sec = pos - min * 60;
-    this.counter.textContent = `${String(min).padStart(2)}:${sec.toFixed(1).padStart(4, '0')}`;
+    setText(this.counter, `${String(min).padStart(2)}:${sec.toFixed(1).padStart(4, '0')}`);
     this.btn.play.classList.toggle('on', host.playing);
     this.showLoudness(host.loudness);
     if (this.form === 'desk') {
@@ -718,10 +718,7 @@ export class MasteringConsole {
 
   private showLoudness(r: LoudnessReadout): void {
     const q = (s: string) => this.lufsEl.querySelector<HTMLElement>(s)!;
-    const set = (s: string, v: string) => {
-      const e = q(s);
-      if (e.textContent !== v) e.textContent = v;
-    };
+    const set = (s: string, v: string) => setText(q(s), v);
     set('.v-i', formatLufs(r.integrated));
     set('.v-m', formatLufs(r.momentary));
     set('.v-s', formatLufs(r.shortTerm));
@@ -734,7 +731,8 @@ export class MasteringConsole {
     this.btn.tpLed.classList.toggle('on', over);
     // Balken: Short-Term, damit er sich bewegt; Integrated steht groß daneben
     const bar = Number.isFinite(r.shortTerm) ? Math.min(100, Math.max(0, ((r.shortTerm + 24) / 18) * 100)) : 0;
-    q('.mc-target-bar i').style.width = `${bar}%`;
+    const fill = q('.mc-target-bar i');
+    if (fill.style.width !== `${bar}%`) fill.style.width = `${bar}%`;
     // Korrelation: Lämpchen um den Wert
     const c = r.correlation;
     this.corrLeds.forEach((led, i) => led.classList.toggle('on', Math.abs(-1 + i * 0.1 - c) < 0.06));
@@ -885,4 +883,9 @@ export class MasteringConsole {
 
 function findFactory(name: string): MasterPreset | undefined {
   return FACTORY_PRESETS.find((p) => p.name === name);
+}
+
+/** Text nur bei Änderung setzen: jedes Setzen kostet sonst pro Bild Stil- und Layout-Arbeit */
+function setText(el: HTMLElement, v: string): void {
+  if (el.textContent !== v) el.textContent = v;
 }

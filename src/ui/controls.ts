@@ -469,8 +469,17 @@ export class VuMeter {
     return frac <= 0 ? VU_MIN - 5 : 20 * Math.log10(frac * Math.pow(10, VU_MAX / 20));
   }
 
+  /** Zuletzt gezeichnete Zeiger und Ziffernblatt: steht der Zeiger still, bleibt das Bild stehen */
+  private shown: { ang: number; angR: number | null; face: HTMLCanvasElement | null } = { ang: NaN, angR: null, face: null };
+
   private draw(ang: number, angR: number | null = null): void {
     if (!this.ensureFace()) return;
+    // Ruhender Zeiger (Transport steht, Stille): nicht jedes Bild neu zeichnen, spart auf dem
+    // Handy viel Rechenzeit im Mixer. Unterhalb von 1/1000 Grad sieht man keinen Unterschied.
+    const same = (a: number | null, b: number | null) => (a === null || b === null ? a === b : Math.abs(a - b) < 2e-5);
+    const last = this.shown;
+    if (last.face === this.face && same(last.ang, ang) && same(last.angR, angR)) return;
+    this.shown = { ang, angR, face: this.face };
     const g = this.canvas.getContext('2d')!;
     const dpr = window.devicePixelRatio || 1;
     const w = this.w;

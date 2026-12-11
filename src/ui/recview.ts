@@ -152,13 +152,18 @@ export class RecView {
     const pos = this.app.position;
     if (e.recording) {
       this.recStart ??= pos;
-      this.timeLabel.textContent = 'AUFNAHME LÄUFT';
-      this.time.textContent = fmtTime(pos - this.recStart);
+      setText(this.timeLabel, 'AUFNAHME LÄUFT');
+      setText(this.time, fmtTime(pos - this.recStart));
     } else {
       this.recStart = null;
-      this.timeLabel.textContent = armed ? (e.micOpen ? 'BEREIT' : 'MIKROFON AUS') : 'KEINE SPUR';
-      this.time.textContent = fmtTime(pos);
+      setText(this.timeLabel, armed ? (e.micOpen ? 'BEREIT' : 'MIKROFON AUS') : 'KEINE SPUR');
+      setText(this.time, fmtTime(pos));
     }
     this.el.classList.toggle('rv-recording', e.recording);
   }
+}
+
+/** Text nur bei Änderung setzen (sonst Stil- und Layout-Arbeit in jedem Bild) */
+function setText(el: HTMLElement, v: string): void {
+  if (el.textContent !== v) el.textContent = v;
 }

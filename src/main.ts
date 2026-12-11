@@ -93,9 +93,12 @@ async function boot(): Promise<void> {
     app.autoTick();
     app.tickLoudness();
     transport.tick();
-    if (app.ui.view === 'edit') edit.tick(dt);
-    else if (app.ui.view === 'mix') mix.tick(dt);
-    else rec.tick(dt);
+    // Die Mastering-Konsole deckt alles ab: Edit/Mixer darunter nicht zeichnen (Handy-Akku)
+    if (!mastering.isOpen) {
+      if (app.ui.view === 'edit') edit.tick(dt);
+      else if (app.ui.view === 'mix') mix.tick(dt);
+      else rec.tick(dt);
+    }
     mastering.tick(dt);
     link?.tick();
     fx.tick(dt);

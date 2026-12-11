@@ -10,7 +10,7 @@ import { AudioEngine, type LoopRecord, type RecordResult } from '../engine';
 import { type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../../automation';
 import { clipGainDb, trackFades } from '../../fades';
 import { replaceRange } from '../../clips';
-import { type Clip, type Project, type Track, busChain, dbToGain } from '../../model';
+import { type Clip, type Project, type Track, dbToGain, isBus, outputOf } from '../../model';
 import type { Range } from '../../timeline';
 import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type ReturnSpec, type MasterSpec, native, parseTake } from './bridge';
 import { returnActive } from '../../auxsend';
@@ -20,7 +20,7 @@ import { NativeMeter } from './meter';
 
 /** Hat sich an den Clips etwas geändert (dann neuer Mix), oder nur an Pegeln (dann Parameter)? */
 function clipKey(spec: MixSpec): string {
-  return spec.tracks.map((t) => `${t.id}:${t.stereo}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}`).join('|');
+  return spec.tracks.map((t) => `${t.id}:${t.stereo}:${t.out ?? ''}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}`).join('|');
 }
 
 /** TAPE ECHO braucht das Tempo für SYNC (im Browser setTempo) */
@@ -170,14 +170,11 @@ export class NativeEngine extends AudioEngine {
 
   // ---------- Mix ----------
 
-  /** Pegel einer Spur (Fader, Mute/Solo, Automation, Routing-Ordner), Pan und Sends */
+  /** Pegel einer Spur (Fader, Mute/Solo, Automation), Pan und Sends */
   private levels(p: Project, t: Track, pos: number | null): Levels {
     const at = (tr: Track, param: AutoParam) => (pos !== null && autoOn(tr, param) ? valueAt(tr.auto[param], pos, param, staticValue(tr, param)) : staticValue(tr, param));
     const audible = (tr: Track) => audibleStatic(p, tr) && !(pos !== null && autoOn(tr, 'mute') && at(tr, 'mute') >= 0.5);
     const level = (tr: Track) => (audible(tr) ? audioValue('volume', at(tr, 'volume')) : 0);
-    // Routing-Ordner: ihr Fader wirkt auf alle Spuren darin (Pan des Ordners fehlt im Prototyp)
-    let bus = 1;
-    for (const b of busChain(p, t)) bus *= level(b);
     // Sends wie in auxbus.ts: PRE vor dem Fader, aber hinter Mute/Solo; POST hinter dem Pan
     const on = audible(t) ? 1 : 0;
     const send = (i: 0 | 1) => {
@@ -185,7 +182,8 @@ export class NativeEngine extends AudioEngine {
       const g = s ? audioValue(SEND_PARAMS[i], at(t, SEND_PARAMS[i])) : 0;
       return s?.pre ? g * on : g;
     };
-    return { gain: level(t), pan: at(t, 'pan'), bus, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false };
+    // Routing-Ordner sind eigene Kanäle in der Engine (wie im Browser): kein Faktor mehr hier
+    return { gain: level(t), pan: at(t, 'pan'), bus: 1, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false };
   }
 
   /** AUX-Returns: Rack, Fader, Mute; rechnen nur mit offenem Send (returnActive) */
@@ -212,14 +210,18 @@ export class NativeEngine extends AudioEngine {
 
   private buildSpec(p: Project): MixSpec {
     const pos = this._nplaying ? this.position() : null;
+    // Routing-Ordner kommen als eigene Kanäle mit (EQ, Kompressor, Rack, Pan, Sends, Meter),
+    // ihre Spuren spielen dort hinein; einfache Ordner haben keinen Kanal
     const tracks = p.tracks
-      .filter((t) => !t.hidden && t.kind !== 'folder')
+      .filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)))
       .map((t) => {
         const clips = this.nativeClips(t).filter((c) => this.buffers.has(c.bufferId));
         const fades = trackFades(clips);
         return {
           id: t.id,
           stereo: t.stereo,
+          folder: isBus(t),
+          out: outputOf(p, t),
           ...this.levels(p, t, pos),
           strip: nativeStrip(t.eq, t.comp),
           fx: withTempo(t.fx, p.bpm),
