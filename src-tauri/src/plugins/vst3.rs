@@ -19,11 +19,13 @@ use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComWrapper, Interface};
 
 use super::scan::ScanEntry;
-use super::{Backend, EditorHost, Flags, Format, ParentWindow, Transport, MAX_BLOCK};
+use super::{Backend, EditorHost, Flags, Format, NoteEvent, ParentWindow, Transport, MAX_BLOCK};
 
 /// Größte Zahl gleichzeitig geänderter Parameter je Block (mehr wird verworfen)
 const MAX_PARAMS: usize = 128;
 const MAX_POINTS: usize = 16;
+/// Größte Zahl Noten-Ereignisse je Block (mehr wird verworfen)
+const MAX_EVENTS: usize = 512;
 
 // ---------------------------------------------------------------------------------------------
 // Modul (Bibliothek)
@@ -162,14 +164,16 @@ pub fn scan(bundle: &Path) -> Result<Vec<ScanEntry>, String> {
                 vendor: fvendor.clone(),
                 version: String::new(),
                 category: String::new(),
+                instrument: false,
             };
             if let Some(f2) = &f2 {
                 let mut c2: PClassInfo2 = std::mem::zeroed();
                 if f2.getClassInfo2(i, &mut c2) == kResultOk {
                     let subs = chars(&c2.subCategories);
                     let parts: Vec<&str> = subs.split('|').collect();
-                    // Instrumente und reine Generatoren nicht ins FX-Rack
-                    if parts.contains(&"Instrument") || (!parts.contains(&"Fx") && !subs.is_empty()) {
+                    // Instrumente für Instrument-Spuren; reine Generatoren (weder Fx noch Instrument) weg
+                    entry.instrument = parts.contains(&"Instrument");
+                    if !entry.instrument && !parts.contains(&"Fx") && !subs.is_empty() {
                         continue;
                     }
                     let v = chars(&c2.vendor);
@@ -177,7 +181,11 @@ pub fn scan(bundle: &Path) -> Result<Vec<ScanEntry>, String> {
                         entry.vendor = v;
                     }
                     entry.version = chars(&c2.version);
-                    entry.category = parts.iter().find(|p| **p != "Fx").map(|s| s.to_string()).unwrap_or_default();
+                    entry.category = parts
+                        .iter()
+                        .find(|p| !matches!(**p, "Fx" | "Instrument"))
+                        .map(|s| s.to_string())
+                        .unwrap_or_default();
                 }
             }
             out.push(entry);
@@ -690,6 +698,81 @@ impl IParameterChangesTrait for ParamChanges {
     }
 }
 
+/// Noten eines Blocks für Instrumente (fester Vorrat, keine Speicheranforderung im Audio-Thread)
+struct EventList {
+    events: UnsafeCell<Vec<Event>>,
+}
+
+impl EventList {
+    fn new() -> ComWrapper<EventList> {
+        ComWrapper::new(EventList {
+            events: UnsafeCell::new(Vec::with_capacity(MAX_EVENTS)),
+        })
+    }
+
+    /// Nur im Audio-Thread
+    unsafe fn fill(&self, notes: &[NoteEvent], n: usize) {
+        let ev = &mut *self.events.get();
+        ev.clear();
+        for e in notes.iter().take(MAX_EVENTS) {
+            let mut x: Event = std::mem::zeroed();
+            x.busIndex = 0;
+            x.sampleOffset = (e.offset as usize).min(n.saturating_sub(1)) as int32;
+            x.flags = Event_::EventFlags_::kIsLive as uint16;
+            if e.on {
+                x.r#type = Event_::EventTypes_::kNoteOnEvent as uint16;
+                x.__field0.noteOn = NoteOnEvent {
+                    channel: 0,
+                    pitch: e.pitch as int16,
+                    tuning: 0.0,
+                    velocity: e.vel,
+                    length: 0,
+                    noteId: -1,
+                };
+            } else {
+                x.r#type = Event_::EventTypes_::kNoteOffEvent as uint16;
+                x.__field0.noteOff = NoteOffEvent {
+                    channel: 0,
+                    pitch: e.pitch as int16,
+                    velocity: e.vel,
+                    noteId: -1,
+                    tuning: 0.0,
+                };
+            }
+            ev.push(x);
+        }
+    }
+}
+
+impl Class for EventList {
+    type Interfaces = (IEventList,);
+}
+
+impl IEventListTrait for EventList {
+    unsafe fn getEventCount(&self) -> int32 {
+        (&*self.events.get()).len() as int32
+    }
+
+    unsafe fn getEvent(&self, index: int32, e: *mut Event) -> tresult {
+        match (&*self.events.get()).get(index as usize) {
+            Some(x) if !e.is_null() => {
+                *e = *x;
+                kResultOk
+            }
+            _ => kResultFalse,
+        }
+    }
+
+    unsafe fn addEvent(&self, e: *mut Event) -> tresult {
+        let ev = &mut *self.events.get();
+        if e.is_null() || ev.len() >= MAX_EVENTS {
+            return kResultFalse;
+        }
+        ev.push(*e);
+        kResultOk
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Instanz
 // ---------------------------------------------------------------------------------------------
@@ -727,6 +810,9 @@ struct Audio {
     from_ui: rtrb::Consumer<(u32, f64)>,
     to_ui: rtrb::Producer<(u32, f64)>,
     continuous: i64,
+    /// Noten an den ersten Event-Eingang (Instrumente); nur wenn es einen gibt
+    events: ComWrapper<EventList>,
+    has_events: bool,
 }
 
 struct View {
@@ -838,6 +924,8 @@ impl Vst3Plugin {
                     from_ui,
                     to_ui,
                     continuous: 0,
+                    events: EventList::new(),
+                    has_events: false,
                 }),
                 from_audio: Mutex::new(from_audio),
                 active: Mutex::new(false),
@@ -870,8 +958,8 @@ impl Vst3Plugin {
         }
     }
 
-    /// Busse einrichten; gibt die Kanalzahlen je Bus zurück
-    unsafe fn setup_buses(&self) -> (Vec<usize>, Vec<usize>) {
+    /// Busse einrichten; gibt die Kanalzahlen je Bus zurück und ob es einen Noten-Eingang gibt
+    unsafe fn setup_buses(&self) -> (Vec<usize>, Vec<usize>, bool) {
         let audio = MediaTypes_::kAudio as MediaType;
         let (din, dout) = (BusDirections_::kInput as BusDirection, BusDirections_::kOutput as BusDirection);
         let n_in = self.component.getBusCount(audio, din).max(0) as usize;
@@ -902,7 +990,7 @@ impl Vst3Plugin {
             ins = read(din, n_in);
             outs = read(dout, n_out);
         }
-        // Nur die Haupt-Busse an, Sidechain und MIDI aus
+        // Nur die Haupt-Busse an, Sidechain aus; Noten nur auf den ersten Event-Eingang (Instrumente)
         for i in 0..n_in {
             self.component.activateBus(audio, din, i as int32, (i == 0) as TBool);
         }
@@ -910,13 +998,14 @@ impl Vst3Plugin {
             self.component.activateBus(audio, dout, i as int32, (i == 0) as TBool);
         }
         let event = MediaTypes_::kEvent as MediaType;
+        let events_in = self.component.getBusCount(event, din).max(0);
         for dir in [din, dout] {
             for i in 0..self.component.getBusCount(event, dir).max(0) {
-                self.component.activateBus(event, dir, i, 0);
+                self.component.activateBus(event, dir, i, (dir == din && i == 0) as TBool);
             }
         }
         let count = |a: &SpeakerArrangement| (a.count_ones() as usize).min(32);
-        (ins.iter().map(count).collect(), outs.iter().map(count).collect())
+        (ins.iter().map(count).collect(), outs.iter().map(count).collect(), events_in > 0)
     }
 }
 
@@ -944,11 +1033,12 @@ impl Backend for Vst3Plugin {
             if self.proc().canProcessSampleSize(SymbolicSampleSizes_::kSample32 as int32) != kResultTrue {
                 return Err("Plugin kann kein 32-Bit-Audio".into());
             }
-            let (ins, outs) = self.setup_buses();
+            let (ins, outs, has_events) = self.setup_buses();
             if outs.first().is_none_or(|n| *n == 0) {
                 return Err("Plugin hat keinen Audio-Ausgang".into());
             }
             let a = &mut *self.audio.get();
+            a.has_events = has_events;
             a.ins = ins.iter().map(|&n| Bus::new(n)).collect();
             a.outs = outs.iter().map(|&n| Bus::new(n)).collect();
             a.in_bufs = a.ins.iter_mut().map(|b| b.buffers()).collect();
@@ -1105,9 +1195,12 @@ impl Backend for Vst3Plugin {
         }
     }
 
-    unsafe fn process(&self, l: &mut [f32], r: &mut [f32], n: usize, t: &Transport) {
+    unsafe fn process(&self, l: &mut [f32], r: &mut [f32], n: usize, t: &Transport, notes: &[NoteEvent]) {
         let a = &mut *self.audio.get();
         let n = n.min(MAX_BLOCK);
+        if a.has_events {
+            a.events.fill(notes, n);
+        }
         a.in_changes.clear();
         a.out_changes.clear();
         while let Ok((id, v)) = a.from_ui.pop() {
@@ -1153,7 +1246,11 @@ impl Backend for Vst3Plugin {
             outputs: a.out_bufs.as_mut_ptr(),
             inputParameterChanges: a.in_changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr(),
             outputParameterChanges: a.out_changes.as_com_ref::<IParameterChanges>().unwrap().as_ptr(),
-            inputEvents: ptr::null_mut(),
+            inputEvents: if a.has_events {
+                a.events.as_com_ref::<IEventList>().unwrap().as_ptr()
+            } else {
+                ptr::null_mut()
+            },
             outputEvents: ptr::null_mut(),
             processContext: &mut ctx,
         };

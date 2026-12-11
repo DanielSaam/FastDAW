@@ -7,7 +7,7 @@
 
 import type { AudioEngine } from '../audio/engine';
 import { type Clip, type Project, type Track, midiBufferId } from '../model';
-import type { Instrument } from './instrument';
+import { type Instrument, isPluginInstrument } from './instrument';
 import type { Note } from './notes';
 import { type SampleData, type Voice, renderNotes, renderVoices, tailOf } from './synth';
 
@@ -74,6 +74,7 @@ export class MidiRenderer {
     this.lastProject = p;
     const seen = new Set<object>();
     const live = new Set<string>();
+    const dropped: string[] = [];
     for (const t of p.tracks) {
       for (const c of t.clips) {
         if (!c.midi) continue;
@@ -85,6 +86,12 @@ export class MidiRenderer {
         if (c.bufferId !== id) c.bufferId = id;
         live.add(c.id);
         if (!t.instrument || t.hidden) continue;
+        // VST3/CLAP-Instrument: spielt die native Engine aus den Noten, kein gerechneter Puffer
+        if (isPluginInstrument(t.instrument)) {
+          live.delete(c.id);
+          if (this.engine.buffers.delete(id)) dropped.push(id);
+          continue;
+        }
         const sample = this.sampleFor(t.instrument);
         if (t.instrument.kind === 'sampler' && !sample) continue;
         const sr = this.engine.ctx.sampleRate;
@@ -97,6 +104,7 @@ export class MidiRenderer {
     }
     for (const id of [...this.done.keys()]) if (!live.has(id)) this.done.delete(id);
     for (const id of [...this.queue.keys()]) if (!live.has(id)) this.queue.delete(id);
+    if (dropped.length) queueMicrotask(() => this.onReady([], dropped));
     this.pump();
   }
 
@@ -188,6 +196,11 @@ export class MidiRenderer {
   preview(t: Track, pitch: number, vel = 100, len = 0.35): void {
     const inst = t.instrument;
     if (!inst) return;
+    if (isPluginInstrument(inst)) {
+      // VST3/CLAP: die Engine spielt die Taste kurz an
+      if (this.engine.liveNote(t, pitch, vel)) setTimeout(() => this.engine.liveNote(t, pitch, 0), len * 1000);
+      return;
+    }
     const sample = this.sampleFor(inst);
     if (inst.kind === 'sampler' && !sample) return;
     const out = this.engine.previewInput(t.id);

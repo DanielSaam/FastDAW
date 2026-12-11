@@ -87,16 +87,26 @@ export class LivePlayer {
     return s;
   }
 
+  /** Spuren, deren Instrument die Engine selbst spielt (VST3/CLAP), mit ihren Tasten */
+  private native = new Map<string, Track>();
+
   noteOn(t: Track, p: number, v: number): void {
     if (!t.instrument) return;
     const held = this.down.get(t.id) ?? new Set();
     held.add(p);
     this.down.set(t.id, held);
+    if (this.engine.liveNote(t, p, v)) {
+      this.native.set(t.id, t);
+      return;
+    }
+    if (t.instrument.kind === 'plugin') return;
     void this.slot(t).then((s) => s?.node.port.postMessage({ on: p, v }));
   }
 
   noteOff(trackId: string, p: number): void {
     this.down.get(trackId)?.delete(p);
+    const nt = this.native.get(trackId);
+    if (nt && this.engine.liveNote(nt, p, 0)) return;
     const s = this.slots.get(trackId);
     if (s) s.node.port.postMessage({ off: p });
     else void Promise.resolve().then(() => this.slots.get(trackId)?.node.port.postMessage({ off: p }));
@@ -105,6 +115,10 @@ export class LivePlayer {
   /** Alle Töne aus (Spurwechsel, Stop, Panik) */
   allOff(trackId?: string): void {
     for (const [id, s] of this.slots) if (!trackId || id === trackId) s.node.port.postMessage({ panic: true });
+    for (const [id, t] of this.native) {
+      if (trackId && id !== trackId) continue;
+      for (const p of this.down.get(id) ?? []) this.engine.liveNote(t, p, 0);
+    }
     if (trackId) this.down.delete(trackId);
     else this.down.clear();
   }

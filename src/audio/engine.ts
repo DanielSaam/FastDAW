@@ -375,6 +375,17 @@ export class AudioEngine {
     return this._recording || this.noteRec;
   }
 
+  /**
+   * Taste live an ein Instrument, das die Engine selbst spielt (VST3/CLAP in der Desktop-App).
+   * false: hier nicht, der LivePlayer spielt es (eingebauter Synth/Sampler).
+   */
+  liveNote(t: Track, pitch: number, vel: number): boolean {
+    void t;
+    void pitch;
+    void vel;
+    return false;
+  }
+
   /** Notenaufnahme (Instrument-Spur): Transport läuft wie bei einer Aufnahme, ohne Mikrofon */
   protected noteRec = false;
 

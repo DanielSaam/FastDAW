@@ -1116,7 +1116,7 @@ export class App {
     this.recordLoop = null;
     this.engine.stopNoteRecording();
     const clip = this.ui.selectedClipId && armed ? armed.clips.find((c) => c.id === this.ui.selectedClipId) : undefined;
-    if (n && clip) this.setStatus(`Aufgenommen: ${n} Noten in ${clip.name}`);
+    if (n && clip) this.setStatus(`Aufgenommen: ${n} ${n === 1 ? 'Note' : 'Noten'} in ${clip.name}`);
     else this.setStatus('Keine Noten gespielt');
   }
 

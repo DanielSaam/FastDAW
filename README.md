@@ -413,6 +413,11 @@ Loopback-Test über JACK: `jackd -d dummy &` und `cargo test --manifest-path src
     Clip wächst auf ganze Takte), sonst entsteht ein neuer
   - Live klingt das Instrument über einen AudioWorklet mit denselben Stimmen wie die gerechneten Clips, im
     Browser durch den Kanalzug der Spur (EQ, FX, Fader)
+  - **VST3/CLAP-Instrumente** (Desktop-App): im Instrument-Fenster **PLUGIN** → Instrument wählen (die
+    Plugin-Suche findet jetzt auch Instrumente), **EDITOR** öffnet seine Oberfläche. Die native Engine spielt die
+    Noten der MIDI-Clips sample-genau und live gespielte Tasten sofort, über ASIO/JACK und durch den Kanalzug
+    der Spur; Zustand wird mit der Session gespeichert, Export und Bounce in Place rechnen es mit. Im Browser
+    bleibt so eine Spur stumm (Noten und Zustand bleiben erhalten)
 
   ![Piano Roll](docs/pianoroll-phone.png)
   ![Noten aufnehmen](docs/midirecord-phone.png)
@@ -609,9 +614,9 @@ Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy e
 - Aufnahme immer auf eine scharfgeschaltete Spur; stereo nur, wenn Browser und Gerät zwei Eingangskanäle liefern
 - Stereo-Clips zeigen eine gemeinsame Wellenform (nicht L/R getrennt)
 - Ordner gehen höchstens drei Ebenen tief
-- Instrument-Spuren: kein MIDI-Import/Export, keine VST3/CLAP-Instrumente; der Ausklang einer Note endet am
-  Clip-Ende. In der Desktop-App klingen Vorhören und Live-Spielen trocken über die Standard-Ausgabe des Systems
-  (nicht über ASIO/JACK und ohne Kanalzug); aufgenommene Noten spielen normal über die native Engine
+- Instrument-Spuren: kein MIDI-Import/Export; der Ausklang einer Note des eingebauten Synths endet am Clip-Ende.
+  In der Desktop-App klingt der eingebaute Synth/Sampler beim Live-Spielen trocken über die Standard-Ausgabe des
+  Systems (nicht über ASIO/JACK); VST3/CLAP-Instrumente spielen live über die Engine
 - Web MIDI gibt es in Chrome und Edge (fragt einmal nach); Safari kann es nicht, Firefox nur eingeschränkt. Ohne
   MIDI spielt die Klaviatur der Piano Roll
 - Im Mixer haben einfache Ordner keinen Kanalzug: Wer einen Kanalzug vor den ersten Kanal eines Ordners zieht,

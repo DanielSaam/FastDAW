@@ -19,6 +19,7 @@ use clap_sys::ext::audio_ports::*;
 use clap_sys::ext::gui::*;
 use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
+use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::*;
 use clap_sys::ext::render::{clap_plugin_render, CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE};
@@ -35,7 +36,7 @@ use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 
 use super::scan::ScanEntry;
-use super::{mainthread, Backend, EditorHost, Flags, Format, ParentWindow, Transport, MAX_BLOCK};
+use super::{mainthread, Backend, EditorHost, Flags, Format, NoteEvent, ParentWindow, Transport, MAX_BLOCK};
 
 // ---------------------------------------------------------------------------------------------
 // Bibliothek
@@ -106,7 +107,7 @@ unsafe fn features(d: &clap_plugin_descriptor) -> Vec<String> {
     out
 }
 
-/// Plugins in einer .clap-Datei (nur Effekte)
+/// Plugins in einer .clap-Datei (Effekte und Instrumente)
 pub fn scan(path: &Path) -> Result<Vec<ScanEntry>, String> {
     let lib = load_lib(path)?;
     let mut out = vec![];
@@ -121,12 +122,12 @@ pub fn scan(path: &Path) -> Result<Vec<ScanEntry>, String> {
             let feats = features(d);
             let effect = feats.iter().any(|x| x == "audio-effect");
             let instrument = feats.iter().any(|x| x == "instrument");
-            if !effect || instrument {
+            if !effect && !instrument {
                 continue;
             }
             let category = feats
                 .iter()
-                .find(|x| !matches!(x.as_str(), "audio-effect" | "stereo" | "mono" | "surround" | "ambisonic"))
+                .find(|x| !matches!(x.as_str(), "audio-effect" | "instrument" | "stereo" | "mono" | "surround" | "ambisonic"))
                 .cloned()
                 .unwrap_or_default();
             out.push(ScanEntry {
@@ -137,6 +138,7 @@ pub fn scan(path: &Path) -> Result<Vec<ScanEntry>, String> {
                 vendor: cstr(d.vendor),
                 version: cstr(d.version),
                 category,
+                instrument,
             });
         }
     }
@@ -370,12 +372,84 @@ static POSIX_FD: clap_host_posix_fd_support = clap_host_posix_fd_support {
     unregister_fd: Some(unregister_fd),
 };
 
-// Ereignislisten: eingehend leer, ausgehend nur auf Parameteränderungen achten
-unsafe extern "C" fn in_size(_l: *const clap_input_events) -> u32 {
-    0
+// Ereignislisten: eingehend die Noten des Blocks (ctx = InEvents), ausgehend nur auf
+// Parameteränderungen achten
+unsafe extern "C" fn in_size(l: *const clap_input_events) -> u32 {
+    let ev = (*l).ctx as *const InEvents;
+    ev.as_ref().map_or(0, |e| e.len as u32)
 }
-unsafe extern "C" fn in_get(_l: *const clap_input_events, _i: u32) -> *const clap_event_header {
-    ptr::null()
+unsafe extern "C" fn in_get(l: *const clap_input_events, i: u32) -> *const clap_event_header {
+    let Some(e) = ((*l).ctx as *const InEvents).as_ref() else {
+        return ptr::null();
+    };
+    if i as usize >= e.len {
+        return ptr::null();
+    }
+    if e.midi {
+        &e.midis[i as usize].header
+    } else {
+        &e.notes[i as usize].header
+    }
+}
+
+/// Größte Zahl Noten-Ereignisse je Block
+const MAX_EVENTS: usize = 512;
+
+/// Noten eines Blocks, je nach Dialekt des Plugins als CLAP-Noten oder MIDI
+struct InEvents {
+    notes: Vec<clap_event_note>,
+    midis: Vec<clap_event_midi>,
+    len: usize,
+    midi: bool,
+}
+
+impl InEvents {
+    fn new() -> Self {
+        InEvents {
+            notes: Vec::with_capacity(MAX_EVENTS),
+            midis: Vec::with_capacity(MAX_EVENTS),
+            len: 0,
+            midi: false,
+        }
+    }
+
+    fn fill(&mut self, notes: &[NoteEvent], n: usize) {
+        self.notes.clear();
+        self.midis.clear();
+        for e in notes.iter().take(MAX_EVENTS) {
+            let time = (e.offset as usize).min(n.saturating_sub(1)) as u32;
+            if self.midi {
+                let v = ((e.vel * 127.0).round() as u8).clamp(if e.on { 1 } else { 0 }, 127);
+                self.midis.push(clap_event_midi {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_midi>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: CLAP_EVENT_MIDI,
+                        flags: CLAP_EVENT_IS_LIVE,
+                    },
+                    port_index: 0,
+                    data: [if e.on { 0x90 } else { 0x80 }, e.pitch.min(127), v],
+                });
+            } else {
+                self.notes.push(clap_event_note {
+                    header: clap_event_header {
+                        size: std::mem::size_of::<clap_event_note>() as u32,
+                        time,
+                        space_id: CLAP_CORE_EVENT_SPACE_ID,
+                        type_: if e.on { CLAP_EVENT_NOTE_ON } else { CLAP_EVENT_NOTE_OFF },
+                        flags: CLAP_EVENT_IS_LIVE,
+                    },
+                    note_id: -1,
+                    port_index: 0,
+                    channel: 0,
+                    key: e.pitch as i16,
+                    velocity: e.vel as f64,
+                });
+            }
+        }
+        self.len = if self.midi { self.midis.len() } else { self.notes.len() };
+    }
 }
 unsafe extern "C" fn out_push(l: *const clap_output_events, e: *const clap_event_header) -> bool {
     if !e.is_null() && (*e).space_id == CLAP_CORE_EVENT_SPACE_ID && matches!((*e).type_, CLAP_EVENT_PARAM_VALUE | CLAP_EVENT_PARAM_GESTURE_END) {
@@ -428,6 +502,7 @@ struct Audio {
     out_bufs: Vec<clap_audio_buffer>,
     processing: bool,
     steady: i64,
+    events: InEvents,
 }
 
 impl Audio {
@@ -439,6 +514,7 @@ impl Audio {
             out_bufs: vec![],
             processing: false,
             steady: 0,
+            events: InEvents::new(),
         }
     }
 }
@@ -457,7 +533,6 @@ pub struct ClapPlugin {
     audio: UnsafeCell<Audio>,
     active: Mutex<bool>,
     gui_open: Mutex<bool>,
-    in_events: clap_input_events,
     out_events: clap_output_events,
 }
 
@@ -518,11 +593,6 @@ impl ClapPlugin {
                 audio: UnsafeCell::new(Audio::empty()),
                 active: Mutex::new(false),
                 gui_open: Mutex::new(false),
-                in_events: clap_input_events {
-                    ctx: ptr::null_mut(),
-                    size: Some(in_size),
-                    get: Some(in_get),
-                },
                 out_events: clap_output_events {
                     ctx: flags_ptr,
                     try_push: Some(out_push),
@@ -551,6 +621,23 @@ impl ClapPlugin {
                         .then_some(info.channel_count as usize)
                 })
                 .collect()
+        }
+    }
+
+    /// Nimmt der erste Noten-Eingang nur MIDI (kein CLAP-Noten-Dialekt)?
+    fn wants_midi(&self) -> bool {
+        unsafe {
+            let p = self.p();
+            let np = p.get_extension.map_or(ptr::null(), |g| g(self.plugin, CLAP_EXT_NOTE_PORTS.as_ptr())) as *const clap_plugin_note_ports;
+            let Some(np) = np.as_ref() else { return false };
+            if np.count.map_or(0, |c| c(self.plugin, true)) == 0 {
+                return false;
+            }
+            let mut info: clap_note_port_info = std::mem::zeroed();
+            if !np.get.is_some_and(|g| g(self.plugin, 0, true, &mut info)) {
+                return false;
+            }
+            info.supported_dialects & CLAP_NOTE_DIALECT_CLAP == 0 && info.supported_dialects & CLAP_NOTE_DIALECT_MIDI != 0
         }
     }
 
@@ -602,6 +689,7 @@ impl Backend for ClapPlugin {
         a.in_bufs = a.inputs.iter_mut().map(buf).collect();
         a.out_bufs = a.outputs.iter_mut().map(buf).collect();
         a.processing = false;
+        a.events.midi = self.wants_midi();
         let ok = unsafe { self.p().activate.is_some_and(|f| f(self.plugin, sr, 1, max_block)) };
         if !ok {
             return Err("Plugin ließ sich nicht aktivieren".into());
@@ -782,9 +870,15 @@ impl Backend for ClapPlugin {
         }
     }
 
-    unsafe fn process(&self, l: &mut [f32], r: &mut [f32], n: usize, t: &Transport) {
+    unsafe fn process(&self, l: &mut [f32], r: &mut [f32], n: usize, t: &Transport, notes: &[NoteEvent]) {
         let a = &mut *self.audio.get();
         let n = n.min(MAX_BLOCK);
+        a.events.fill(notes, n);
+        let in_events = clap_input_events {
+            ctx: &a.events as *const InEvents as *mut c_void,
+            size: Some(in_size),
+            get: Some(in_get),
+        };
         if !a.processing {
             if !self.p().start_processing.is_some_and(|f| f(self.plugin)) {
                 return;
@@ -844,7 +938,7 @@ impl Backend for ClapPlugin {
             audio_outputs: a.out_bufs.as_mut_ptr(),
             audio_inputs_count: a.in_bufs.len() as u32,
             audio_outputs_count: a.out_bufs.len() as u32,
-            in_events: &self.in_events,
+            in_events: &in_events,
             out_events: &self.out_events,
         };
         a.steady += n as i64;

@@ -27,9 +27,12 @@ pub struct ScanEntry {
     pub vendor: String,
     #[serde(default)]
     pub version: String,
-    /// Art laut Plugin (z. B. "Dynamics", "EQ", "reverb")
+    /// Art laut Plugin (z. B. "Dynamics", "EQ", "reverb"; bei Instrumenten "Synth", "Sampler" …)
     #[serde(default)]
     pub category: String,
+    /// Instrument (spielt Noten) statt Effekt
+    #[serde(default)]
+    pub instrument: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -59,8 +62,13 @@ struct CachedFile {
 
 #[derive(Serialize, Deserialize, Debug, Default)]
 struct Cache {
+    /// Ältere Stände (ohne Instrumente) werden neu durchsucht
+    #[serde(default)]
+    version: u32,
     files: Vec<CachedFile>,
 }
+
+const CACHE_VERSION: u32 = 2;
 
 /// Standard-Ordner laut VST3- und CLAP-Spezifikation, dazu CLAP_PATH
 pub fn default_dirs(format: Format) -> Vec<PathBuf> {
@@ -230,9 +238,10 @@ pub fn scan_all(cache_file: Option<&Path>, force: bool, exe: Option<&Path>) -> S
         .then(|| {
             cache_file
                 .and_then(|p| std::fs::read_to_string(p).ok())
-                .and_then(|s| serde_json::from_str(&s).ok())
+                .and_then(|s| serde_json::from_str::<Cache>(&s).ok())
         })
         .flatten()
+        .filter(|c| c.version == CACHE_VERSION)
         .unwrap_or_default();
     let known: HashMap<(Format, String), CachedFile> = cache.files.into_iter().map(|f| ((f.format, f.path.clone()), f)).collect();
     let mut todo = vec![];
@@ -298,7 +307,10 @@ pub fn scan_all(cache_file: Option<&Path>, force: bool, exe: Option<&Path>) -> S
         if let Some(dir) = p.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        if let Ok(s) = serde_json::to_string_pretty(&Cache { files: files.clone() }) {
+        if let Ok(s) = serde_json::to_string_pretty(&Cache {
+            version: CACHE_VERSION,
+            files: files.clone(),
+        }) {
             let _ = std::fs::write(p, s);
         }
     }
@@ -316,6 +328,9 @@ pub fn scan_all(cache_file: Option<&Path>, force: bool, exe: Option<&Path>) -> S
 /// Zuletzt gefundene Plugins ohne neue Suche (aus plugins.json)
 pub fn cached(cache_file: &Path) -> Option<ScanResult> {
     let cache: Cache = serde_json::from_str(&std::fs::read_to_string(cache_file).ok()?).ok()?;
+    if cache.version != CACHE_VERSION {
+        return None;
+    }
     let mut out = ScanResult::default();
     for f in cache.files {
         if let Some(e) = f.error {

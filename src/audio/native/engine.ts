@@ -16,13 +16,20 @@ import type { Range } from '../../timeline';
 import { AUTO_STEP, type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type RenderSpec, type ReturnSpec, type MasterSpec, type TrackSpec, native, parseRender, parseTake } from './bridge';
 import { mixTail, returnActive } from '../../auxsend';
 import type { FxUnit } from '../../fx/types';
+import { isPluginInstrument } from '../../midi/instrument';
+import { timelineNotes } from '../../midi/notes';
 import { nativeStrip } from './strip';
 import { MONITOR_CODE, recordWindow } from '../../monitoring';
 import { NativeMeter } from './meter';
 
 /** Hat sich an den Clips etwas geändert (dann neuer Mix), oder nur an Pegeln (dann Parameter)? */
 function clipKey(spec: MixSpec): string {
-  return spec.tracks.map((t) => `${t.id}:${t.stereo}:${t.out ?? ''}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}`).join('|');
+  return spec.tracks
+    .map((t) => {
+      const inst = t.inst?.length ? `:${t.inst.map((u) => `${u.plugin?.format}${u.plugin?.path}${u.plugin?.id}`).join()}:${JSON.stringify(t.notes)}` : '';
+      return `${t.id}:${t.stereo}:${t.out ?? ''}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}${inst}`;
+    })
+    .join('|');
 }
 
 /** TAPE ECHO braucht das Tempo für SYNC (im Browser setTempo) */
@@ -36,6 +43,12 @@ const PLUGIN_TAIL = 8;
 /** Steckt in einem der Racks ein eingeschaltetes Plugin? */
 function hasPlugins(racks: readonly FxUnit[][]): boolean {
   return racks.some((fx) => fx.some((u) => u.on && u.plugin));
+}
+
+/** Instrument-Plugin der Spur als Modul für die Engine (id "inst", Schlüssel "Spur/inst") */
+function instUnits(t: Track): FxUnit[] {
+  const i = t.instrument;
+  return isPluginInstrument(i) && !t.hidden ? [{ id: 'inst', type: 'plugin', on: true, params: {}, plugin: i.plugin }] : [];
 }
 
 /** Hat die Spur Automation, die beim Rendern laufen muss? */
@@ -250,7 +263,9 @@ export class NativeEngine extends AudioEngine {
 
   /** Kanal einer Spur bzw. eines Routing-Ordners für die Engine */
   private channelSpec(p: Project, t: Track, clips: Clip[], levels: Levels): TrackSpec {
-    const used = clips.filter((c) => this.buffers.has(c.bufferId));
+    // Instrument-Plugin: die Engine spielt die Noten selbst, gerechnete Puffer gibt es nicht
+    const inst = instUnits(t);
+    const used = inst.length ? [] : clips.filter((c) => this.buffers.has(c.bufferId));
     const fades = trackFades(used);
     return {
       id: t.id,
@@ -260,6 +275,7 @@ export class NativeEngine extends AudioEngine {
       ...levels,
       strip: nativeStrip(t.eq, t.comp),
       fx: withTempo(t.fx, p.bpm),
+      ...(inst.length ? { inst, notes: timelineNotes(clips, p.bpm) } : {}),
       clips: used.map((c) => {
         const f = fades.get(c.id)!;
         return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
@@ -619,7 +635,7 @@ export class NativeEngine extends AudioEngine {
    * dafür, dass ein Rückgängig (älterer Projektstand) keinen alten Zustand speichert.
    */
   override async flushPluginStates(p: Project): Promise<void> {
-    const racks: [string, FxUnit[]][] = [...p.tracks.map((t) => [t.id, t.fx] as [string, FxUnit[]]), ...p.returns.map((r, i) => [`aux:${i}`, r.fx] as [string, FxUnit[]]), ['master', p.master.fx]];
+    const racks: [string, FxUnit[]][] = [...p.tracks.map((t) => [t.id, [...t.fx, ...instUnits(t)]] as [string, FxUnit[]]), ...p.returns.map((r, i) => [`aux:${i}`, r.fx] as [string, FxUnit[]]), ['master', p.master.fx]];
     if (!racks.some(([, fx]) => fx.some((u) => u.plugin))) return;
     try {
       for (const [k, v] of Object.entries(await this.queue(() => native.pluginStates(false)))) this.pluginStates.set(k, v);
@@ -642,7 +658,7 @@ export class NativeEngine extends AudioEngine {
     const sr = this.ctx.sampleRate;
     const active = p.tracks.filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)));
     const base = projectLength(p) + 0.5 + mixTail(p);
-    const plugins = hasPlugins([...active.map((t) => t.fx), ...p.returns.map((r) => r.fx), p.master.fx]);
+    const plugins = hasPlugins([...active.map((t) => [...t.fx, ...instUnits(t)]), ...p.returns.map((r) => r.fx), p.master.fx]);
     const length = base + (plugins ? PLUGIN_TAIL : 0);
     const auto: Record<string, string> = {};
     const tracks: TrackSpec[] = [];
@@ -674,7 +690,7 @@ export class NativeEngine extends AudioEngine {
     await this.flushPluginStates(p);
     const sr = this.ctx.sampleRate;
     const keep = span.end - span.start;
-    const length = keep + rackTail(t.fx, p.bpm) + (hasPlugins([t.fx]) ? PLUGIN_TAIL : 0);
+    const length = keep + rackTail(t.fx, p.bpm) + (hasPlugins([t.fx, instUnits(t)]) ? PLUGIN_TAIL : 0);
     // Wie export.ts postFader: Fader, Pan und Mute-Automation, aber kein festes Mute/Solo
     const levels = (pos: number): Levels => {
       const at = (param: AutoParam) => (autoOn(t, param) ? valueAt(t.auto[param], pos, param, staticValue(t, param)) : staticValue(t, param));
@@ -727,6 +743,13 @@ export class NativeEngine extends AudioEngine {
     } finally {
       clearInterval(timer);
     }
+  }
+
+  /** Live gespielte Taste an ein Instrument-Plugin (die Engine spielt es über ASIO/JACK) */
+  override liveNote(t: Track, pitch: number, vel: number): boolean {
+    if (!isPluginInstrument(t.instrument)) return false;
+    void native.note(t.id, pitch, vel).catch(() => {});
+    return true;
   }
 
   /** Oberfläche eines Plugins öffnen */

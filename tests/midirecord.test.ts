@@ -194,3 +194,28 @@ describe('Live-Stimmen', () => {
     expect(diff).toBeLessThan(1e-4);
   });
 });
+
+describe('timelineNotes (Instrument-Plugins)', () => {
+  it('Clip-Fenster, Kappen am Clip-Ende, stumme Noten weg', async () => {
+    const { timelineNotes } = await import('../src/midi/notes');
+    // 120 BPM: eine Viertel = 0,5 s; Pattern beginnt bei 2 - 0,5 = 1,5 s
+    const clip = {
+      start: 2,
+      offset: 0.5,
+      duration: 1,
+      midi: {
+        notes: [
+          { p: 60, t: 0, d: PPQ, v: 100 }, // vor dem Fenster angeschlagen: weg
+          { p: 62, t: PPQ, d: PPQ / 2, v: 90 }, // bei 2,0 s
+          { p: 64, t: PPQ * 2, d: PPQ * 4, v: 80 }, // bei 2,5 s, gekappt auf 3,0 s
+          { p: 65, t: PPQ * 2, d: PPQ, v: 80, m: 1 as const }, // stumm
+          { p: 67, t: PPQ * 3, d: PPQ, v: 70 }, // bei 3,0 s = Clip-Ende: weg
+        ],
+      },
+    };
+    expect(timelineNotes([clip], 120)).toEqual([
+      { t: 2, d: 0.25, p: 62, v: 90 },
+      { t: 2.5, d: 0.5, p: 64, v: 80 },
+    ]);
+  });
+});

@@ -7,6 +7,8 @@ import { RotaryKnob } from './controls';
 import { popupMenu } from './menu';
 import { type Instrument, type SynthParams, SYNTH_PRESETS, SYNTH_RANGES, WAVES, WAVE_LABEL, type Wave, synthPreset } from '../midi/instrument';
 import { noteName } from '../midi/notes';
+import type { NativeEngine } from '../audio/native/engine';
+import { type PluginEntry, native } from '../audio/native/bridge';
 
 type NumKey = keyof typeof SYNTH_RANGES;
 
@@ -88,6 +90,8 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
     panel.className = 'inst-panel';
     back.append(panel);
     const inst = (): Instrument | undefined => app.track(trackId)?.instrument;
+    // VST3/CLAP-Instrumente gibt es nur in der Desktop-App
+    const pluginsHere = app.engine.hostsPlugins;
     let readout: HTMLElement;
     const say = (msg: string) => {
       readout.textContent = msg;
@@ -114,10 +118,11 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
       const t = app.track(trackId)!;
       panel.innerHTML = `
         <div class="inst-head">
-          <div class="inst-name" style="--c:${t.color}"><b></b><small>${i.kind === 'sampler' ? 'SAMPLER' : 'SYNTH · 2 OSZ · 24 dB'}</small></div>
+          <div class="inst-name" style="--c:${t.color}"><b></b><small>${i.kind === 'sampler' ? 'SAMPLER' : i.kind === 'plugin' ? 'VST3 / CLAP' : 'SYNTH · 2 OSZ · 24 dB'}</small></div>
           <div class="inst-kind">
             <button class="pr-btn ${i.kind === 'synth' ? 'on' : ''}" data-act="synth">SYNTH</button>
             <button class="pr-btn ${i.kind === 'sampler' ? 'on' : ''}" data-act="sampler">SAMPLER</button>
+            ${pluginsHere || i.kind === 'plugin' ? `<button class="pr-btn ${i.kind === 'plugin' ? 'on' : ''}" data-act="plugin" title="VST3- oder CLAP-Instrument (Desktop-App)">PLUGIN</button>` : ''}
           </div>
           <button class="pr-btn inst-preset" data-act="preset"><small>PRESET</small><b></b></button>
           <div class="pr-lcd inst-lcd"></div>
@@ -126,11 +131,12 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
         <div class="inst-body"></div>
         <div class="inst-keys"></div>`;
       panel.querySelector('.inst-name b')!.textContent = t.name;
-      panel.querySelector('.inst-preset b')!.textContent = i.kind === 'sampler' ? i.sampler?.name ?? '—' : i.preset || '—';
+      panel.querySelector('.inst-preset b')!.textContent = i.kind === 'sampler' ? i.sampler?.name ?? '—' : i.kind === 'plugin' ? i.plugin?.name ?? '—' : i.preset || '—';
       readout = panel.querySelector('.inst-lcd')!;
-      readout.textContent = i.kind === 'sampler' ? 'Sample aus einem Clip der Session' : 'Regler ziehen · Doppeltipp = Preset-Wert';
+      readout.textContent = i.kind === 'sampler' ? 'Sample aus einem Clip der Session' : i.kind === 'plugin' ? 'Klang im Editor des Plugins einstellen' : 'Regler ziehen · Doppeltipp = Preset-Wert';
       const body = panel.querySelector<HTMLElement>('.inst-body')!;
       if (i.kind === 'synth') buildSynth(body, i);
+      else if (i.kind === 'plugin') buildPlugin(body, i);
       else buildSampler(body, i);
       buildKeys(panel.querySelector<HTMLElement>('.inst-keys')!);
     };
@@ -259,6 +265,87 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
       body.append(vbox);
     };
 
+    // ---------- VST3/CLAP-Instrument (Desktop-App) ----------
+
+    const editor = () => {
+      const t = app.track(trackId);
+      const p = t?.instrument?.plugin;
+      if (!t || !p || !pluginsHere) return;
+      (app.engine as NativeEngine).openPluginEditor(t.id, 'inst', `${p.name} · ${t.name}`).catch((e) => say(`${p.name}: ${e}`));
+    };
+
+    const buildPlugin = (body: HTMLElement, i: Instrument) => {
+      const p = i.plugin;
+      const err = pluginsHere ? app.engine.pluginError(trackId, 'inst') : undefined;
+      const sec = document.createElement('div');
+      sec.className = 'inst-sec inst-plugin';
+      sec.innerHTML = `<h4>INSTRUMENT-PLUGIN</h4>
+        <div class="inst-plug-face">
+          <div class="inst-plug-name"><b></b><small></small></div>
+          <button class="pr-btn inst-sample" data-act="choose-plugin"><small>PLUGIN</small><b>WÄHLEN …</b></button>
+          <button class="pr-btn inst-sample" data-act="editor" ${p && pluginsHere ? '' : 'disabled'}><small>OBERFLÄCHE</small><b>EDITOR</b></button>
+        </div>
+        <p class="inst-plug-note"></p>`;
+      sec.querySelector('.inst-plug-name b')!.textContent = p?.name ?? 'Kein Plugin';
+      sec.querySelector('.inst-plug-name small')!.textContent = p ? `${p.vendor || 'Unbekannt'} · ${p.format.toUpperCase()}` : '';
+      sec.querySelector('.inst-plug-note')!.textContent = !pluginsHere
+        ? 'VST3/CLAP-Instrumente spielen nur in der Desktop-App. Im Browser bleibt diese Spur stumm; Noten und Plugin-Zustand bleiben erhalten.'
+        : err
+          ? `⚠ ${err}`
+          : 'Noten der MIDI-Clips und das MIDI-Keyboard spielen das Plugin direkt in der Engine (über das Audio-Interface). Der Zustand wird mit der Session gespeichert.';
+      body.append(sec);
+    };
+
+    let plugCache: PluginEntry[] | null = null;
+    const choosePlugin = async (anchor: HTMLElement) => {
+      if (!pluginsHere) return say('Nur in der Desktop-App');
+      say('Suche Instrumente …');
+      try {
+        plugCache ??= (await native.plugins(false)).plugins.filter((p) => p.instrument);
+      } catch (e) {
+        return say(`Suche fehlgeschlagen: ${e}`);
+      }
+      const list = plugCache;
+      if (!list.length) {
+        say('Keine VST3/CLAP-Instrumente gefunden');
+        const again = await popupMenu(anchor, [{ label: 'Neu suchen (alle Plugin-Ordner)', value: 'rescan' }], 'KEINE INSTRUMENTE');
+        if (again) {
+          plugCache = null;
+          say('Suche läuft …');
+          try {
+            plugCache = (await native.plugins(true)).plugins.filter((p) => p.instrument);
+          } catch (e) {
+            return say(`Suche fehlgeschlagen: ${e}`);
+          }
+          if (plugCache.length) return choosePlugin(anchor);
+          say('Keine VST3/CLAP-Instrumente gefunden');
+        }
+        return;
+      }
+      say(`${list.length} Instrument${list.length === 1 ? '' : 'e'}`);
+      const cur = inst()?.plugin;
+      const pick = await popupMenu(
+        anchor,
+        list.map((p, k) => ({ label: `${p.name} · ${p.vendor || '?'} · ${p.format.toUpperCase()}${p.category ? ` · ${p.category}` : ''}`, value: k, checked: !!cur && cur.path === p.path && cur.id === p.id })),
+        'VST3 / CLAP-INSTRUMENT',
+      );
+      if (pick === null) return;
+      const e = list[pick];
+      const i = inst();
+      const t = app.track(trackId);
+      if (!i || !t) return;
+      app.allNotesOff();
+      i.plugin = { format: e.format, path: e.path, id: e.id, name: e.name, vendor: e.vendor };
+      i.kind = 'plugin';
+      // Plugins klingen meist stereo
+      t.stereo = true;
+      app.changed(true);
+      onChange();
+      build();
+      // Gleich die Oberfläche zeigen, wie man es von anderen DAWs kennt
+      setTimeout(editor, 400);
+    };
+
     const chooseSample = async (anchor: HTMLElement) => {
       const clips = app.project.tracks.flatMap((t) => (t.instrument ? [] : t.clips.filter((c) => !c.midi && app.engine.buffers.has(c.bufferId)).map((c) => ({ t, c }))));
       if (!clips.length) {
@@ -321,7 +408,17 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
       if (!i) return;
       const act = b.dataset.act;
       if (act === 'close') close();
+      else if (act === 'plugin' && i.kind !== 'plugin') {
+        if (i.plugin && pluginsHere) {
+          app.allNotesOff();
+          i.kind = 'plugin';
+          changed();
+          build();
+        } else await choosePlugin(b);
+      } else if (act === 'choose-plugin') await choosePlugin(b);
+      else if (act === 'editor') editor();
       else if (act === 'synth' && i.kind !== 'synth') {
+        app.allNotesOff();
         i.kind = 'synth';
         changed();
         build();
@@ -333,6 +430,7 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
         } else await chooseSample(b);
       } else if (act === 'preset') {
         if (i.kind === 'sampler') return void chooseSample(b);
+        if (i.kind === 'plugin') return void choosePlugin(b);
         const v = await popupMenu(b, SYNTH_PRESETS.map((p) => ({ label: p.name, value: p.name, checked: p.name === i.preset })), 'Synth-Presets');
         if (!v) return;
         i.synth = synthPreset(v) as SynthParams;

@@ -24,6 +24,7 @@ use serde::{Deserialize, Serialize};
 
 use super::conv::Convolver;
 use super::fxdsp::{FxKind, FxParams};
+use super::instr::{Instrument, NoteSpec};
 use super::master::{Master, MasterGr, MasterSettings};
 use super::mastering::LOUD_FIELDS;
 
@@ -219,6 +220,12 @@ enum Cmd {
     },
     /// Master-Sektion ohne Rack (das kommt über Rack/Unit mit MASTER_KEY)
     Master(MasterSettings),
+    /// Live gespielte Taste an das Instrument einer Spur (vel 0 = loslassen)
+    Note {
+        key: u32,
+        pitch: u8,
+        vel: u8,
+    },
     /// Neue Impulsantwort für einen Hall
     Ir {
         key: u32,
@@ -463,6 +470,7 @@ impl OutState {
                 } => self.master.rack.set_unit(unit, on, params),
                 Cmd::Unit { key, unit, on, params } => self.mix.set_unit(key, unit, on, params),
                 Cmd::Master(m) => self.master.set(&m),
+                Cmd::Note { key, pitch, vel } => self.mix.note(key, pitch, vel),
                 Cmd::Ir { key, unit, conv } => {
                     let spare = if key == MASTER_KEY {
                         self.master.rack.load_ir(unit, conv)
@@ -805,6 +813,12 @@ pub struct TrackSpec {
     /// FX-Rack
     #[serde(default)]
     pub fx: Vec<FxUnitSpec>,
+    /// Instrument-Plugin (höchstens ein Modul, type "plugin", id "inst"): Klang aus `notes`
+    #[serde(default)]
+    pub inst: Vec<FxUnitSpec>,
+    /// Noten der MIDI-Clips auf der Zeitleiste (nur mit Instrument-Plugin)
+    #[serde(default)]
+    pub notes: Vec<NoteSpec>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -876,7 +890,7 @@ impl<'a> Routing<'a> {
 
     /// Weg bis zur Summe (Samples): eigenes Rack und die Racks der Routing-Ordner (wie planPdc)
     fn path(&self, t: &TrackSpec) -> usize {
-        rack_latency(&t.fx) + self.chain(t).iter().map(|b| rack_latency(&b.fx)).sum::<usize>()
+        rack_latency(&t.fx) + rack_latency(&t.inst) + self.chain(t).iter().map(|b| rack_latency(&b.fx)).sum::<usize>()
     }
 
     /// Bus-Schiene, in die der Kanal spielt (None = Summe)
@@ -1174,7 +1188,8 @@ pub(super) fn build_tracks(
             })
             .collect();
         let r = Box::new(rack(&t.id, &t.fx));
-        let tm = TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), r);
+        let inst = t.inst.first().and_then(|u| u.plug.clone()).map(|plug| Instrument::new(plug, &t.notes, sr));
+        let tm = TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), r).with_instrument(inst);
         tracks.push(match ret {
             // Returns: kein Laufzeitausgleich (wie im Browser)
             Some(j) => tm.into_return(j),
@@ -1552,6 +1567,7 @@ impl Engine {
         let sr = self.sr();
         for t in spec.tracks.iter_mut().chain(spec.returns.iter_mut()) {
             self.plugins.attach(&t.id, &mut t.fx, sr);
+            self.plugins.attach(&t.id, &mut t.inst, sr);
         }
         let mut ids = std::collections::HashSet::new();
         let params = &mut self.params;
@@ -1596,7 +1612,7 @@ impl Engine {
         let mut keep = std::collections::HashSet::new();
         if let Some(spec) = &self.last_mix {
             for t in spec.tracks.iter().chain(&spec.returns) {
-                keep.extend(t.fx.iter().filter(|u| u.plugin.is_some()).map(|u| plughost::key(&t.id, &u.id)));
+                keep.extend(t.fx.iter().chain(&t.inst).filter(|u| u.plugin.is_some()).map(|u| plughost::key(&t.id, &u.id)));
             }
         }
         if let Some(m) = &self.master {
@@ -1653,6 +1669,17 @@ impl Engine {
         let units = t.fx.clone();
         self.update_rack(key, id, &old, units);
         self.prune_plugins();
+    }
+
+    /// Live gespielte Taste an das Instrument-Plugin einer Spur (vel 0 = loslassen)
+    pub fn note(&mut self, id: &str, pitch: u8, vel: u8) {
+        if let Some(key) = self.params.get(id).map(|p| p.key) {
+            self.send(Cmd::Note {
+                key,
+                pitch: pitch.min(127),
+                vel: vel.min(127),
+            });
+        }
     }
 
     /// Zustände der Plugins fürs Projekt (Base64), nur verstellte oder alle
@@ -2001,6 +2028,11 @@ impl EngineHandle {
         Self { tx }
     }
 
+    /// Führt f im Steuer-Thread aus, ohne zu warten (live gespielte Tasten)
+    pub fn post(&self, f: impl FnOnce(&mut Engine) + Send + 'static) -> Result<(), String> {
+        self.tx.send(Box::new(f)).map_err(|_| "Engine läuft nicht".to_string())
+    }
+
     /// Führt f im Steuer-Thread aus und wartet auf das Ergebnis
     pub fn call<R: Send + 'static>(&self, f: impl FnOnce(&mut Engine) -> R + Send + 'static) -> Result<R, String> {
         let (rtx, rrx) = mpsc::sync_channel(1);
@@ -2142,6 +2174,8 @@ mod tests {
                 }],
                 strip: Default::default(),
                 fx: vec![],
+                inst: vec![],
+                notes: vec![],
                 bus: 1.0,
                 sends: [0.0; AUX_COUNT],
                 pre: [false; AUX_COUNT],

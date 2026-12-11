@@ -7172,6 +7172,57 @@ body.reordering * {
   text-overflow: ellipsis;
 }
 
+.inst-plugin {
+  flex: 1 1 auto;
+}
+
+.inst-plug-face {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.inst-plug-name {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  min-width: 180px;
+  max-width: 320px;
+  height: 44px;
+  padding: 0 12px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#0b1a14, #10261d);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8);
+  color: #7cf2b5;
+  font-family: var(--font-mono);
+}
+
+.inst-plug-name b {
+  overflow: hidden;
+  font-size: 15px;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.inst-plug-name small {
+  overflow: hidden;
+  color: #4fb184;
+  font-size: 10px;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.inst-plug-note {
+  max-width: 640px;
+  margin: 8px 0 0;
+  color: #b9bec4;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
 .inst-keys {
   position: relative;
   display: flex;
