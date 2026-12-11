@@ -2,7 +2,7 @@
 // Touch-Gesten: ein Finger verschiebt Clips (Grabber) bzw. scrollt, zwei Finger zoomen (Pinch).
 import type { App } from '../app';
 import type { Clip, Track } from '../model';
-import { LedMeter } from './controls';
+import { type ElementSize, LedMeter, observeSize } from './controls';
 import { getPeaks, peakColumns } from '../audio/peaks';
 import { type Marker, type Section, SECTION_PRESETS, markerNear, normalizeRange, sectionAt } from '../timeline';
 import { DELETE, renameDialog } from './rename';
@@ -72,7 +72,8 @@ export class EditWindow {
   private meters = new Map<string, LedMeter>();
   private trackH = 78;
   private scrollToEnd = false;
-  private tileCache = new Map<string, HTMLCanvasElement>();
+  /** Fertige Kacheln: erst Canvas, dann (sobald kodiert) <img>, siehe freezeTile */
+  private tileCache = new Map<string, HTMLElement>();
   private tileFrame: number | null = null;
   /** Clips, die über die Edit-Gruppe mit dem gewählten Clip mitgehen (werden mit markiert) */
   private linkedSel = new Set<string>();
@@ -130,7 +131,11 @@ export class EditWindow {
     this.content.append(rulerRow, this.lanes, this.gridCanvas, this.loopShade, this.cursorLine, this.playhead);
     this.scroller.append(this.content);
     this.el.append(this.scroller);
+    this.scSize = observeSize(this.scroller);
+    this.contentSize = observeSize(this.content);
     this.scroller.addEventListener('scroll', () => {
+      this.scrollL = this.scroller.scrollLeft;
+      this.scrollT = this.scroller.scrollTop;
       this.drawRuler();
       this.drawAutomation();
       this.scheduleTiles();
@@ -741,8 +746,8 @@ export class EditWindow {
       // Mit Clip-id: Duplikate teilen sich sonst Kachel-Canvases, die nur in einem Clip hängen können
       const base = `${c.id}|${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|${clipGainDb(c)}|`;
       const tiles = Math.ceil(w / TILE);
-      const present = new Map<number, HTMLCanvasElement>();
-      for (const cv of wave.querySelectorAll('canvas')) present.set(Number(cv.dataset.tile), cv);
+      const present = new Map<number, HTMLElement>();
+      for (const cv of wave.querySelectorAll<HTMLElement>('[data-tile]')) present.set(Number(cv.dataset.tile), cv);
       for (let i = 0; i < tiles; i++) {
         const x0 = left + i * TILE;
         const tw = Math.min(TILE, w - i * TILE);
@@ -765,12 +770,41 @@ export class EditWindow {
           cv.style.left = `${((i * TILE) / w) * 100}%`;
           cv.style.width = `${(tw / w) * 100}%`;
           this.tileCache.set(key, cv);
+          this.freezeTile(key, cv as HTMLCanvasElement);
         }
         used.add(key);
         wave.append(cv);
       }
     });
     if (full) for (const k of [...this.tileCache.keys()]) if (!used.has(k)) this.tileCache.delete(k);
+  }
+
+  /**
+   * Gezeichnete Kachel gegen ein Bild tauschen. Jede Canvas ist im Browser eine eigene Ebene, die bei
+   * jedem Bild (Playhead, Meter, Zähler) neu übergeben wird: mit 12 Spuren rund ein Drittel der
+   * Bildzeit beim Abspielen. Ein <img> wird dagegen einmal gerastert und bleibt liegen.
+   */
+  private freezeTile(key: string, cv: HTMLCanvasElement): void {
+    if (typeof cv.toBlob !== 'function') return;
+    cv.toBlob((blob) => {
+      if (!blob || this.tileCache.get(key) !== cv) return;
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.src = url;
+      img.decode().then(
+        () => {
+          URL.revokeObjectURL(url);
+          if (this.tileCache.get(key) !== cv) return;
+          img.dataset.tile = cv.dataset.tile;
+          img.style.cssText = cv.style.cssText;
+          img.draggable = false;
+          img.alt = '';
+          this.tileCache.set(key, img);
+          if (cv.isConnected) cv.replaceWith(img);
+        },
+        () => URL.revokeObjectURL(url),
+      );
+    });
   }
 
   private drawTile(c: Clip, buf: AudioBuffer, x0: number, tw: number, w: number, h: number, dpr: number): HTMLCanvasElement {
@@ -1056,20 +1090,23 @@ export class EditWindow {
     const e = this.app.engine;
     const playing = e.playing;
     this.playhead.style.display = playing ? 'block' : 'none';
+    // Nur zwischengespeicherte Größen und Scrollwerte lesen: Der Zähler oben wurde in diesem Bild
+    // schon geschrieben, jede Abfrage von clientWidth/scrollLeft erzwänge sonst ein Layout pro Bild
+    const { w: scW, h: scH } = this.scSize;
     if (playing) {
       const x = Math.max(0, e.position()) * this.px;
       this.playhead.style.transform = `translateX(${headerW() + x}px)`;
       // Seitenweises Mitscrollen ("Page Scroll") wie in klassischen DAWs
-      const viewW = this.scroller.clientWidth - headerW();
-      if (!this.gestureActive && (x > this.scroller.scrollLeft + viewW - 20 || x < this.scroller.scrollLeft)) {
-        this.scroller.scrollLeft = Math.max(0, x - 20);
+      const viewW = scW - headerW();
+      if (!this.gestureActive && (x > this.scrollL + viewW - 20 || x < this.scrollL)) {
+        this.scroller.scrollLeft = this.scrollL = Math.max(0, x - 20);
       }
-      if (x + 200 > this.content.clientWidth - headerW()) this.content.style.width = `${headerW() + x + viewW}px`;
+      if (x + 200 > this.contentSize.w - headerW()) this.content.style.width = `${headerW() + x + viewW}px`;
     }
     if (this.app.automationWriting) this.drawAutomation();
     // Nur die Meter der sichtbaren Spuren zeichnen (bei vielen Spuren liegt der Rest außerhalb)
-    const top = this.scroller.scrollTop - this.trackH;
-    const bottom = this.scroller.scrollTop + this.scroller.clientHeight + this.trackH;
+    const top = this.scrollT - this.trackH;
+    const bottom = this.scrollT + scH + this.trackH;
     for (const row of this.rows) {
       if (row.takes || row.top + row.h < top || row.top > bottom) continue;
       const t = row.track;
@@ -1087,6 +1124,11 @@ export class EditWindow {
   // ---------- Gesten ----------
 
   private gestureActive = false;
+  /** Größen und Scrollstand, ohne Layout abzufragen (für tick) */
+  private scSize: ElementSize;
+  private contentSize: ElementSize;
+  private scrollL = 0;
+  private scrollT = 0;
 
   private installGestures(): void {
     const pointers = new Map<number, { x: number; y: number }>();

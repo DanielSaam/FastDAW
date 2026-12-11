@@ -93,6 +93,11 @@ export class ConsoleLink {
     void listen<ConsoleCmd>('console-cmd', (e) => this.handle(e.payload));
   }
 
+  /** Ist das Konsolenfenster offen (meldet sich regelmäßig)? Dann laufen die Bilder weiter. */
+  get active(): boolean {
+    return this.alive > 0 && performance.now() - this.alive <= ALIVE_MS;
+  }
+
   private handle(c: ConsoleCmd): void {
     const app = this.app;
     if (c.t === 'hello') this.alive = performance.now();

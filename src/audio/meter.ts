@@ -40,3 +40,16 @@ export function readPeak(a: PeakSource): number {
   }
   return peak;
 }
+
+/**
+ * Liegt in den jüngsten ~10 ms noch Signal an (über -80 dBFS)? Liest nur, ohne die Zeitmarke von
+ * readPeak zu verschieben, damit das Meter selbst keine Spitzen verpasst.
+ */
+export function hasSignal(a: PeakSource, threshold = 1e-4): boolean {
+  const fft = a.fftSize;
+  if (scratch.length < fft) scratch = new Float32Array(fft);
+  const buf = scratch.subarray(0, fft);
+  a.getFloatTimeDomainData(buf);
+  for (let i = Math.max(0, fft - 512); i < fft; i++) if (Math.abs(buf[i]) > threshold) return true;
+  return false;
+}

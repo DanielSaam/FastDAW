@@ -44,7 +44,7 @@ import {
 } from '../master';
 import { type LoudnessReadout, formatLufs } from '../loudness';
 import { masterEqResponse } from '../audio/masteringdsp';
-import { Fader, RotaryKnob, VuMeter, formatDb, observeSize } from './controls';
+import { Fader, RotaryKnob, VuMeter, formatDb, observeSize, setText } from './controls';
 import { GrNeedle, PeakRmsMeter } from './master';
 import { isPortrait } from './portrait';
 import { SPEC_TILT, specFreq, spectrumPoints } from '../spectrum';
@@ -886,6 +886,3 @@ function findFactory(name: string): MasterPreset | undefined {
 }
 
 /** Text nur bei Änderung setzen: jedes Setzen kostet sonst pro Bild Stil- und Layout-Arbeit */
-function setText(el: HTMLElement, v: string): void {
-  if (el.textContent !== v) el.textContent = v;
-}

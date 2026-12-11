@@ -36,6 +36,8 @@ function makeProcessor<P>(create: () => Dsp<P>) {
     private last: boolean;
     private idle = true;
     private gr = 0;
+    /** Zuletzt geschickter Wert: unverändert (meist 0, Kompressor aus) nicht erneut schicken */
+    private sent = NaN;
     private count = 0;
     private every = Math.round(sampleRate / 30);
     /** false nach dispose (Nachricht null): process() meldet dann Ende, der Knoten wird freigegeben */
@@ -63,7 +65,7 @@ function makeProcessor<P>(create: () => Dsp<P>) {
         if (!this.idle) {
           this.idle = true;
           this.dsp.reset();
-          if (this.report) this.port.postMessage(0);
+          if (this.report && this.sent !== 0) this.port.postMessage((this.sent = 0));
         }
         return true;
       }
@@ -77,7 +79,8 @@ function makeProcessor<P>(create: () => Dsp<P>) {
         if (this.last || gr > this.gr) this.gr = gr;
         this.count += l.length;
         if (this.count >= this.every) {
-          this.port.postMessage(this.gr);
+          // 12 Spuren schickten sonst ~360 Nachrichten pro Sekunde auf den Hauptthread, auch in Ruhe
+          if (this.gr !== this.sent) this.port.postMessage((this.sent = this.gr));
           this.gr = 0;
           this.count = 0;
         }

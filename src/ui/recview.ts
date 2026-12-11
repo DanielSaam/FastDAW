@@ -2,7 +2,7 @@
 // Daumenbereich. Gedacht für Gesang mit dem Handy in einer Hand.
 import type { App } from '../app';
 import type { Track } from '../model';
-import { VuMeter, LedMeter } from './controls';
+import { VuMeter, LedMeter, setText } from './controls';
 import { popupMenu } from './menu';
 import { shownTracks } from '../model';
 
@@ -164,6 +164,3 @@ export class RecView {
 }
 
 /** Text nur bei Änderung setzen (sonst Stil- und Layout-Arbeit in jedem Bild) */
-function setText(el: HTMLElement, v: string): void {
-  if (el.textContent !== v) el.textContent = v;
-}

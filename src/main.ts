@@ -10,6 +10,8 @@ import { confirmDialog } from './ui/confirm';
 import { installTouchLog } from './ui/touchlog';
 import { RecView } from './ui/recview';
 import { LocalHost, MasteringConsole } from './ui/console';
+import { FrameLoop } from './ui/frameloop';
+import { hasSignal } from './audio/meter';
 import { ConsoleLink, bootConsoleWindow, openConsoleWindow } from './ui/consolelink';
 import { isPortrait, onPortraitChange } from './ui/portrait';
 import { nativeEngine, prepareEngine } from './audio/create';
@@ -85,26 +87,40 @@ async function boot(): Promise<void> {
   // Hoch/quer gedreht: Spurköpfe und Spurhöhen im Edit-Fenster hängen davon ab
   onPortraitChange(() => requestAnimationFrame(() => app.emit(true)));
 
-  // Eine Animationsschleife für Zähler, Playhead und alle Meter
-  let last = performance.now();
-  const loop = (now: number) => {
-    const dt = Math.min(0.1, (now - last) / 1000);
-    last = now;
-    app.autoTick();
-    app.tickLoudness();
-    transport.tick();
-    // Die Mastering-Konsole deckt alles ab: Edit/Mixer darunter nicht zeichnen (Handy-Akku)
-    if (!mastering.isOpen) {
-      if (app.ui.view === 'edit') edit.tick(dt);
-      else if (app.ui.view === 'mix') mix.tick(dt);
-      else rec.tick(dt);
-    }
-    mastering.tick(dt);
-    link?.tick();
-    fx.tick(dt);
-    requestAnimationFrame(loop);
-  };
-  requestAnimationFrame(loop);
+  // Eine Animationsschleife für Zähler, Playhead und alle Meter. Sie schläft, wenn nichts läuft
+  // und niemand bedient (ui/frameloop.ts): spart in Ruhe den größten Teil der Rechenzeit.
+  const e = app.engine;
+  const frames = new FrameLoop(
+    (dt) => {
+      app.autoTick();
+      app.tickLoudness();
+      // Die Mastering-Konsole deckt alles ab (auch die Transportleiste): darunter nichts zeichnen
+      if (!mastering.isOpen) {
+        transport.tick();
+        if (app.ui.view === 'edit') edit.tick(dt);
+        else if (app.ui.view === 'mix') mix.tick(dt);
+        else rec.tick(dt);
+      }
+      mastering.tick(dt);
+      link?.tick();
+      fx.tick(dt);
+    },
+    () =>
+      e.playing ||
+      e.recording ||
+      e.micOpen ||
+      e.measuring ||
+      app.automationWriting ||
+      !!link?.active ||
+      hasSignal(e.masterMeters[0]) ||
+      hasSignal(e.masterMeters[1]),
+  );
+  app.subscribe(() => frames.wake());
+  const wake = () => frames.wake();
+  for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'resize', 'visibilitychange']) window.addEventListener(type, wake, { passive: true, capture: true });
+  // Scrollen (Mixer-Bank, Edit-Fenster) und Drehen des Geräts: Meter der neu sichtbaren Spuren zeichnen
+  document.addEventListener('scroll', wake, { passive: true, capture: true });
+  frames.wake();
 
   // Aufnahmen erst nach dem ersten Bild laden, damit die App sofort bedienbar aussieht. Danach
   // nachsehen, ob eine Aufnahme durch Absturz oder beendeten Tab nicht fertig wurde.

@@ -36,6 +36,18 @@ export function observeSize(el: HTMLElement): ElementSize {
   return size;
 }
 
+/**
+ * Text setzen, nur wenn er sich ändert, und dann den vorhandenen Textknoten ändern: textContent
+ * ersetzt den Knoten (Stil neu berechnen, Knoten ein- und aushängen), bei Zählern und Anzeigen,
+ * die jedes Bild laufen, spürbar mehr Arbeit.
+ */
+export function setText(el: HTMLElement, v: string): void {
+  const n = el.firstChild;
+  if (n && n.nodeType === Node.TEXT_NODE && !n.nextSibling) {
+    if ((n as Text).data !== v) (n as Text).data = v;
+  } else if (el.textContent !== v) el.textContent = v;
+}
+
 export function formatDb(db: number): string {
   if (db <= -100 || db === -Infinity) return '-∞';
   const v = Math.round(db * 10) / 10;

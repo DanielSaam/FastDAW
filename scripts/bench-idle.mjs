@@ -52,17 +52,21 @@ async function run(view, playing) {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send('Emulation.setCPUThrottlingRate', { rate: 6 });
   await cdp.send('Performance.enable');
-  await page.waitForTimeout(1500);
+  // In Ruhe schläft die Bildschleife QUIET_MS (4 s) nach der letzten Änderung (ui/frameloop.ts)
+  await page.waitForTimeout(playing ? 1500 : 5000);
   const get = async () => Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map((m) => [m.name, m.value]));
+  // Bilder pro Sekunde nur beim Abspielen zählen (eine eigene rAF-Schleife hielte die Ruhe wach)
+  if (playing) await page.evaluate(() => { window.__frames = 0; const f = () => { window.__frames++; requestAnimationFrame(f); }; requestAnimationFrame(f); });
   const a = await get();
   await page.waitForTimeout(4000);
   const b = await get();
+  const fps = playing ? ((await page.evaluate(() => window.__frames)) / 4).toFixed(0).padStart(3) : '  -';
   const pct = (k) => (((b[k] - a[k]) / 4) * 100).toFixed(1).padStart(5);
-  console.log(`${view.padEnd(8)} ${playing ? 'Wiedergabe' : 'Ruhe     '} | ${pct('TaskDuration')} % | ${pct('ScriptDuration')} % | ${pct('LayoutDuration')} %`);
+  console.log(`${view.padEnd(8)} ${playing ? 'Wiedergabe' : 'Ruhe     '} | ${pct('TaskDuration')} % | ${pct('ScriptDuration')} % | ${pct('LayoutDuration')} % | ${fps}`);
   await page.close();
 }
 
 console.log(`Chromium ${browser.version()}, 6x CPU-Drossel`);
-console.log('Ansicht  Zustand    | gesamt  | Skript  | Layout');
+console.log('Ansicht  Zustand    | gesamt  | Skript  | Layout  | Bilder/s');
 for (const playing of [false, true]) for (const view of ['edit', 'mix', 'console']) await run(view, playing);
 await browser.close();
