@@ -2,6 +2,8 @@
 // denselben Stimmen wie die Clips (synth.ts), damit Spielen und Abspielen gleich klingen.
 // Nachrichten: { inst, sample? } stellt das Instrument ein, { on: p, v } / { off: p } spielen,
 // { panic: true } beendet alles, { bpm } setzt das Tempo (Arpeggiator, Sync).
+// { on, v, hold } spielt eine Taste, die schon losgelassen ist: nach hold Sekunden gerechnetem
+// Audio kommt das Loslassen von selbst (erster Anschlag, während der Worklet noch lud).
 // Der große Synth (KOLOSS) ist eine eigene Engine mit Stimmen, Arpeggiator und Effekten; er
 // rechnet stereo. Die kleinen Instrumente rechnen mono (auf beide Kanäle kopiert).
 import { type Instrument, isKoloss } from './instrument';
@@ -22,6 +24,8 @@ interface Msg {
   on?: number;
   v?: number;
   off?: number;
+  /** Mit on: nach so vielen Sekunden Audio selbst loslassen */
+  hold?: number;
   panic?: boolean;
   bpm?: number;
 }
@@ -43,6 +47,8 @@ class LiveSynthProcessor extends AudioWorkletProcessor {
   /** Rechenlast: Millisekunden im process() je Messfenster (Date.now, gemittelt über viele Aufrufe) */
   private loadMs = 0;
   private loadFrames = 0;
+  /** Selbst loszulassende Tasten: [Taste, verbleibende Samples] */
+  private holds: [number, number][] = [];
 
   constructor() {
     super();
@@ -70,7 +76,14 @@ class LiveSynthProcessor extends AudioWorkletProcessor {
         this.koloss = null;
       }
     }
+    // Neuer Anschlag oder Loslassen derselben Taste: ein geplantes Loslassen entfällt
+    if (m.on !== undefined || m.off !== undefined) {
+      const p = m.on ?? m.off;
+      this.holds = this.holds.filter((h) => h[0] !== p);
+    }
+    if (m.on !== undefined && m.hold !== undefined) this.holds.push([m.on, Math.max(1, m.hold * sampleRate)]);
     if (m.panic) {
+      this.holds = [];
       for (const v of this.voices) v.voice.release();
       this.held = [];
       this.koloss?.allOff();
@@ -129,6 +142,10 @@ class LiveSynthProcessor extends AudioWorkletProcessor {
   process(_in: Float32Array[][], outputs: Float32Array[][]): boolean {
     const out = outputs[0][0];
     if (!out) return true;
+    if (this.holds.length) {
+      for (const h of this.holds) h[1] -= out.length;
+      for (const h of this.holds) if (h[1] <= 0) this.handle({ off: h[0] });
+    }
     if (this.koloss) return this.processKoloss(outputs[0]);
     if (!this.voices.length) return true;
     if (this.buf.length !== out.length) this.buf = new Float32Array(out.length);

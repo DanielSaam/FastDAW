@@ -102,3 +102,50 @@ for (const [w, h] of [
     expect(head.y).toBeGreaterThan(h * 0.15);
   });
 }
+
+// Ganz kurzer erster Anschlag: der Worklet lädt noch, das Loslassen darf trotzdem nicht verloren gehen
+test('Kurz angetippte Taste klingt nicht endlos weiter', async ({ daw, page }) => {
+  page.on('console', (m) => console.log('CONSOLE', m.type(), m.text()));
+  page.on('pageerror', (e) => console.log('PAGEERR', e.message));
+  await daw.ready();
+  await openSheet(page, daw);
+  const level = () =>
+    page.evaluate(() => {
+      const d = new Float32Array(4096);
+      let m = 0;
+      for (const a of window.fastdaw.engine.masterMeters) {
+        a.getFloatTimeDomainData(d);
+        for (const v of d) m = Math.max(m, Math.abs(v));
+      }
+      return m;
+    });
+  const key = page.locator('.inst-keys .ik-w').nth(3);
+  await key.dispatchEvent('pointerdown', { pointerId: 9, bubbles: true });
+  await key.dispatchEvent('pointerup', { pointerId: 9, bubbles: true });
+  await page.waitForTimeout(1500);
+  console.log('DIAG0', await page.evaluate(async () => {
+    const live = (window.fastdaw as unknown as { live: { slots: Map<string, { node: AudioWorkletNode; dest: AudioNode }> } }).live;
+    const out: string[] = [`slots ${live.slots.size}`];
+    for (const [, sl] of live.slots) {
+      const n = sl.node;
+      n.onprocessorerror = (e) => console.log('PROCERR', String(e));
+      const an = new AnalyserNode(n.context, { fftSize: 4096 });
+      n.connect(an);
+      const d = new Float32Array(4096);
+      for (let k = 0; k < 10; k++) {
+        await new Promise((r) => setTimeout(r, 100));
+        an.getFloatTimeDomainData(d);
+        out.push(d.reduce((m, v) => Math.max(m, Math.abs(v)), 0).toFixed(5));
+      }
+      out.push(`dest ${sl.dest.constructor.name} ${sl.dest.numberOfOutputs}`);
+    }
+    return out.join(' ');
+  }));
+  await key.dispatchEvent('pointerdown', { pointerId: 9, bubbles: true });
+  await page.waitForTimeout(400);
+  console.log('DIAG2', await level());
+  await key.dispatchEvent('pointerup', { pointerId: 9, bubbles: true });
+  await expect.poll(level, { timeout: 5000 }).toBeGreaterThan(0.001);
+  // STRAHL: Release und Echo/Hall sind nach ein paar Sekunden durch
+  await expect.poll(level, { timeout: 12000 }).toBeLessThan(1e-4);
+});

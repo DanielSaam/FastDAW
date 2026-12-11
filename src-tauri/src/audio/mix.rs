@@ -8,6 +8,7 @@ use super::color::Delay;
 use super::conv::Convolver;
 use super::fxdsp::FxParams;
 use super::instr::Instrument;
+use super::koloss::{KolossLive, KolossParams};
 use super::rack::Rack;
 use super::strip::{StripDsp, StripSettings};
 
@@ -221,6 +222,8 @@ pub struct TrackMix {
     pub direct: bool,
     /// Instrument-Plugin (VST3/CLAP): erzeugt den Klang der Spur aus Noten statt aus Clips
     pub inst: Option<Box<Instrument>>,
+    /// Eingebauter KOLOSS: live gespielte Tasten (die Clips sind schon gerechnet und spielen normal)
+    pub koloss: Option<Box<KolossLive>>,
 }
 
 impl TrackMix {
@@ -252,7 +255,14 @@ impl TrackMix {
             pdc: None,
             direct: false,
             inst: None,
+            koloss: None,
         }
+    }
+
+    /// Eingebauter KOLOSS für das Live-Spiel
+    pub fn with_koloss(mut self, k: Option<KolossLive>) -> Self {
+        self.koloss = k.map(Box::new);
+        self
     }
 
     /// Instrument-Plugin statt Clips
@@ -365,6 +375,17 @@ impl Mix {
                     }
                 }
             }
+            // KOLOSS: klingende Stimmen und Effekt-Ausklang laufen im neuen Mix weiter
+            if let Some(k) = &mut t.koloss {
+                if let Some(ok) = old
+                    .tracks
+                    .iter_mut()
+                    .find(|o| Arc::ptr_eq(&o.params, &t.params))
+                    .and_then(|o| o.koloss.as_mut())
+                {
+                    k.inherit(ok);
+                }
+            }
             if let Some(o) = old.tracks.iter_mut().find(|o| Arc::ptr_eq(&o.params, &t.params) && o.stereo == t.stereo) {
                 t.cur = o.cur;
                 t.send_cur = o.send_cur;
@@ -388,8 +409,21 @@ impl Mix {
 
     /// Live gespielte Taste an das Instrument einer Spur (vel 0 = loslassen)
     pub fn note(&mut self, key: u32, pitch: u8, vel: u8) {
-        if let Some(i) = self.tracks.iter_mut().find(|t| t.params.key == key).and_then(|t| t.inst.as_mut()) {
+        let Some(t) = self.tracks.iter_mut().find(|t| t.params.key == key) else {
+            return;
+        };
+        if let Some(i) = t.inst.as_mut() {
             i.seq.live(pitch, vel);
+        } else if let Some(k) = t.koloss.as_mut() {
+            k.note(pitch, vel);
+        }
+    }
+
+    /// Neue KOLOSS-Einstellungen einer Spur; gibt die alten zum Entsorgen zurück
+    pub fn set_koloss(&mut self, key: u32, p: Box<KolossParams>, bpm: f64) -> Option<Box<KolossParams>> {
+        match self.tracks.iter_mut().find(|t| t.params.key == key).and_then(|t| t.koloss.as_mut()) {
+            Some(k) => Some(k.set(p, bpm)),
+            None => Some(p),
         }
     }
 
@@ -487,6 +521,7 @@ impl Mix {
             // Instrumente rechnen immer (live gespielte Tasten, Ausklang nach dem Stoppen)
             let feeding = live
                 || t.inst.is_some()
+                || t.koloss.as_ref().is_some_and(|k| k.sounding())
                 || match (t.bus_in, t.ret) {
                     (Some(j), _) => self.bus_fed[j],
                     (None, Some(_)) => (playing || any_live) && p.active.load(Ordering::Relaxed),
@@ -562,6 +597,10 @@ impl Mix {
                         }
                     }
                 }
+            }
+            // KOLOSS live: zu den Clips dazu
+            if let Some(k) = t.koloss.as_mut().filter(|k| k.sounding()) {
+                k.add_to(sl, sr, n, t.stereo);
             }
             // EQ und Kompressor vor dem Fader (rechnen nur, wenn sie wirken oder überblenden)
             t.strip.reduction = 0.0;
@@ -1128,5 +1167,61 @@ mod tests {
         let want = std::f32::consts::FRAC_1_SQRT_2 + 1.0;
         assert!((l[20] - want).abs() < 1e-5, "{}", l[20]);
         assert!((rr[20] - want).abs() < 1e-5, "{}", rr[20]);
+    }
+
+    fn koloss_track(key: u32) -> (Arc<TrackParams>, TrackMix) {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/koloss.json");
+        let f: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let c = f["cases"].as_array().unwrap().iter().find(|c| c["name"] == "STRAHL").unwrap();
+        let params: KolossParams = serde_json::from_value(c["params"].clone()).unwrap();
+        let spec = crate::audio::koloss::KolossSpec { params, bpm: 120.0 };
+        let p = Arc::new(TrackParams::new(1.0, 0.0, key));
+        let t = TrackMix::new(p.clone(), true, vec![], 48_000.0, StripSettings::default(), no_rack())
+            .with_koloss(Some(KolossLive::new(&spec, 48_000.0, MAX_BLOCK)));
+        (p, t)
+    }
+
+    /// KOLOSS spielt live gespielte Tasten auch im Stillstand, ein neu gebauter Mix spielt nahtlos weiter
+    #[test]
+    fn koloss_plays_live_keys_and_survives_rebuild() {
+        let (pa, a) = koloss_track(1);
+        let (_pb, b) = koloss_track(1);
+        let mut ma = Mix::new(vec![a]);
+        let mut mb = Mix::new(vec![b]);
+        let (mut l, mut r) = (vec![0.0; 256], vec![0.0; 256]);
+        let (mut l2, mut r2) = (vec![0.0; 256], vec![0.0; 256]);
+        ma.render(0, 256, false, None, &mut l, &mut r);
+        assert!(l.iter().chain(&r).all(|v| *v == 0.0), "ohne Taste still");
+        ma.note(1, 60, 100);
+        mb.note(1, 60, 100);
+        let mut peak = 0f32;
+        for k in 0..40 {
+            if k == 10 {
+                // Neuer Mix (z. B. Clip verschoben): gleiche Spur, frischer KOLOSS
+                let t = TrackMix::new(pa.clone(), true, vec![], 48_000.0, StripSettings::default(), no_rack());
+                let (_, fresh) = koloss_track(1);
+                let mut m = Mix::new(vec![t.with_koloss(fresh.koloss.map(|b| *b))]);
+                m.inherit(&mut ma);
+                ma = m;
+            }
+            if k == 20 {
+                ma.note(1, 60, 0);
+                mb.note(1, 60, 0);
+            }
+            for v in [&mut l, &mut r, &mut l2, &mut r2] {
+                v.fill(0.0);
+            }
+            ma.render(0, 256, false, None, &mut l, &mut r);
+            mb.render(0, 256, false, None, &mut l2, &mut r2);
+            assert_eq!(l, l2, "Block {k}");
+            assert_eq!(r, r2, "Block {k}");
+            peak = l.iter().chain(&r).fold(peak, |m, v| m.max(v.abs()));
+        }
+        assert!(peak > 0.01, "klingt: {peak}");
+        // Nach dem Loslassen klingt er aus und ruht dann
+        for _ in 0..2000 {
+            ma.render(0, 256, false, None, &mut l, &mut r);
+        }
+        assert!(!ma.tracks[0].koloss.as_ref().unwrap().sounding());
     }
 }

@@ -4,6 +4,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core';
 import type { NativeStrip } from './strip';
 import type { FxUnit } from '../../fx/types';
 import type { MasterBus } from '../../master';
+import type { KolossParams } from '../../midi/koloss/params';
 
 /** Läuft die Oberfläche in der Desktop-App (Tauri)? */
 export function isDesktop(): boolean {
@@ -148,6 +149,14 @@ export interface TrackSpec extends Levels {
   inst?: FxUnit[];
   /** Noten der MIDI-Clips auf der Zeitleiste (s), nur mit Instrument-Plugin */
   notes?: { t: number; d: number; p: number; v: number }[];
+  /** Eingebauter KOLOSS: spielt live gespielte Tasten (die Clips kommen vorab gerechnet) */
+  koloss?: KolossSpec;
+}
+
+/** KOLOSS einer Spur für die Engine */
+export interface KolossSpec {
+  params: KolossParams;
+  bpm: number;
 }
 
 /** AUX-Return: wie eine Stereo-Spur ohne Clips und ohne Kanalzug, Eingang = Sends */
@@ -224,6 +233,7 @@ export const native = {
   pluginEditor: (key: string, title: string) => invoke<void>('engine_plugin_editor', { key, title }),
   /** Live gespielte Taste an das Instrument-Plugin einer Spur (vel 0 = loslassen) */
   note: (id: string, pitch: number, vel: number) => invoke<void>('engine_note', { id, pitch, vel }),
+  koloss: (id: string, koloss: KolossSpec) => invoke<void>('engine_koloss', { id, koloss }),
 };
 
 /** Auftrag zum Offline-Rendern (src-tauri/src/audio/offline.rs) */
