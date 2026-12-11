@@ -18,6 +18,7 @@ import { MIX_SECTIONS, MIX_SECTION_LABEL, type MixSection, type MixView, abbrevi
 import { popupMenu } from './menu';
 import { trace } from './touchlog';
 import { isPortrait } from './portrait';
+import { monitorTag } from '../monitoring';
 
 /** So viele Zeichen passen in den schmalen Scribble-Strip */
 const NARROW_NAME = 6;
@@ -471,7 +472,10 @@ export class MixWindow {
       s.name.textContent = narrow ? abbreviateName(t.name, NARROW_NAME) : t.name;
       s.name.title = t.name;
       // Stereo-Kanalzug: Eingang 1-2 wie an der Konsole, Pan-Regler ist dann die Balance
-      s.input.innerHTML = `<span>IN</span> ${bus ? 'BUS' : t.stereo ? 'MIC 1-2' : 'MIC 1'}`;
+      // Mithören: an der scharfen Spur steht der Modus im Eingangsfeld (antippen schaltet um)
+      const mon = t.armed && !bus ? monitorTag(this.app.engine.monitorMode) : '';
+      s.input.innerHTML = `<span>IN</span> ${bus ? 'BUS' : t.stereo ? 'MIC 1-2' : 'MIC 1'}${mon}`;
+      s.input.classList.toggle('io-armed', t.armed && !bus);
       s.el.classList.toggle('strip-stereo', t.stereo);
       s.vu.setStereo(t.stereo && !bus);
       s.knob.setLabel(t.stereo ? 'BAL' : 'PAN');
@@ -546,6 +550,10 @@ export class MixWindow {
       <div class="io-label io-in"><span>IN</span> MIC 1</div>
       <div class="io-label io-out"><span>OUT</span> MAIN</div>`;
     const input = el.querySelector<HTMLElement>('.io-in')!;
+    input.title = 'Eingang. An der scharfen Spur: Mithören an/aus (Alt+I)';
+    input.onclick = () => {
+      if (strip.track.armed && !app.engine.recording) app.toggleMonitor();
+    };
     const output = el.querySelector<HTMLElement>('.io-out')!;
     // Gruppenbuchstabe wie ein Etikett auf dem Farbstreifen (kostet keine Höhe)
     const grp = document.createElement('button');

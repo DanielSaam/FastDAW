@@ -127,6 +127,8 @@ export interface Levels {
   pre: [boolean, boolean];
   /** Nur Returns: bekommt Signal (sonst klingt das Rack nur aus) */
   active: boolean;
+  /** Mithören über den Kanalzug (MONITOR_CODE), nur die scharfe Spur */
+  monitor: number;
 }
 
 export interface TrackSpec extends Levels {
@@ -190,7 +192,15 @@ export const native = {
   scope: (on: boolean) => invoke<void>('engine_scope', { on }),
   openMic: (channels: 1 | 2) => invoke<number>('engine_open_mic', { channels }),
   closeMic: () => invoke<void>('engine_close_mic'),
-  recStart: (from: number, loop: { start: number; end: number } | null) => invoke<void>('engine_rec_start', { from, loopStart: loop?.start ?? null, loopEnd: loop?.end ?? null }),
+  /** punch: Aufnahmebereich für Auto Input (end Infinity = bis zum Stopp) */
+  recStart: (from: number, loop: { start: number; end: number } | null, punch: { start: number; end: number }) =>
+    invoke<void>('engine_rec_start', {
+      from,
+      loopStart: loop?.start ?? null,
+      loopEnd: loop?.end ?? null,
+      punchStart: punch.start,
+      punchEnd: Number.isFinite(punch.end) ? punch.end : null,
+    }),
   recPosition: () => invoke<number | null>('engine_rec_position'),
   recStop: () => invoke<ArrayBuffer>('engine_rec_stop'),
   /** Gefundene Plugins; rescan = Ordner neu durchsuchen, force = auch unveränderte Dateien neu öffnen */
