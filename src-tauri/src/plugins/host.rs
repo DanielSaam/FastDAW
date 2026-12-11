@@ -20,6 +20,8 @@ pub struct PluginHost {
     /// Module, deren Plugin nicht lädt (Datei fehlt auf diesem Rechner, Absturz beim Start ...)
     errors: HashMap<String, String>,
     graveyard: VecDeque<(String, Vec<u8>)>,
+    /// Eigene Instanzen für Export/Bounce (Offline-Modus), unabhängig von der Wiedergabe
+    offline: bool,
 }
 
 pub fn key(owner: &str, unit: &str) -> String {
@@ -31,6 +33,14 @@ pub fn b64(data: &[u8]) -> String {
 }
 
 impl PluginHost {
+    /// Für Export/Bounce: lädt jedes Plugin neu, mit dem Zustand aus dem Projekt
+    pub fn offline() -> Self {
+        Self {
+            offline: true,
+            ..Self::default()
+        }
+    }
+
     /// Instanzen an die Module eines Racks hängen (fehlende laden)
     pub fn attach(&mut self, owner: &str, units: &mut [FxUnitSpec], sr: f64) {
         for u in units.iter_mut() {
@@ -48,7 +58,7 @@ impl PluginHost {
                 Some(i) => self.graveyard.remove(i).map(|(_, s)| s),
                 None => r.state.as_deref().and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok()),
             };
-            match Plugin::create(k.clone(), r.clone(), state, sr) {
+            match Plugin::create(k.clone(), r.clone(), state, sr, self.offline) {
                 Ok(p) => {
                     u.plug = Some(p.clone());
                     self.live.insert(k, p);

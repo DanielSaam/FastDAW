@@ -177,6 +177,9 @@ export const native = {
     for (let c = 0; c < ch; c++) data.set(buf.getChannelData(c), c * buf.length);
     return invoke<void>('engine_upload', new Uint8Array(data.buffer), { headers: { 'x-id': id, 'x-channels': String(ch) } });
   },
+  /** Rohdaten in die Engine laden (Kanäle hintereinander, f32), z. B. Automationstabellen */
+  uploadRaw: (id: string, channels: number, data: Float32Array) =>
+    invoke<void>('engine_upload', new Uint8Array(data.buffer, data.byteOffset, data.byteLength), { headers: { 'x-id': id, 'x-channels': String(channels) } }),
   buffers: () => invoke<string[]>('engine_buffers'),
   dropBuffers: (keep: string[]) => invoke<void>('engine_drop_buffers', { keep }),
   mix: (spec: MixSpec) => invoke<void>('engine_mix', { spec }),
@@ -207,9 +210,39 @@ export const native = {
   plugins: (rescan = false, force = false) => invoke<PluginScan>('plugins_list', { rescan, force }),
   /** Zustände der Plugins (Base64), Schlüssel "Rack-ID/Modul-ID"; all = false: nur verstellte */
   pluginStates: (all = false) => invoke<Record<string, string>>('engine_plugin_states', { all }),
+  /** Export / Bounce offline rendern (Antwort siehe parseRender) */
+  render: (spec: RenderSpec) => invoke<ArrayBuffer>('engine_render', { spec }),
+  /** Fortschritt des laufenden Renderns 0 … 1, null = keins */
+  renderProgress: () => invoke<number | null>('engine_render_progress'),
   /** Oberfläche eines Plugins in eigenem Fenster */
   pluginEditor: (key: string, title: string) => invoke<void>('engine_plugin_editor', { key, title }),
 };
+
+/** Auftrag zum Offline-Rendern (src-tauri/src/audio/offline.rs) */
+export interface RenderSpec {
+  mix: MixSpec;
+  /** Master-Sektion (Export); null = ohne (Bounce in Place) */
+  master: MasterSpec | null;
+  /** Zeitleisten-Position des ersten Samples (s) */
+  start: number;
+  /** Länge (s) */
+  length: number;
+  /** Kanal-ID → hochgeladene Automationstabelle (4 Kanäle: Pegel, Pan, Send A, Send B; ein Wert je AUTO_STEP) */
+  auto: Record<string, string>;
+  /** Bounce vor dem Fader */
+  direct: boolean;
+  bpm: number;
+}
+
+/** Abstand der Automationswerte in Samples (offline.rs AUTO_STEP) */
+export const AUTO_STEP = 256;
+
+/** Antwort von engine_render: Samplerate (f64), dann links und rechts (f32) */
+export function parseRender(raw: ArrayBuffer): { sampleRate: number; channels: [Float32Array, Float32Array] } {
+  const sampleRate = new DataView(raw).getFloat64(0, true);
+  const frames = Math.floor((raw.byteLength - 8) / 8);
+  return { sampleRate, channels: [new Float32Array(raw.slice(8, 8 + frames * 4)), new Float32Array(raw.slice(8 + frames * 4, 8 + frames * 8))] };
+}
 
 /** Antwort von engine_rec_stop zerlegen: Kopf (Kanäle, Überläufe, Start in s), dann Kanäle als f32 */
 export function parseTake(raw: ArrayBuffer): { channels: Float32Array[]; start: number; overflows: number } | null {

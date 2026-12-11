@@ -533,6 +533,12 @@ impl Insert {
         (self.active, false)
     }
 
+    /// Sofort im Zielzustand (Export: kein Einblenden am Anfang)
+    fn snap(&mut self) {
+        self.wet = if self.on { 1.0 } else { 0.0 };
+        self.active = self.on;
+    }
+
     /// Mischt Effekt (y) und Durchgang (x) in y
     fn mix(&mut self, x: &[f32], y: &mut [f32], k: f64) {
         let target = if self.on { 1.0 } else { 0.0 };
@@ -632,6 +638,14 @@ impl Master {
         self.width_in.set(s.width.on);
         self.limit_in.set(s.limiter.on);
         self.mono_in.set(s.mono);
+    }
+
+    /// Einstellungen ohne Überblenden übernehmen (Offline-Rendern beginnt im Zielzustand)
+    pub fn snap(&mut self) {
+        for i in [&mut self.comp_in, &mut self.width_in, &mut self.limit_in, &mut self.mono_in] {
+            i.snap();
+        }
+        self.cmp = if self.settings.compare.is_some() { 1.0 } else { 0.0 };
     }
 
     /// Fertige Lautheits-Messblöcke: which 0 = hinter dem Limiter, 1 = Eingang

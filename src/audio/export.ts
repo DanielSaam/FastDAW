@@ -161,7 +161,7 @@ export function tailLength(chans: readonly Float32Array[], keep: number, silent 
 }
 
 /** Ergebnis eines Bounce verdichten: Mono, wenn beide Seiten gleich sind, Stille am Ende weg. */
-function compact(buf: AudioBuffer, keep: number): AudioBuffer {
+export function compact(buf: AudioBuffer, keep: number): AudioBuffer {
   let chans = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
   if (isDualMono(chans)) chans = chans.slice(0, 1);
   const length = tailLength(chans, keep);

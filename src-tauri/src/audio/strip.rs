@@ -354,6 +354,12 @@ impl StripDsp {
         }
     }
 
+    /// Kompressor ohne Vorgeschichte im Zielzustand (Export: die Aufholverstärkung gleitet sonst im
+    /// ersten Block von 1 aus, im Browser-Export beginnt sie gleich am Ziel)
+    pub fn snap(&mut self) {
+        self.comp.reset();
+    }
+
     /// Ein Block an Ort und Stelle; r = None bei Mono-Spuren
     pub fn process(&mut self, l: &mut [f32], mut r: Option<&mut [f32]>, n: usize) {
         let mut done = 0;

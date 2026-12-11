@@ -887,7 +887,7 @@ impl<'a> Routing<'a> {
 
 impl TrackParams {
     /// Pegel, Sends und PRE aus der Oberfläche übernehmen
-    fn store_levels(&self, gain: f32, pan: f32, bus: f32, sends: [f32; AUX_COUNT], pre: [bool; AUX_COUNT], active: bool) {
+    pub(super) fn store_levels(&self, gain: f32, pan: f32, bus: f32, sends: [f32; AUX_COUNT], pre: [bool; AUX_COUNT], active: bool) {
         self.gain.store(gain);
         self.pan.store(pan);
         self.bus.store(bus);
@@ -1136,6 +1136,54 @@ fn buffer_for(want: Option<u32>, range: SupportedBufferSize) -> cpal::BufferSize
         (Some(n), SupportedBufferSize::Unknown) => cpal::BufferSize::Fixed(n),
         _ => cpal::BufferSize::Default,
     }
+}
+
+/// Kanäle eines Mixes bauen (Spuren, Routing-Ordner, Returns in Rechen-Reihenfolge) samt
+/// Laufzeitausgleich. params: Live-Werte je Kanal, rack: FX-Rack je Kanal. Liefert die Kanäle und
+/// die längste Laufzeit (Samples). Live-Mix und Offline-Rendern bauen gleich.
+pub(super) fn build_tracks(
+    spec: &MixSpec,
+    buffers: &HashMap<String, Arc<AudioBuf>>,
+    sr: f64,
+    mut params: impl FnMut(&TrackSpec) -> Arc<TrackParams>,
+    mut rack: impl FnMut(&str, &[FxUnitSpec]) -> Rack,
+) -> (Vec<TrackMix>, i64) {
+    let routing = Routing::new(&spec.tracks);
+    let frames = |s: f64| (s * sr).round() as i64;
+    let mut tracks = vec![];
+    let returns = spec.returns.iter().enumerate().map(|(j, t)| (t, Some(j)));
+    let ordered = routing.order.iter().map(|&i| (&spec.tracks[i], None));
+    for (t, ret) in ordered.chain(returns) {
+        let p = params(t);
+        let clips = t
+            .clips
+            .iter()
+            .filter_map(|c| {
+                let buf = buffers.get(&c.buffer)?.clone();
+                Some(ClipPlay {
+                    buf,
+                    start: frames(c.start),
+                    offset: frames(c.offset),
+                    len: frames(c.duration),
+                    gain: c.gain,
+                    fade_in: frames(c.fade_in),
+                    fade_out: frames(c.fade_out),
+                    in_shape: FadeShape::parse(&c.in_shape),
+                    out_shape: FadeShape::parse(&c.out_shape),
+                })
+            })
+            .collect();
+        let r = Box::new(rack(&t.id, &t.fx));
+        let tm = TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), r);
+        tracks.push(match ret {
+            // Returns: kein Laufzeitausgleich (wie im Browser)
+            Some(j) => tm.into_return(j),
+            // Routing-Ordner: kein eigener Ausgleich, den tragen ihre Spuren
+            None if t.folder => tm.into_bus(routing.bus[&t.id]).routed_to(routing.out(t)),
+            None => tm.with_pdc(routing.max - routing.path(t)).routed_to(routing.out(t)),
+        });
+    }
+    (tracks, routing.max as i64)
 }
 
 impl Engine {
@@ -1478,8 +1526,9 @@ impl Engine {
     }
 
     pub fn upload(&mut self, id: String, channels: usize, data: &[u8]) -> Result<(), String> {
-        if channels == 0 || channels > 2 {
-            return Err("1 oder 2 Kanäle".into());
+        // 1 oder 2 für Aufnahmen, 4 für Automationstabellen (offline.rs)
+        if channels == 0 || channels > 4 {
+            return Err("1 bis 4 Kanäle".into());
         }
         let samples: Vec<f32> = data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
         let frames = samples.len() / channels;
@@ -1504,60 +1553,37 @@ impl Engine {
         for t in spec.tracks.iter_mut().chain(spec.returns.iter_mut()) {
             self.plugins.attach(&t.id, &mut t.fx, sr);
         }
-        let routing = Routing::new(&spec.tracks);
-        let frames = |s: f64| (s * sr).round() as i64;
-        let mut tracks = vec![];
         let mut ids = std::collections::HashSet::new();
-        let returns = spec.returns.iter().enumerate().map(|(j, t)| (t, Some(j)));
-        let ordered = routing.order.iter().map(|&i| (&spec.tracks[i], None));
-        for (t, ret) in ordered.chain(returns) {
-            ids.insert(t.id.clone());
-            let key = &mut self.next_key;
-            let p = self
-                .params
-                .entry(t.id.clone())
-                .or_insert_with(|| {
-                    *key += 1;
-                    Arc::new(TrackParams::new(t.gain, t.pan, *key))
-                })
-                .clone();
-            p.store_levels(t.gain, t.pan, t.bus, t.sends, t.pre, t.active);
-            p.monitor.store(t.monitor.min(MON_INPUT), Ordering::Relaxed);
-            let clips = t
-                .clips
-                .iter()
-                .filter_map(|c| {
-                    let buf = self.buffers.get(&c.buffer)?.clone();
-                    Some(ClipPlay {
-                        buf,
-                        start: frames(c.start),
-                        offset: frames(c.offset),
-                        len: frames(c.duration),
-                        gain: c.gain,
-                        fade_in: frames(c.fade_in),
-                        fade_out: frames(c.fade_out),
-                        in_shape: FadeShape::parse(&c.in_shape),
-                        out_shape: FadeShape::parse(&c.out_shape),
+        let params = &mut self.params;
+        let key = &mut self.next_key;
+        let fx_meters = &mut self.fx_meters;
+        let (tracks, latency) = build_tracks(
+            &spec,
+            &self.buffers,
+            sr,
+            |t| {
+                ids.insert(t.id.clone());
+                let p = params
+                    .entry(t.id.clone())
+                    .or_insert_with(|| {
+                        *key += 1;
+                        Arc::new(TrackParams::new(t.gain, t.pan, *key))
                     })
-                })
-                .collect();
-            let meters = self.fx_meters.entry(t.id.clone()).or_default();
-            meters.retain(|k, _| t.fx.iter().any(|u| u.key() == *k));
-            let rack = Box::new(Rack::new(&t.fx, sr, meters));
-            let tm = TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), rack);
-            tracks.push(match ret {
-                // Returns: kein Laufzeitausgleich (wie im Browser)
-                Some(j) => tm.into_return(j),
-                // Routing-Ordner: kein eigener Ausgleich, den tragen ihre Spuren
-                None if t.folder => tm.into_bus(routing.bus[&t.id]).routed_to(routing.out(t)),
-                None => tm.with_pdc(routing.max - routing.path(t)).routed_to(routing.out(t)),
-            });
-        }
+                    .clone();
+                p.store_levels(t.gain, t.pan, t.bus, t.sends, t.pre, t.active);
+                p.monitor.store(t.monitor.min(MON_INPUT), Ordering::Relaxed);
+                p
+            },
+            |id, units| {
+                let meters = fx_meters.entry(id.to_string()).or_default();
+                meters.retain(|k, _| units.iter().any(|u| u.key() == *k));
+                Rack::new(units, sr, meters)
+            },
+        );
         self.params.retain(|k, _| ids.contains(k));
         self.fx_meters.retain(|k, _| ids.contains(k));
         self.update_monitor();
         self.shared.master_gain.store(spec.master_gain);
-        let latency = routing.max as i64;
         self.last_mix = Some(spec);
         let mut mix = Mix::new(tracks);
         mix.latency = latency;
@@ -1647,6 +1673,12 @@ impl Engine {
         if let Some(m) = self.master.clone() {
             self.set_master(m);
         }
+    }
+
+    /// Export/Bounce vorbereiten: eigener Mix samt Plugins, gerendert wird außerhalb der Engine
+    pub fn prepare_render(&mut self, spec: super::offline::RenderSpec) -> Result<super::offline::OfflineJob, String> {
+        let sr = self.sr();
+        super::offline::OfflineJob::new(spec, &mut self.buffers, sr)
     }
 
     /// Spektrum-Samples mitschicken (Mastering-Konsole offen)

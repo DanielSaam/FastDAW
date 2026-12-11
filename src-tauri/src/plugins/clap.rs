@@ -21,6 +21,7 @@ use clap_sys::ext::latency::*;
 use clap_sys::ext::log::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::posix_fd_support::*;
+use clap_sys::ext::render::{clap_plugin_render, CLAP_EXT_RENDER, CLAP_RENDER_OFFLINE};
 use clap_sys::ext::state::*;
 use clap_sys::ext::thread_check::*;
 use clap_sys::ext::timer_support::*;
@@ -567,6 +568,16 @@ impl ClapPlugin {
 }
 
 impl Backend for ClapPlugin {
+    fn set_offline(&self) {
+        unsafe {
+            let p = &*self.plugin;
+            let ext = p.get_extension.map_or(ptr::null(), |g| g(self.plugin, CLAP_EXT_RENDER.as_ptr())) as *const clap_plugin_render;
+            if let Some(set) = ext.as_ref().and_then(|r| r.set) {
+                set(self.plugin, CLAP_RENDER_OFFLINE);
+            }
+        }
+    }
+
     fn activate(&self, sr: f64, max_block: u32) -> Result<(), String> {
         let mut active = self.active.lock().map_err(|_| "gesperrt")?;
         if *active {
