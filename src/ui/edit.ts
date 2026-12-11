@@ -320,7 +320,7 @@ export class EditWindow {
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
         </div>
         <div class="th-btns">
-          <button class="mini rec ${t.armed ? 'on' : ''}" data-act="rec">R</button>
+          <button class="mini rec ${t.armed ? 'on' : ''} ${t.armed && this.app.engine.monitorMode !== 'off' ? 'mon' : ''}" data-act="rec" title="${t.armed && this.app.engine.monitorMode !== 'off' ? 'Scharf, Mithören an (Alt+I)' : 'Aufnahme scharf schalten'}">R</button>
           <button class="mini solo ${t.solo ? 'on' : ''}" data-act="solo">S</button>
           <button class="mini mute ${muted ? 'on' : ''}" data-act="mute">M</button>
           <button class="mini fx ${activeUnits(t.fx) ? 'on' : ''}" data-act="fx" title="FX-Rack">FX</button>

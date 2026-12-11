@@ -29,7 +29,7 @@ use super::mastering::LOUD_FIELDS;
 
 /// Höchstens so viele Spektrum-Samples je Abruf
 const SCOPE_MAX: usize = 4096;
-use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, AUX_COUNT, MAX_BLOCK};
+use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, LiveInput, Meter, Mix, TrackMix, TrackParams, AUX_COUNT, MAX_BLOCK, MON_INPUT};
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::space::build_convolver;
 use super::strip::{StripSettings, StripSpec};
@@ -123,6 +123,10 @@ pub struct Shared {
     /// Zeitleisten-Sample des ersten aufgenommenen Samples (i64::MIN = noch keins)
     pub rec_first: AtomicI64,
     pub rec_overflow: AtomicU32,
+    /// Hört eine Spur den Eingang mit? Dann schreibt der Eingangs-Callback in den Mithör-Ring
+    pub monitor_on: AtomicBool,
+    /// Blockgröße des Eingangs-Callbacks (für den Puffer zwischen Eingang und Ausgang)
+    pub in_block: AtomicU32,
     pub error: Mutex<Option<String>>,
 }
 
@@ -147,6 +151,8 @@ impl Shared {
             recording: AtomicBool::new(false),
             rec_first: AtomicI64::new(i64::MIN),
             rec_overflow: AtomicU32::new(0),
+            monitor_on: AtomicBool::new(false),
+            in_block: AtomicU32::new(0),
             error: Mutex::new(None),
         }
     }
@@ -186,7 +192,11 @@ enum Cmd {
     Play {
         from: i64,
         lp: Option<(i64, i64)>,
+        /// Aufnahme: Bereich, in dem Auto Input den Eingang statt der Spur hören lässt
+        punch: Option<(i64, i64)>,
     },
+    /// Neuer Mithör-Ring vom Eingangs-Callback (Eingang wurde geöffnet)
+    Monitor(Box<rtrb::Consumer<f32>>),
     Stop,
     Metronome(Metro),
     /// Kanalzug einer Spur neu einstellen, ohne den Mix neu zu bauen
@@ -255,6 +265,8 @@ enum Garbage {
     Rack(Box<Rack>),
     #[allow(dead_code)]
     Conv(Box<Convolver>),
+    #[allow(dead_code)]
+    Monitor(Box<rtrb::Consumer<f32>>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -292,6 +304,120 @@ struct OutState {
     channels: usize,
     first_out: usize,
     sr: f64,
+    /// Aufnahme-Bereich für Auto Input (Zeitleisten-Samples), None = keine Aufnahme
+    punch: Option<(i64, i64)>,
+    mon: MonitorIn,
+}
+
+/// Mithören: Eingangs-Samples (L/R abwechselnd) aus dem Ring des Eingangs-Callbacks.
+///
+/// Bei ASIO und JACK laufen Ein- und Ausgang im selben Takt: im Ring liegt genau ein Block, es
+/// kommt keine Verzögerung dazu. Laufen sie getrennt (WASAPI, PipeWire, zwei Geräte), hält der
+/// Ring etwas Vorrat; läuft er leer, wächst der Vorrat, wird er zu voll, fällt der Überschuss weg.
+struct MonitorIn {
+    ring: Option<Box<rtrb::Consumer<f32>>>,
+    buf: [Vec<f32>; 2],
+    /// Wartet nach einem Leerlauf, bis wieder genug im Ring liegt
+    starving: bool,
+    /// Vorrat zusätzlich zum Block (Frames)
+    cushion: usize,
+    /// Kleinster Füllstand zu Blockbeginn im laufenden Messfenster und verbleibende Frames darin
+    low: usize,
+    window: usize,
+    /// Anlaufzeit nach dem Öffnen (Frames): Leerläufe hier vergrößern den Vorrat nicht
+    grace: usize,
+}
+
+/// Höchster Vorrat im Mithör-Ring (Frames), auch nach vielen Leerläufen
+const MON_CUSHION_MAX: usize = 2048;
+/// Messfenster (Frames): lag der Füllstand so lange immer über dem Nötigen, fällt der Rest weg
+const MON_WINDOW: usize = 8192;
+
+impl MonitorIn {
+    fn new() -> Self {
+        Self {
+            ring: None,
+            buf: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
+            starving: true,
+            cushion: 0,
+            low: usize::MAX,
+            window: MON_WINDOW,
+            grace: MON_WINDOW,
+        }
+    }
+
+    fn reset(&mut self) {
+        self.starving = true;
+        self.cushion = 0;
+        self.low = usize::MAX;
+        self.window = MON_WINDOW;
+        self.grace = MON_WINDOW;
+    }
+
+    /// Zu Beginn eines Ausgabe-Callbacks mit `frames` Frames: Vorrat prüfen, Überschuss verwerfen
+    fn prepare(&mut self, frames: usize, in_block: usize) {
+        let Some(ring) = &mut self.ring else { return };
+        let avail = ring.slots() / 2;
+        if self.starving && avail >= frames + self.cushion {
+            self.starving = false;
+        }
+        if self.starving {
+            return;
+        }
+        self.grace = self.grace.saturating_sub(frames);
+        // Zu viel im Ring (z. B. alte Samples nach dem Einschalten): sofort auf das Nötige kürzen.
+        // Sonst über ein Fenster beobachten: lag immer mehr als nötig drin, den Überschuss verwerfen.
+        let keep = frames + self.cushion;
+        self.low = self.low.min(avail);
+        self.window = self.window.saturating_sub(frames);
+        let drop = if avail > keep + 2 * in_block.max(frames) {
+            avail - keep
+        } else if self.window == 0 && self.low > keep {
+            self.low - keep
+        } else {
+            0
+        };
+        if self.window == 0 || drop > 0 {
+            self.low = usize::MAX;
+            self.window = MON_WINDOW;
+        }
+        if drop > 0 {
+            if let Ok(c) = ring.read_chunk(drop * 2) {
+                c.commit_all();
+            }
+        }
+    }
+
+    /// n Frames lesen (fehlende = Stille). false, wenn kein Eingang da ist.
+    fn read(&mut self, n: usize) -> bool {
+        let Some(ring) = &mut self.ring else { return false };
+        let [l, r] = &mut self.buf;
+        l[..n].fill(0.0);
+        r[..n].fill(0.0);
+        if self.starving {
+            return true;
+        }
+        let avail = ring.slots() / 2;
+        let got = avail.min(n);
+        if let Ok(c) = ring.read_chunk(got * 2) {
+            let (a, b) = c.as_slices();
+            for (i, v) in a.iter().chain(b.iter()).enumerate() {
+                if i & 1 == 0 {
+                    l[i / 2] = *v;
+                } else {
+                    r[i / 2] = *v;
+                }
+            }
+            c.commit_all();
+        }
+        if got < n {
+            self.starving = true;
+            if self.grace == 0 {
+                self.cushion = (self.cushion + (n / 4).max(32)).min(MON_CUSHION_MAX);
+            }
+        }
+        true
+    }
 }
 
 impl OutState {
@@ -303,14 +429,22 @@ impl OutState {
                     let old = std::mem::replace(&mut self.mix, m);
                     self.dispose(Garbage::Mix(old));
                 }
-                Cmd::Play { from, lp } => {
+                Cmd::Play { from, lp, punch } => {
                     self.pos = from;
                     self.lp = lp.filter(|(s, e)| e > s && from < *e);
+                    self.punch = punch;
                     self.playing = true;
                 }
                 Cmd::Stop => {
                     self.playing = false;
                     self.lp = None;
+                    self.punch = None;
+                }
+                Cmd::Monitor(ring) => {
+                    self.mon.reset();
+                    if let Some(old) = self.mon.ring.replace(ring) {
+                        self.dispose(Garbage::Monitor(old));
+                    }
                 }
                 Cmd::Metronome(m) => self.metro = m,
                 Cmd::Strip { key, settings } => self.mix.set_strip(key, &settings),
@@ -379,6 +513,10 @@ impl OutState {
         let lat = self.latency();
         self.shared.write_snapshot(self.pos - lat, nanos(ts.playback), self.playing);
         let master = self.shared.master_gain.load();
+        let monitoring = self.shared.monitor_on.load(Ordering::Relaxed) && self.mon.ring.is_some();
+        if monitoring {
+            self.mon.prepare(frames, self.shared.in_block.load(Ordering::Relaxed) as usize);
+        }
         let mut done = 0;
         while done < frames {
             let mut n = (frames - done).min(MAX_BLOCK);
@@ -392,7 +530,20 @@ impl OutState {
             let r = &mut r[..n];
             l.fill(0.0);
             r.fill(0.0);
-            self.mix.render(self.pos, n, self.playing, l, r);
+            let input = if monitoring && self.mon.read(n) {
+                // Auto Input: im Stillstand, bei der Aufnahme nur im Punch-Bereich (hörbare Position)
+                let heard = self.pos - lat;
+                let rec = self.shared.recording.load(Ordering::Relaxed);
+                let auto = !self.playing || (rec && self.punch.is_some_and(|(a, b)| heard >= a && heard < b));
+                Some(LiveInput {
+                    l: &self.mon.buf[0][..n],
+                    r: &self.mon.buf[1][..n],
+                    auto,
+                })
+            } else {
+                None
+            };
+            self.mix.render(self.pos, n, self.playing, input, l, r);
             // Master-Sektion, Meter hinter dem Limiter, dann MONO (nur Abhöre)
             self.master.process(l, r, master, &self.shared.master_gr);
             self.shared.master.l.add(l);
@@ -485,6 +636,8 @@ impl OutState {
 
 struct InState {
     ring: rtrb::Producer<f32>,
+    /// Mithör-Ring zum Ausgabe-Callback (L/R abwechselnd)
+    mon: rtrb::Producer<f32>,
     shared: Arc<Shared>,
     channels: usize,
     first: usize,
@@ -507,6 +660,21 @@ impl InState {
         let frames = data.len() / ch;
         let first = self.first.min(ch - 1);
         let count = self.count.min(ch - first).max(1);
+        self.shared.in_block.store(frames as u32, Ordering::Relaxed);
+        // Mithören: L/R in den Ring (mono auf beide Seiten); voll = der Ausgang liest gerade nicht
+        if self.shared.monitor_on.load(Ordering::Relaxed) {
+            let second = if count == 2 { 1 } else { 0 };
+            if let Ok(mut w) = self.mon.write_chunk_uninit((frames * 2).min(self.mon.slots() & !1)) {
+                let (a, b) = w.as_mut_slices();
+                for (i, s) in a.iter_mut().chain(b.iter_mut()).enumerate() {
+                    let f = i / 2;
+                    let c = if i & 1 == 0 { 0 } else { second };
+                    s.write(f32::from_sample(data[f * ch + first + c]));
+                }
+                // Safety: alle Slots wurden oben beschrieben
+                unsafe { w.commit_all() };
+            }
+        }
         // Pegel der gewählten Eingänge
         for c in 0..count {
             let mut done = 0;
@@ -618,6 +786,9 @@ pub struct TrackSpec {
     /// Nur Returns: bekommt Signal
     #[serde(default)]
     pub active: bool,
+    /// Mithören über den Kanalzug (MON_OFF/MON_AUTO/MON_INPUT), nur die scharfe Spur
+    #[serde(default)]
+    pub monitor: u8,
     pub stereo: bool,
     /// Routing-Ordner (Bus): eigener Kanalzug ohne Clips, Eingang = seine Spuren
     #[serde(default)]
@@ -750,6 +921,9 @@ pub struct ParamSpec {
     /// Nur Returns: bekommt Signal
     #[serde(default)]
     pub active: bool,
+    /// Mithören über den Kanalzug (MON_OFF/MON_AUTO/MON_INPUT)
+    #[serde(default)]
+    pub monitor: u8,
 }
 
 #[derive(Serialize, Debug, Default)]
@@ -793,6 +967,8 @@ pub struct Engine {
     /// Zuletzt geschickte Master-Sektion (wird nach einem Neustart der Streams wieder eingespielt)
     master: Option<MasterSpec>,
     last_mix: Option<MixSpec>,
+    /// Loop-Bereich der laufenden Wiedergabe (für output_after_input)
+    last_lp: Option<(f64, f64)>,
     metro: Metro,
     host_name: String,
     error: Option<String>,
@@ -968,6 +1144,7 @@ impl Engine {
             ir_jobs: Vec::new(),
             master: None,
             last_mix: None,
+            last_lp: None,
             metro: Metro::default(),
             host_name: String::new(),
             error: None,
@@ -1015,7 +1192,7 @@ impl Engine {
         if is_asio(&host) {
             self.asio_cache = Some(host_info(&host));
         }
-        match self.open_output() {
+        match self.open_output(None) {
             Ok(rig) => self.out = Some(rig),
             Err(e) => self.error = Some(e),
         }
@@ -1035,10 +1212,15 @@ impl Engine {
         }
     }
 
-    fn open_output(&mut self) -> Result<OutputRig, String> {
+    /// Ausgabe öffnen; `device`: dieses Gerät statt neu suchen (ASIO zählt bei laufendem Treiber nicht
+    /// alle Geräte auf)
+    fn open_output(&mut self, device: Option<cpal::Device>) -> Result<OutputRig, String> {
         let host = self.host();
         self.host_name = host.id().name().to_string();
-        let device = find_device(&host, self.cfg.output.as_deref(), false).ok_or("Kein Ausgabegerät gefunden")?;
+        let device = match device {
+            Some(d) => d,
+            None => find_device(&host, self.cfg.output.as_deref(), false).ok_or("Kein Ausgabegerät gefunden")?,
+        };
         let configs = device.supported_output_configs().map_err(|e| e.to_string())?.collect();
         let (sc, range) = pick_config(configs, device.default_output_config().ok(), self.cfg.sample_rate)
             .or_else(|| pick_config(device.supported_output_configs().ok()?.collect(), device.default_output_config().ok(), None))
@@ -1072,6 +1254,8 @@ impl Engine {
             channels: config.channels as usize,
             first_out: self.cfg.out_channel as usize,
             sr: config.sample_rate as f64,
+            punch: None,
+            mon: MonitorIn::new(),
         };
         let shared = self.shared.clone();
         let err = move |e: cpal::Error| {
@@ -1131,8 +1315,11 @@ impl Engine {
         let (tx, rx) = rtrb::RingBuffer::new(sr as usize * 4 * 2);
         let first = (self.cfg.in_channel as usize).min(config.channels as usize - 1);
         let count = if count == 2 && config.channels as usize - first >= 2 { 2 } else { 1 };
+        // Mithör-Ring: 16384 Frames L/R, der Ausgang hält davon nur ein bis zwei Blöcke vor
+        let (mon_tx, mon_rx) = rtrb::RingBuffer::new(16384 * 2);
         let state = InState {
             ring: tx,
+            mon: mon_tx,
             shared: self.shared.clone(),
             channels: config.channels as usize,
             first,
@@ -1164,6 +1351,10 @@ impl Engine {
         }
         .map_err(|e| format!("Eingang lässt sich nicht öffnen: {e}"))?;
         stream.play().map_err(|e| e.to_string())?;
+        if is_asio(&host) {
+            self.output_after_input();
+        }
+        self.send(Cmd::Monitor(Box::new(mon_rx)));
         let ring = Arc::new(Mutex::new(rx));
         let take = Arc::new(Mutex::new(Vec::new()));
         let stop = Arc::new(AtomicBool::new(false));
@@ -1190,6 +1381,38 @@ impl Engine {
             name: device.to_string(),
         });
         Ok(())
+    }
+
+    /// ASIO ruft die Callbacks aller Streams nacheinander auf, in der Reihenfolge, in der sie angelegt
+    /// wurden (asio-sys: buffer_switch_time_info). Läuft der Ausgang vor dem Eingang, kommt das Mithören
+    /// erst einen Block später an. Deshalb den Ausgang hinter dem Eingang neu anlegen: die Puffer
+    /// des Treibers bleiben, nur der Callback wird neu eingereiht. Mix, Master, Metronom und eine
+    /// laufende Wiedergabe werden wieder eingespielt.
+    fn output_after_input(&mut self) {
+        let Some(old) = self.out.take() else { return };
+        let playing = self.shared.playing.load(Ordering::Relaxed);
+        let pos = self.shared.render_pos.load(Ordering::Relaxed);
+        let device = old.device.clone();
+        drop(old);
+        match self.open_output(Some(device)) {
+            Ok(rig) => self.out = Some(rig),
+            Err(e) => {
+                self.error = Some(e);
+                return;
+            }
+        }
+        if let Some(spec) = self.last_mix.take() {
+            self.set_mix(spec);
+        }
+        if let Some(m) = self.master.take() {
+            self.set_master(m);
+        }
+        let m = self.metro;
+        self.send(Cmd::Metronome(m));
+        if playing {
+            let sr = self.sr();
+            self.start(pos as f64 / sr, self.last_lp, None);
+        }
     }
 
     fn close_input(&mut self) {
@@ -1284,6 +1507,7 @@ impl Engine {
                 })
                 .clone();
             p.store_levels(t.gain, t.pan, t.bus, t.sends, t.pre, t.active);
+            p.monitor.store(t.monitor.min(MON_INPUT), Ordering::Relaxed);
             let clips = t
                 .clips
                 .iter()
@@ -1316,6 +1540,7 @@ impl Engine {
         }
         self.params.retain(|k, _| ids.contains(k));
         self.fx_meters.retain(|k, _| ids.contains(k));
+        self.update_monitor();
         self.shared.master_gain.store(spec.master_gain);
         let latency = routing.max as i64;
         self.last_mix = Some(spec);
@@ -1430,6 +1655,7 @@ impl Engine {
         for p in params {
             if let Some(t) = self.params.get(&p.id) {
                 t.store_levels(p.gain, p.pan, p.bus, p.sends, p.pre, p.active);
+                t.monitor.store(p.monitor.min(MON_INPUT), Ordering::Relaxed);
             }
             // Auch im gemerkten Mix, damit ein Neustart der Streams die Werte behält
             if let Some(t) = self.last_mix.as_mut().and_then(|m| m.find_mut(&p.id)) {
@@ -1439,20 +1665,34 @@ impl Engine {
                 t.sends = p.sends;
                 t.pre = p.pre;
                 t.active = p.active;
+                t.monitor = p.monitor;
             }
         }
+        self.update_monitor();
         self.shared.master_gain.store(master_gain);
         if let Some(spec) = &mut self.last_mix {
             spec.master_gain = master_gain;
         }
     }
 
+    /// Hört eine Spur den Eingang mit? Nur dann füllt der Eingangs-Callback den Mithör-Ring
+    fn update_monitor(&mut self) {
+        let on = self.params.values().any(|p| p.monitor.load(Ordering::Relaxed) > 0);
+        self.shared.monitor_on.store(on, Ordering::Relaxed);
+    }
+
     pub fn play(&mut self, from: f64, lp: Option<(f64, f64)>) {
+        self.start(from, lp, None);
+    }
+
+    fn start(&mut self, from: f64, lp: Option<(f64, f64)>, punch: Option<(f64, f64)>) {
+        self.last_lp = lp;
         let sr = self.sr();
-        let f = |s: f64| (s * sr).round() as i64;
+        let f = |s: f64| (s * sr).round().clamp(i64::MIN as f64 / 2.0, i64::MAX as f64 / 2.0) as i64;
         self.send(Cmd::Play {
             from: f(from),
             lp: lp.map(|(a, b)| (f(a), f(b))),
+            punch: punch.map(|(a, b)| (f(a), f(b))),
         });
     }
 
@@ -1570,8 +1810,9 @@ impl Engine {
         self.close_input();
     }
 
-    /// Aufnahme scharf schalten und Wiedergabe starten (Vorlauf liegt schon in `from`)
-    pub fn start_recording(&mut self, from: f64, lp: Option<(f64, f64)>) -> Result<(), String> {
+    /// Aufnahme scharf schalten und Wiedergabe starten (Vorlauf liegt schon in `from`).
+    /// punch: Aufnahme-Bereich (s); dort hört eine Spur mit Auto Input den Eingang statt sich selbst
+    pub fn start_recording(&mut self, from: f64, lp: Option<(f64, f64)>, punch: Option<(f64, f64)>) -> Result<(), String> {
         let Some(i) = &self.input else { return Err("Eingang ist nicht offen".into()) };
         drain(&i.ring, &i.take, &self.shared);
         if let Ok(mut t) = i.take.lock() {
@@ -1580,7 +1821,7 @@ impl Engine {
         self.shared.rec_first.store(i64::MIN, Ordering::Release);
         self.shared.rec_overflow.store(0, Ordering::Relaxed);
         self.shared.recording.store(true, Ordering::Release);
-        self.play(from, lp);
+        self.start(from, lp, punch);
         Ok(())
     }
 
@@ -1789,6 +2030,7 @@ mod tests {
                 id: "t".into(),
                 gain: 1.0,
                 pan: 0.0,
+                monitor: 0,
                 stereo: false,
                 clips: vec![ClipSpec {
                     buffer: "c".into(),
@@ -1826,7 +2068,7 @@ mod tests {
                 let _ = std::process::Command::new("jack_connect").args([o, i]).status();
             }
         }
-        e.start_recording(0.0, None).unwrap();
+        e.start_recording(0.0, None, None).unwrap();
         thread::sleep(Duration::from_millis(2500));
         let raw = e.stop_recording();
         let count = u32::from_le_bytes(raw[0..4].try_into().unwrap()) as usize;
@@ -1849,5 +2091,124 @@ mod tests {
         eprintln!("Klick auf der Zeitleiste bei {pos:.6} s, Abweichung {err_ms:.3} ms");
         // Ein Block Toleranz (JACK-Schleife im selben Zyklus oder einen später)
         assert!(err_ms.abs() < st.block as f64 / sr * 1000.0 + 0.5, "Abweichung {err_ms} ms");
+    }
+    /// Mithör-Ring wie im Ausgabe-Callback: Eingangsblöcke rein, Ausgabeblöcke raus. Gibt die
+    /// Verzögerung (Frames) zwischen Eingang und Ausgang zurück und zählt Leerläufe nach dem Anlauf.
+    fn monitor_run(cycles: usize, frames: usize, mut order: impl FnMut(usize) -> bool) -> (usize, usize) {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(16384 * 2);
+        let mut m = MonitorIn::new();
+        m.ring = Some(Box::new(rx));
+        let mut t_in = 0usize;
+        let mut t_out = 0usize;
+        let mut delay = 0;
+        let mut gaps = 0;
+        let push = |tx: &mut rtrb::Producer<f32>, t: &mut usize| {
+            for _ in 0..frames {
+                let _ = tx.push(*t as f32);
+                let _ = tx.push(*t as f32);
+                *t += 1;
+            }
+        };
+        for c in 0..cycles {
+            let in_first = order(c);
+            if in_first {
+                push(&mut tx, &mut t_in);
+            }
+            m.prepare(frames, frames);
+            m.read(frames);
+            let v = m.buf[0][frames - 1];
+            if c > cycles / 2 {
+                if v == 0.0 {
+                    gaps += 1;
+                } else {
+                    delay = t_out + frames - 1 - v as usize;
+                }
+            }
+            t_out += frames;
+            if !in_first {
+                push(&mut tx, &mut t_in);
+            }
+        }
+        (delay, gaps)
+    }
+
+    #[test]
+    fn monitor_ring_adds_no_delay_when_input_runs_first() {
+        // ASIO nach output_after_input: Eingang vor Ausgang im selben Takt
+        assert_eq!(monitor_run(400, 64, |_| true), (0, 0));
+        // Ausgang zuerst: genau ein Block
+        assert_eq!(monitor_run(400, 64, |_| false), (64, 0));
+        // Wechselnde Reihenfolge (getrennte Threads): kein Dauer-Leerlauf, höchstens zwei Blöcke
+        let (d, gaps) = monitor_run(4000, 64, |c| (c * 7919) % 3 != 0);
+        assert!(d <= 128 && gaps == 0, "Verzögerung {d}, Leerläufe {gaps}");
+    }
+
+    /// Alte Samples im Ring (Mithören erst später eingeschaltet) fallen sofort weg
+    #[test]
+    fn monitor_ring_drops_stale_input() {
+        let (mut tx, rx) = rtrb::RingBuffer::<f32>::new(16384 * 2);
+        for i in 0..8000 {
+            tx.push(i as f32).unwrap();
+            tx.push(i as f32).unwrap();
+        }
+        let mut m = MonitorIn::new();
+        m.ring = Some(Box::new(rx));
+        m.prepare(128, 128);
+        m.read(128);
+        assert_eq!(m.buf[0][0], (8000 - 128) as f32);
+    }
+
+    /// Mithören über JACK: jack_iodelay schickt ein Messsignal in unseren Eingang und misst, wann es
+    /// am Ausgang wieder ankommt (durch den Kanalzug der Spur). Braucht `jackd -d dummy`.
+    /// Start: `cargo test -- --ignored --nocapture monitor_latency`
+    #[test]
+    #[ignore]
+    fn monitor_latency_jack() {
+        let mut e = Engine::new(AudioConfig {
+            host: Some("JACK".into()),
+            ..Default::default()
+        });
+        assert!(e.out.is_some(), "Ausgabe: {:?}", e.error);
+        e.set_mix(MixSpec {
+            tracks: vec![serde_json::from_str(r#"{"id":"t","gain":1,"pan":0,"stereo":false,"clips":[],"monitor":1}"#).unwrap()],
+            returns: vec![],
+            master_gain: 1.0,
+        });
+        e.open_mic(1).unwrap();
+        let mut io = std::process::Command::new("stdbuf")
+            .args(["-o0", "jack_iodelay"])
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        thread::sleep(Duration::from_millis(500));
+        let ports = String::from_utf8(std::process::Command::new("jack_lsp").output().unwrap().stdout).unwrap();
+        let ours: Vec<&str> = ports.lines().filter(|l| !l.starts_with("system:") && !l.starts_with("jack_delay")).collect();
+        eprintln!("Ports: {ours:?}");
+        for p in &ours {
+            let (a, b) = if p.contains("in") { ("jack_delay:out", *p) } else { (*p, "jack_delay:in") };
+            let _ = std::process::Command::new("jack_connect").args([a, b]).status();
+        }
+        thread::sleep(Duration::from_millis(3000));
+        let _ = io.kill();
+        let out = io.wait_with_output().unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        let last = text.lines().rev().find(|l| l.contains("total roundtrip")).unwrap_or("").to_string();
+        let st = e.status();
+        eprintln!("Status: Block {} bei {} Hz", st.block, st.sample_rate);
+        eprintln!("jack_iodelay: {last}");
+        let frames: f64 = last.split_whitespace().next().and_then(|v| v.parse().ok()).expect("kein Messwert");
+        // Ohne Wandler (dummy): eine Schleife direkt von jack_delay:out nach jack_delay:in misst schon
+        // einen Block (JACK löst die Rückkopplung mit einem Zyklus auf). Was darüber liegt, kommt von uns:
+        // ein Block, weil JACK unseren Ausgangs-Client vor dem Eingangs-Client rechnet (bei ASIO
+        // reiht output_after_input den Ausgang hinter den Eingang, dort kommt nichts dazu).
+        let extra = frames - st.block as f64;
+        eprintln!("Mithören: {extra} Frames zusätzlich");
+        // JACK2 rechnet unverbundene Clients parallel: Ein- und Ausgang kommen in wechselnder Reihenfolge,
+        // der Ring braucht dann Vorrat. Mehr als zwei Blöcke sollen es nicht werden.
+        assert!(
+            extra <= 2.0 * st.block as f64 + 1.0,
+            "Mithören verzögert um {extra} Frames (Block {})",
+            st.block
+        );
     }
 }

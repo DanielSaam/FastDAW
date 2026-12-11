@@ -80,6 +80,16 @@ nach dem Stoppen aus wie im Browser.
 Die Master-Sektion (Bus-Kompressor, Master-Rack, WIDTH, Limiter, MONO) rechnet ebenfalls nativ; Bus-Kompressor und
 Limiter sind bitgleich mit dem Browser (`scripts/master-fixture.ts`). Der WAV-Export rechnet weiter über Web Audio.
 
+**Mithören mit Effekten** (Session-Menü → *Mithören*, Alt+I oder das IN-Feld am Kanalzug der scharfen Spur): die
+scharfe Spur hört ihren Eingang durch EQ, Kompressor, FX-Rack, Sends (Hall auf dem Return) und Fader. *Auto* wie
+Auto Input in Pro Tools: im Stillstand und beim Aufnehmen (bei Punch und Loop-Aufnahme nur im Aufnahmebereich) der
+Eingang, beim reinen Abspielen die Spur; *Immer* hört nur den Eingang. In der Desktop-App geht der Eingang ohne
+zusätzlichen Puffer durch den Mix: unter ASIO reiht die Engine den Ausgang hinter den Eingang ein (asio-sys ruft die
+Streams in der Reihenfolge ihres Anlegens), dann kommt zur Treiber-Latenz nichts dazu. Mithören läuft am
+Laufzeitausgleich vorbei; nur Module mit eigener Laufzeit auf der Spur (TUBE, TAPE, PITCH TUNE) und im Master
+verzögern es. Test über JACK: `cargo test --manifest-path src-tauri/Cargo.toml -- --ignored monitor_latency`.
+Im Browser geht es auch, aber mit der Latenz von Web Audio (auf Android oft zu viel zum Einsingen).
+
 ![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
 
 **Installer:** Bei jedem GitHub-Release baut `.github/workflows/desktop.yml` `.msi`/`.exe` (Windows) und
@@ -368,6 +378,7 @@ Loopback-Test über JACK: `jackd -d dummy &` und `cargo test --manifest-path src
 | Strg/Cmd + E | Clip am Cursor trennen |
 | Strg/Cmd + D | Gewählten Clip duplizieren |
 | Alt + R | Gewählten Clip mehrfach wiederholen |
+| Alt + I | Mithören an/aus (scharfe Spur durch ihren Kanalzug) |
 | Strg/Cmd + Z | Rückgängig |
 | Strg/Cmd + Umschalt + Z (oder Strg + Y) | Wiederholen |
 | Entf / Backspace | Gewählten Clip löschen |
@@ -383,6 +394,7 @@ src/
   model.ts            Datenmodell (Session, Spuren, Ordner, Clips)
   groups.ts           Mix/Edit-Gruppen: Verlinkung, relative Fader
   monitor.ts          Mute/Solo samt Ordnern (was hörbar ist)
+  monitoring.ts       Mithören über den Kanalzug (Aus/Auto/Immer, Auto Input wie Pro Tools)
   order.ts            Spuren umsortieren (Ziehen, in/aus Ordnern, Ordner in Ordnern)
   timeline.ts         Loop-Bereich, Wiedergabe-Segmente, Marker und Abschnitte
   automation.ts       Automation: Linien, Modi, Schreibfahrten, Planung als AudioParam-Ereignisse

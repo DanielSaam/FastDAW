@@ -5,6 +5,7 @@ import type { Track } from '../model';
 import { VuMeter, LedMeter, setText } from './controls';
 import { popupMenu } from './menu';
 import { shownTracks } from '../model';
+import { monitorTag } from '../monitoring';
 
 const ICON_STOP = '<svg viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14"/></svg>';
 const ICON_UNDO = '<svg viewBox="0 0 24 24"><path d="M9 4L3 10l6 6v-4h5a4 4 0 010 8h-3v3h3a7 7 0 000-14H9z"/></svg>';
@@ -62,6 +63,10 @@ export class RecView {
     const q = <T extends HTMLElement>(sel: string) => this.el.querySelector<T>(sel)!;
     this.trackBtn = q('.rv-track-btn');
     this.input = q('.rv-input');
+    this.input.title = 'Mithören an/aus: Eingang durch EQ, Kompressor und FX hören';
+    this.input.addEventListener('click', () => {
+      if (this.armed && !this.app.engine.recording) this.app.toggleMonitor();
+    });
     this.time = q('.rv-time b');
     this.timeLabel = q('.rv-time small');
     this.takes = q('.rv-takes');
@@ -115,7 +120,7 @@ export class RecView {
     this.trackBtn.textContent = armed ? `${armed.name} ▾` : 'Spur wählen ▾';
     this.trackBtn.classList.toggle('rv-none', !armed);
     this.el.style.setProperty('--c', armed?.color ?? '#888');
-    this.input.innerHTML = `<span>IN</span> ${armed?.stereo ? 'MIC 1-2' : 'MIC 1'}`;
+    this.input.innerHTML = `<span>IN</span> ${armed?.stereo ? 'MIC 1-2' : 'MIC 1'}${armed ? monitorTag(engine.monitorMode) : ''}`;
     this.vu.setStereo(!!armed?.stereo);
     this.leds.setStereo(!!armed?.stereo);
     this.opts.loop.classList.toggle('on', project.loopOn && project.loop !== null);

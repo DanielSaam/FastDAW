@@ -1,7 +1,7 @@
 //! Echtzeit-Mischer: läuft im Audio-Callback. Hier wird nichts angelegt, freigegeben oder
 //! gesperrt; alles, was wächst oder wegfällt, baut der Steuer-Thread vorher bzw. räumt es danach ab.
 
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU8, Ordering};
 use std::sync::Arc;
 
 use super::color::Delay;
@@ -19,6 +19,22 @@ const RING_MAX_S: f64 = 12.0;
 /// So lange still, dann gilt ein Rack als ausgeklungen (s)
 const QUIET_S: f64 = 0.3;
 const QUIET_LEVEL: f32 = 1e-6;
+
+/// Mithören (TrackParams::monitor): aus
+pub const MON_OFF: u8 = 0;
+/// Auto Input wie in Pro Tools: Eingang im Stillstand und während der Aufnahme (im Punch-Bereich),
+/// beim reinen Abspielen die Clips der Spur
+pub const MON_AUTO: u8 = 1;
+/// Nur Eingang: die Spur spielt keine Clips, man hört immer den Eingang
+pub const MON_INPUT: u8 = 2;
+
+/// Eingang zum Mithören für einen Block: links/rechts (Mono-Eingang liegt auf beiden Seiten)
+pub struct LiveInput<'a> {
+    pub l: &'a [f32],
+    pub r: &'a [f32],
+    /// Hören Spuren mit MON_AUTO gerade den Eingang (Stillstand oder Aufnahme im Punch-Bereich)?
+    pub auto: bool,
+}
 
 /// f32 als Atomic (Bitmuster in einem AtomicU32)
 #[derive(Default)]
@@ -95,6 +111,8 @@ pub struct TrackParams {
     pub meter: Meter,
     /// Größte Pegelreduktion des Kanal-Kompressors (dB) seit dem letzten Auslesen
     gr: AtomicU32,
+    /// Mithören über den Kanalzug: MON_OFF, MON_AUTO oder MON_INPUT (nur die scharfe Spur)
+    pub monitor: AtomicU8,
     /// Fester Schlüssel der Spur für Befehle an den Audio-Thread (Kanalzug-Einstellungen)
     pub key: u32,
 }
@@ -110,6 +128,7 @@ impl TrackParams {
             pan: AtomicF32::new(pan),
             meter: Meter::default(),
             gr: AtomicU32::new(0),
+            monitor: AtomicU8::new(MON_OFF),
             key,
         }
     }
@@ -177,6 +196,8 @@ pub struct TrackMix {
     cur: [f32; 4],
     /// Geglättete Send-Pegel
     send_cur: [f32; AUX_COUNT],
+    /// Anteil des Eingangs am Ende des letzten Blocks (0 = Clips, 1 = Eingang)
+    mon_cur: f32,
     /// Return-Kanal: liest diese AUX-Schiene statt Clips
     pub ret: Option<usize>,
     /// Routing-Ordner (Bus): liest diese Bus-Schiene, auf der seine Spuren landen
@@ -212,6 +233,7 @@ impl TrackMix {
             clips,
             cur,
             send_cur,
+            mon_cur: 0.0,
             ret: None,
             bus_in: None,
             out: None,
@@ -311,6 +333,7 @@ impl Mix {
             if let Some(o) = old.tracks.iter_mut().find(|o| Arc::ptr_eq(&o.params, &t.params) && o.stereo == t.stereo) {
                 t.cur = o.cur;
                 t.send_cur = o.send_cur;
+                t.mon_cur = o.mon_cur;
                 t.ring = o.ring;
                 t.quiet = o.quiet;
                 std::mem::swap(&mut t.strip, &mut o.strip);
@@ -373,8 +396,23 @@ impl Mix {
 
     /// Mischt alle Spuren für die Zeitleisten-Samples [pos, pos + n) in out_l/out_r (addierend).
     /// playing = false: nichts abspielen, Racks (Hall, Echo) klingen aber aus wie im Browser.
-    pub fn render(&mut self, pos: i64, n: usize, playing: bool, out_l: &mut [f32], out_r: &mut [f32]) {
+    /// input: Eingang zum Mithören; Spuren mit TrackParams::monitor nehmen ihn durch ihren ganzen
+    /// Kanalzug (EQ, Kompressor, Rack, Sends, Fader), am Laufzeitausgleich vorbei.
+    pub fn render(&mut self, pos: i64, n: usize, playing: bool, input: Option<LiveInput>, out_l: &mut [f32], out_r: &mut [f32]) {
         debug_assert!(n <= MAX_BLOCK);
+        let wants_input = |t: &TrackMix| {
+            input.as_ref().is_some_and(|inp| {
+                t.ret.is_none()
+                    && t.bus_in.is_none()
+                    && match t.params.monitor.load(Ordering::Relaxed) {
+                        MON_INPUT => true,
+                        MON_AUTO => inp.auto,
+                        _ => false,
+                    }
+            })
+        };
+        // Hört eine Spur gerade den Eingang, laufen Returns auch im Stillstand (Hall beim Einsingen)
+        let any_live = self.tracks.iter().any(|t| t.mon_cur > 0.0 || wants_input(t));
         let [sl, sr] = &mut self.scratch;
         let sl = &mut sl[..n];
         let sr = &mut sr[..n];
@@ -384,6 +422,10 @@ impl Mix {
         }
         self.bus_fed.fill(false);
         for t in &mut self.tracks {
+            let mon_to = if wants_input(t) { 1.0 } else { 0.0 };
+            let mon_from = t.mon_cur;
+            t.mon_cur = mon_to;
+            let live = mon_from > 0.0 || mon_to > 0.0;
             let p = &t.params;
             let g = p.gain.load();
             let [gl, gr] = side_gains(g, p.pan.load(), t.stereo);
@@ -397,10 +439,12 @@ impl Mix {
             let has_rack = t.rack.as_ref().is_some_and(|r| !r.is_empty());
             // Rechnet die Spur? Beim Abspielen ja (Returns nur mit Signal), sonst nur zum Ausklingen.
             // Routing-Ordner rechnen, sobald eine ihrer Spuren etwas schickt (auch deren Ausklang).
-            let feeding = match t.bus_in {
-                Some(j) => self.bus_fed[j],
-                None => playing && t.ret.is_none_or(|_| p.active.load(Ordering::Relaxed)),
-            };
+            let feeding = live
+                || match (t.bus_in, t.ret) {
+                    (Some(j), _) => self.bus_fed[j],
+                    (None, Some(_)) => (playing || any_live) && p.active.load(Ordering::Relaxed),
+                    (None, None) => playing,
+                };
             if feeding {
                 t.ring = if has_rack { t.ring_max } else { 0 };
                 t.quiet = 0;
@@ -436,14 +480,27 @@ impl Mix {
                         }
                     }
                     (None, None) => {
-                        for c in &t.clips {
-                            if c.start >= pos + n as i64 {
-                                break;
+                        if playing && (mon_from < 1.0 || mon_to < 1.0) {
+                            for c in &t.clips {
+                                if c.start >= pos + n as i64 {
+                                    break;
+                                }
+                                if c.start + c.len <= pos {
+                                    continue;
+                                }
+                                render_clip(c, pos, n, t.stereo, sl, sr);
                             }
-                            if c.start + c.len <= pos {
-                                continue;
+                        }
+                        // Mithören: Eingang statt der Clips (über den Block übergeblendet)
+                        if let (true, Some(inp)) = (live, &input) {
+                            let inv = 1.0 / n as f32;
+                            for i in 0..n {
+                                let k = mon_from + (mon_to - mon_from) * (i + 1) as f32 * inv;
+                                sl[i] = sl[i] * (1.0 - k) + inp.l[i] * k;
+                                if t.stereo {
+                                    sr[i] = sr[i] * (1.0 - k) + inp.r[i] * k;
+                                }
                             }
-                            render_clip(c, pos, n, t.stereo, sl, sr);
                         }
                     }
                 }
@@ -462,10 +519,14 @@ impl Mix {
                 wide = r.process(sl, sr, t.stereo, n);
             }
             if let Some(d) = &mut t.pdc {
+                // Mithören geht am Ausgleich vorbei (so wenig Verzögerung wie möglich); die Leitung
+                // läuft trotzdem weiter, damit der Wechsel zurück zu den Clips sauber überblendet
+                let inv = 1.0 / n as f32;
                 for i in 0..n {
                     let y = d.tick([sl[i] as f64, sr[i] as f64]);
-                    sl[i] = y[0] as f32;
-                    sr[i] = y[1] as f32;
+                    let k = if live { mon_from + (mon_to - mon_from) * (i + 1) as f32 * inv } else { 0.0 };
+                    sl[i] = sl[i] * k + y[0] as f32 * (1.0 - k);
+                    sr[i] = sr[i] * k + y[1] as f32 * (1.0 - k);
                 }
             }
             if !feeding {
@@ -666,7 +727,7 @@ mod tests {
         let (rp, r) = ret(2, 0.5);
         let mut m = Mix::new(vec![t, r]);
         let (mut l, mut rr) = (vec![0.0; 64], vec![0.0; 64]);
-        m.render(0, 64, true, &mut l, &mut rr);
+        m.render(0, 64, true, None, &mut l, &mut rr);
         assert!(
             (l[63] - 0.5).abs() < 1e-6 && (rr[63] - 0.5).abs() < 1e-6,
             "PRE bei Fader zu: {} {}",
@@ -681,7 +742,7 @@ mod tests {
         for b in 1..3 {
             l.fill(0.0);
             rr.fill(0.0);
-            m.render(b * 64, 64, true, &mut l, &mut rr);
+            m.render(b * 64, 64, true, None, &mut l, &mut rr);
         }
         // Spur rechts (1) + Return rechts (1), links nichts
         assert!(l[63].abs() < 1e-6, "{}", l[63]);
@@ -690,7 +751,7 @@ mod tests {
         rp.active.store(false, Ordering::Relaxed);
         l.fill(0.0);
         rr.fill(0.0);
-        m.render(192, 64, true, &mut l, &mut rr);
+        m.render(192, 64, true, None, &mut l, &mut rr);
         assert!((rr[63] - 1.0).abs() < 1e-5, "{}", rr[63]);
     }
 
@@ -712,18 +773,18 @@ mod tests {
         let t = TrackMix::new(p, true, vec![clip(buf(vec![0.5; 512]), 0, 512)], 48_000.0, StripSettings::default(), rack);
         let mut m = Mix::new(vec![t]);
         let (mut l, mut r) = (vec![0.0; 512], vec![0.0; 512]);
-        m.render(0, 512, true, &mut l, &mut r);
+        m.render(0, 512, true, None, &mut l, &mut r);
         // Stopp: das Echo (20 ms = 960 Samples) kommt trotzdem
         let mut heard = 0f32;
         for _ in 0..4 {
             l.fill(0.0);
             r.fill(0.0);
-            m.render(0, 512, false, &mut l, &mut r);
+            m.render(0, 512, false, None, &mut l, &mut r);
             heard = heard.max(l.iter().fold(0.0, |a, v| a.max(v.abs())));
         }
         assert!(heard > 0.1, "kein Ausklang: {heard}");
         for _ in 0..200 {
-            m.render(0, 512, false, &mut l, &mut r);
+            m.render(0, 512, false, None, &mut l, &mut r);
         }
         assert_eq!(m.tracks[0].ring, 0);
     }
@@ -756,7 +817,7 @@ mod tests {
         let (outer_p, outer) = bus(11, 1.0, 0.0, 1, None);
         let mut m = Mix::new(vec![track(1, Some(0)), track(2, Some(1)), inner, outer]);
         let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
-        m.render(0, 64, true, &mut l, &mut r);
+        m.render(0, 64, true, None, &mut l, &mut r);
         let c = std::f32::consts::FRAC_1_SQRT_2;
         // Mono-Spuren in der Mitte (-3 dB), innerer Bus halbiert Spur 1
         assert!((l[63] - (0.5 * c + c)).abs() < 1e-5, "{}", l[63]);
@@ -767,14 +828,14 @@ mod tests {
         for b in 1..3 {
             l.fill(0.0);
             r.fill(0.0);
-            m.render(b * 64, 64, true, &mut l, &mut r);
+            m.render(b * 64, 64, true, None, &mut l, &mut r);
         }
         assert!(l[63].abs() < 1e-6, "{}", l[63]);
         assert!((r[63] - (0.5 * c + c)).abs() < 1e-5, "{}", r[63]);
         // Gestoppt: nichts auf den Bussen, Ausgang still
         l.fill(0.0);
         r.fill(0.0);
-        m.render(192, 64, false, &mut l, &mut r);
+        m.render(192, 64, false, None, &mut l, &mut r);
         assert!(l.iter().chain(r.iter()).all(|v| *v == 0.0));
     }
 
@@ -802,7 +863,7 @@ mod tests {
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 64];
         let mut r = vec![0.0; 64];
-        m.render(0, 64, true, &mut l, &mut r);
+        m.render(0, 64, true, None, &mut l, &mut r);
         assert_eq!(r[9], 0.0);
         assert!((r[10] - 1.0).abs() < 1e-6);
         assert!(l[20].abs() < 1e-6, "ganz rechts gepannt");
@@ -818,7 +879,7 @@ mod tests {
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 100];
         let mut r = vec![0.0; 100];
-        m.render(0, 100, true, &mut l, &mut r);
+        m.render(0, 100, true, None, &mut l, &mut r);
         assert_eq!(r[0], 0.0);
         assert!((r[5] - 0.5).abs() < 1e-6);
         assert!((r[50] - 1.0).abs() < 1e-6);
@@ -839,7 +900,7 @@ mod tests {
         let mut m = Mix::new(vec![t]);
         let mut l = vec![0.0; 32];
         let mut r = vec![0.0; 32];
-        m.render(0, 32, false, &mut l, &mut r);
+        m.render(0, 32, false, None, &mut l, &mut r);
         assert!(l.iter().all(|&x| x == 0.0));
         assert_eq!(p.meter.l.take().0, 0.0);
     }
@@ -864,7 +925,7 @@ mod tests {
         for b in 0..100 {
             l.fill(0.0);
             r.fill(0.0);
-            m.render(b * 128, 128, true, &mut l, &mut r);
+            m.render(b * 128, 128, true, None, &mut l, &mut r);
         }
         let gr = p.take_reduction();
         assert!(gr > 10.0, "GR {gr}");
@@ -874,17 +935,17 @@ mod tests {
         let mut m2 = Mix::new(vec![track(&p, comp(true))]);
         m2.inherit(&mut m);
         l.fill(0.0);
-        m2.render(100 * 128, 128, true, &mut l, &mut r);
+        m2.render(100 * 128, 128, true, None, &mut l, &mut r);
         let peak2 = l.iter().fold(0.0f32, |a, v| a.max(v.abs()));
         assert!(peak2 < 0.5, "peak nach neuem Mix {peak2}");
         // DYN aus per Befehl: nach dem Überblenden wieder der volle Pegel
         m2.set_strip(7, &comp(false));
         for b in 101..120 {
             l.fill(0.0);
-            m2.render(b * 128, 128, true, &mut l, &mut r);
+            m2.render(b * 128, 128, true, None, &mut l, &mut r);
         }
         l.fill(0.0);
-        m2.render(120 * 128, 128, true, &mut l, &mut r);
+        m2.render(120 * 128, 128, true, None, &mut l, &mut r);
         let peak3 = l.iter().fold(0.0f32, |a, v| a.max(v.abs()));
         // Mono-Spur in der Mitte: -3 dB Pan-Gesetz
         assert!(peak3 > 0.69, "peak ohne DYN {peak3}");
@@ -914,7 +975,7 @@ mod tests {
         let mut r = vec![0.0; 1000];
         for b in 0..1000 / 125 {
             let o = b * 125;
-            m.render(o as i64, 125, true, &mut l[o..o + 125], &mut r[o..o + 125]);
+            m.render(o as i64, 125, true, None, &mut l[o..o + 125], &mut r[o..o + 125]);
         }
         // Spur 1 hart links, Spur 2 hart rechts: beide Klicks landen am selben Sample
         let peak = |v: &[f32]| (0..v.len()).max_by(|&a, &b| v[a].abs().total_cmp(&v[b].abs())).unwrap();
@@ -930,5 +991,80 @@ mod tests {
         assert_eq!(peak, 1.0);
         assert!((rms - (1.5f32 / 4.0).sqrt()).abs() < 1e-6);
         assert_eq!(m.take(), (0.0, 0.0));
+    }
+    fn live<'a>(l: &'a [f32], r: &'a [f32], auto: bool) -> Option<LiveInput<'a>> {
+        Some(LiveInput { l, r, auto })
+    }
+
+    /// Auto Input: im Stillstand der Eingang durch Fader und Pan, beim Abspielen die Clips
+    #[test]
+    fn monitor_auto_input_follows_transport() {
+        let p = Arc::new(TrackParams::new(0.5, 0.0, 1));
+        p.monitor.store(MON_AUTO, Ordering::Relaxed);
+        let t = TrackMix::new(
+            p.clone(),
+            true,
+            vec![clip(buf(vec![0.25; 4096]), 0, 4096)],
+            48_000.0,
+            StripSettings::default(),
+            no_rack(),
+        );
+        let mut m = Mix::new(vec![t]);
+        let (il, ir) = (vec![1.0; 64], vec![-1.0; 64]);
+        let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+        // Stillstand: erster Block blendet ein, danach voll
+        for _ in 0..2 {
+            l.fill(0.0);
+            r.fill(0.0);
+            m.render(0, 64, false, live(&il, &ir, true), &mut l, &mut r);
+        }
+        assert!((l[10] - 0.5).abs() < 1e-6 && (r[10] + 0.5).abs() < 1e-6, "{} {}", l[10], r[10]);
+        // Abspielen ohne Aufnahme (auto = false): Clips, kein Eingang
+        for b in 0..2 {
+            l.fill(0.0);
+            r.fill(0.0);
+            m.render(b * 64, 64, true, live(&il, &ir, false), &mut l, &mut r);
+        }
+        assert!((l[10] - 0.125).abs() < 1e-6 && (r[10] - 0.125).abs() < 1e-6, "{} {}", l[10], r[10]);
+        // Nur Eingang: auch beim Abspielen
+        p.monitor.store(MON_INPUT, Ordering::Relaxed);
+        for b in 2..4 {
+            l.fill(0.0);
+            r.fill(0.0);
+            m.render(b * 64, 64, true, live(&il, &ir, false), &mut l, &mut r);
+        }
+        assert!((l[10] - 0.5).abs() < 1e-6, "{}", l[10]);
+        // Aus: Eingang ist weg
+        p.monitor.store(MON_OFF, Ordering::Relaxed);
+        for _ in 0..2 {
+            l.fill(0.0);
+            r.fill(0.0);
+            m.render(0, 64, false, live(&il, &ir, true), &mut l, &mut r);
+        }
+        assert!(l.iter().chain(&r).all(|v| *v == 0.0));
+    }
+
+    /// Mithören geht am Laufzeitausgleich vorbei und läuft über den Send in den Return (auch im Stillstand)
+    #[test]
+    fn monitor_skips_pdc_and_feeds_returns() {
+        let p = Arc::new(TrackParams::new(1.0, 0.0, 1));
+        p.monitor.store(MON_AUTO, Ordering::Relaxed);
+        p.sends[0].store(1.0);
+        p.pre[0].store(true, Ordering::Relaxed);
+        let t = TrackMix::new(p, false, vec![], 48_000.0, StripSettings::default(), no_rack()).with_pdc(500);
+        let (_rp, r) = ret(2, 1.0);
+        let mut m = Mix::new(vec![t, r]);
+        let mut click = vec![0.0; 128];
+        let zero = vec![0.0; 128];
+        let (mut l, mut rr) = (vec![0.0; 128], vec![0.0; 128]);
+        m.render(0, 128, false, live(&zero, &zero, true), &mut l, &mut rr);
+        click[20] = 1.0;
+        l.fill(0.0);
+        rr.fill(0.0);
+        m.render(0, 128, false, live(&click, &click, true), &mut l, &mut rr);
+        // Spur (Mitte, -3 dB) + Return (PRE, Mono auf beiden Seiten) am selben Sample, ohne 500 Samples Ausgleich
+        let want = std::f32::consts::FRAC_1_SQRT_2 + 1.0;
+        assert!((l[20] - want).abs() < 1e-5, "{}", l[20]);
+        assert!((rr[20] - want).abs() < 1e-5, "{}", rr[20]);
     }
 }
