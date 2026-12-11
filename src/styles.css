@@ -703,10 +703,13 @@ button {
 }
 
 /* Wellenform in Kacheln: nur sichtbare Abschnitte werden gezeichnet */
-.clip .wave canvas {
+.clip .wave [data-tile] {
   position: absolute;
   top: 0;
   height: 100%;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .clip.selected {
@@ -948,7 +951,14 @@ button {
 
 .edit-cursor {
   background: #1d3fd0;
-  animation: blink 1s steps(2, start) infinite;
+  /* Opazität läuft im Compositor: filter würde jedes Bild Stil + Neuzeichnen auf dem Hauptthread kosten */
+  animation: cursor-blink 1s steps(2, start) infinite;
+}
+
+@keyframes cursor-blink {
+  50% {
+    opacity: 0.45;
+  }
 }
 
 /* LED-Kette im Spurkopf */
@@ -1045,6 +1055,9 @@ button {
 .console-bed {
   flex: 1;
   min-height: 0;
+  /* Eigener Layout- und Zeichenbereich: Der laufende Zähler oben ließ sonst bei jedem Bild alle
+     Kanalzüge neu zeichnen (gemessen: Zeichenzeit pro Bild mehr als halbiert) */
+  contain: strict;
   display: flex;
   overflow-x: auto;
   overflow-y: hidden;
@@ -5575,10 +5588,13 @@ body.reordering * {
   opacity: 0.55;
 }
 
-.tclip .wave canvas {
+.tclip .wave [data-tile] {
   position: absolute;
   top: 0;
   height: 100%;
+  pointer-events: none;
+  user-select: none;
+  -webkit-user-drag: none;
 }
 
 .comp-seg {

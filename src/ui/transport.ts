@@ -1,5 +1,6 @@
 // Obere Leiste: Fensterwahl, Werkzeuge, Transport, Zähler, Tempo/Klick, Session-Menü.
 import type { App, View } from '../app';
+import { setText } from './controls';
 
 const ICONS = {
   rtz: '<svg viewBox="0 0 24 24"><rect x="4" y="5" width="2.5" height="14"/><path d="M20 5v14L8 12z"/></svg>',
@@ -189,7 +190,7 @@ export class TransportBar {
     const main = `${String(bar).padStart(3, ' ')}|${beat}|${String(ticks).padStart(3, '0')}`;
     const tt = Math.max(0, t);
     const sub = `${Math.floor(tt / 60)}:${(tt % 60).toFixed(3).padStart(6, '0')}`;
-    if (this.counterMain.textContent !== main) this.counterMain.textContent = main;
-    if (this.counterSub.textContent !== sub) this.counterSub.textContent = sub;
+    setText(this.counterMain, main);
+    setText(this.counterSub, sub);
   }
 }

@@ -16,9 +16,12 @@ import { TrackPanner, channelInput } from './panner';
 import { masterLatency, planPdc } from './pdc';
 import { calibrateShaperLatency } from '../fx/shaper';
 import { Ticker } from './ticker';
-import { METER_FFT } from './meter';
+import { METER_FFT, hasSignal } from './meter';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
+
+/** So lange Stille, bis der Audio-Kontext schlafen geht (ms) */
+export const SLEEP_MS = 30_000;
 
 /** So weit im Voraus (s) wird der nächste Loop-Durchlauf geplant. */
 const LOOP_LOOKAHEAD = 1;
@@ -228,6 +231,25 @@ export class AudioEngine {
     this.ctx.addEventListener('statechange', () => {
       if (this.ctx.state !== 'running' && (this._playing || this._recording)) this.onInterrupt?.('Audio wurde vom System unterbrochen');
     });
+    setInterval(() => this.sleepCheck(), 5000);
+  }
+
+  /** Zuletzt etwas los (Wiedergabe, Aufnahme, offener Eingang, Signal am Ausgang), performance.now() */
+  private busyAt = performance.now();
+
+  /**
+   * Akku sparen: Nach SLEEP_MS ohne Wiedergabe, Aufnahme, offenen Eingang und ohne Signal am
+   * Master hält der Audio-Kontext an. Die Kanalzüge (Worklets) rechnen sonst auch in Ruhe weiter.
+   * Play, Aufnahme, Scharfschalten, Import und Messen wecken ihn über resume() wieder.
+   */
+  private sleepCheck(): void {
+    if (this.ctx.state !== 'running') return;
+    const now = performance.now();
+    if (this.playing || this.recording || this.micOpen || this.measuring || hasSignal(this.masterTaps[0]) || hasSignal(this.masterTaps[1])) {
+      this.busyAt = now;
+      return;
+    }
+    if (now - this.busyAt >= SLEEP_MS) void this.ctx.suspend();
   }
 
   /** Meter hinter dem Limiter, links/rechts */
@@ -341,6 +363,7 @@ export class AudioEngine {
   }
 
   async resume(): Promise<void> {
+    this.busyAt = performance.now();
     if (this.ctx.state !== 'running') await this.ctx.resume();
   }
 
