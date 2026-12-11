@@ -39,22 +39,36 @@ function hash(s: string): string {
   return (a >>> 0).toString(36) + (b >>> 0).toString(36);
 }
 
-let worker: Worker | null | undefined;
+/** Ein Rechen-Worker mit seinem laufenden Auftrag */
+interface Lane {
+  worker: Worker | null;
+  job: Job | null;
+  /** Auftrag abbrechen (Worker wird beendet): Promise von run() wird verworfen */
+  cancel: (() => void) | null;
+}
 
-function getWorker(): Worker | null {
-  if (worker !== undefined) return worker;
+/**
+ * So viele Clips rechnen gleichzeitig (eigene Worker). Ein Kern bleibt für Oberfläche und Audio;
+ * mehr als 3 bringt beim Laden kaum noch etwas und kostet Speicher.
+ */
+function poolSize(): number {
+  const cores = typeof navigator !== 'undefined' ? navigator.hardwareConcurrency || 2 : 2;
+  return Math.max(1, Math.min(3, cores - 1));
+}
+
+function spawn(): Worker | null {
   try {
-    worker = typeof Worker === 'undefined' ? null : new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' });
+    return typeof Worker === 'undefined' ? null : new Worker(new URL('./render-worker.ts', import.meta.url), { type: 'module' });
   } catch {
-    worker = null;
+    return null;
   }
-  return worker;
 }
 
 export class MidiRenderer {
   /** Zuletzt gerechneter (bzw. gerade rechnender) Stand je Clip */
   private done = new Map<string, string>();
-  private busy: Job | null = null;
+  /** Rechen-Worker (erst bei Bedarf angelegt) */
+  private lanes: Lane[] = [];
   private queue = new Map<string, Job>();
   private nextId = 1;
   private samples = new Map<string, SampleData>();
@@ -97,13 +111,18 @@ export class MidiRenderer {
         const sr = this.engine.ctx.sampleRate;
         const key = renderKey(c, t.instrument, p.bpm, sr);
         if (this.done.get(c.id) === key && this.engine.buffers.has(id)) continue;
-        if (this.busy?.clipId === c.id && this.busy.key === key) continue;
+        const running = this.lanes.find((l) => l.job?.clipId === c.id);
+        if (running?.job!.key === key) continue;
+        // Rechnet gerade einen veralteten Stand (Regler gezogen, Note verschoben): abbrechen,
+        // sonst kommt der neue Stand erst nach der ganzen alten Rechnung dran
+        if (running) this.abort(running);
         if (this.queue.get(c.id)?.key === key) continue;
         this.queue.set(c.id, { clipId: c.id, key, notes: c.midi.notes.map((n) => ({ ...n })), inst: structuredClone(t.instrument), bpm: p.bpm, sr, sample });
       }
     }
     for (const id of [...this.done.keys()]) if (!live.has(id)) this.done.delete(id);
     for (const id of [...this.queue.keys()]) if (!live.has(id)) this.queue.delete(id);
+    for (const l of this.lanes) if (l.job && !live.has(l.job.clipId)) this.abort(l);
     if (dropped.length) queueMicrotask(() => this.onReady([], dropped));
     this.pump();
   }
@@ -115,7 +134,7 @@ export class MidiRenderer {
 
   /** Rechnet noch etwas? (Tests, Export wartet) */
   get pending(): boolean {
-    return !!this.busy || this.queue.size > 0;
+    return this.queue.size > 0 || this.lanes.some((l) => l.job);
   }
 
   /** Wartet, bis alle eingereihten Clips gerechnet sind */
@@ -124,22 +143,52 @@ export class MidiRenderer {
   }
 
   private pump(): void {
-    if (this.busy || !this.queue.size) return;
-    const [id, job] = this.queue.entries().next().value!;
-    this.queue.delete(id);
-    this.busy = job;
-    void this.run(job).then(
-      (data) => this.finish(job, data),
+    while (this.queue.size) {
+      let lane = this.lanes.find((l) => !l.job);
+      if (!lane && this.lanes.length < poolSize()) {
+        lane = { worker: null, job: null, cancel: null };
+        this.lanes.push(lane);
+      }
+      if (!lane) return;
+      const [id, job] = this.queue.entries().next().value!;
+      this.queue.delete(id);
+      this.start(lane, job);
+    }
+  }
+
+  private start(lane: Lane, job: Job): void {
+    lane.job = job;
+    let dropped = false;
+    lane.cancel = () => {
+      dropped = true;
+    };
+    void this.run(lane, job).then(
+      (data) => {
+        if (dropped) return;
+        lane.job = lane.cancel = null;
+        this.finish(job, data);
+      },
       (e) => {
+        if (dropped) return;
         console.warn('MIDI-Clip konnte nicht gerechnet werden', e);
-        this.busy = null;
+        lane.job = lane.cancel = null;
         this.pump();
       },
     );
   }
 
-  private run(job: Job): Promise<Float32Array[]> {
-    const w = getWorker();
+  /** Laufenden Auftrag verwerfen: Worker beenden (rechnet sonst bis zum Ende weiter) */
+  private abort(lane: Lane): void {
+    lane.cancel?.();
+    lane.cancel = null;
+    lane.job = null;
+    lane.worker?.terminate();
+    lane.worker = null;
+  }
+
+  private run(lane: Lane, job: Job): Promise<Float32Array[]> {
+    lane.worker ??= spawn();
+    const w = lane.worker;
     if (!w) return Promise.resolve(isKoloss(job.inst) ? renderKoloss(job.notes, job.inst.koloss, job.bpm, job.sr) : [renderNotes(job.notes, job.inst, job.bpm, job.sr, job.sample)]);
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
@@ -155,7 +204,6 @@ export class MidiRenderer {
   }
 
   private finish(job: Job, data: Float32Array[]): void {
-    this.busy = null;
     const id = midiBufferId(job.clipId);
     // Inzwischen gelöscht: nichts ablegen
     const still = this.lastProject?.tracks.some((t) => t.clips.some((c) => c.id === job.clipId));
