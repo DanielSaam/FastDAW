@@ -180,7 +180,13 @@ fn engine_plugin_states(app: State<'_, App>, all: bool) -> Result<std::collectio
     app.engine.call(move |e| e.plugin_states(all))
 }
 
-/// Live gespielte Taste an das Instrument-Plugin einer Spur (vel 0 = loslassen)
+/// Neue Einstellungen des eingebauten KOLOSS einer Spur (Regler gedreht, Preset, Tempo)
+#[tauri::command]
+fn engine_koloss(app: State<'_, App>, id: String, koloss: audio::koloss::KolossSpec) -> Result<(), String> {
+    app.engine.post(move |e| e.set_koloss(id, koloss))
+}
+
+/// Live gespielte Taste an das Instrument-Plugin oder den KOLOSS einer Spur (vel 0 = loslassen)
 #[tauri::command]
 fn engine_note(app: State<'_, App>, id: String, pitch: u8, vel: u8) -> Result<(), String> {
     app.engine.post(move |e| e.note(&id, pitch, vel))
@@ -259,6 +265,7 @@ pub fn run() {
             engine_plugin_states,
             engine_plugin_editor,
             engine_note,
+            engine_koloss,
             engine_render,
             engine_render_progress,
             midi::midi_ports,

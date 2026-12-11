@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use super::conv::Convolver;
 use super::fxdsp::{FxKind, FxParams};
 use super::instr::{Instrument, NoteSpec};
+use super::koloss::{KolossLive, KolossParams, KolossSpec};
 use super::master::{Master, MasterGr, MasterSettings};
 use super::mastering::LOUD_FIELDS;
 
@@ -226,6 +227,12 @@ enum Cmd {
         pitch: u8,
         vel: u8,
     },
+    /// Neue Einstellungen des eingebauten KOLOSS einer Spur
+    Koloss {
+        key: u32,
+        params: Box<KolossParams>,
+        bpm: f64,
+    },
     /// Neue Impulsantwort für einen Hall
     Ir {
         key: u32,
@@ -275,6 +282,8 @@ enum Garbage {
     Conv(Box<Convolver>),
     #[allow(dead_code)]
     Monitor(Box<rtrb::Consumer<f32>>),
+    #[allow(dead_code)]
+    Koloss(Box<KolossParams>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -471,6 +480,11 @@ impl OutState {
                 Cmd::Unit { key, unit, on, params } => self.mix.set_unit(key, unit, on, params),
                 Cmd::Master(m) => self.master.set(&m),
                 Cmd::Note { key, pitch, vel } => self.mix.note(key, pitch, vel),
+                Cmd::Koloss { key, params, bpm } => {
+                    if let Some(old) = self.mix.set_koloss(key, params, bpm) {
+                        self.dispose(Garbage::Koloss(old));
+                    }
+                }
                 Cmd::Ir { key, unit, conv } => {
                     let spare = if key == MASTER_KEY {
                         self.master.rack.load_ir(unit, conv)
@@ -819,6 +833,9 @@ pub struct TrackSpec {
     /// Noten der MIDI-Clips auf der Zeitleiste (nur mit Instrument-Plugin)
     #[serde(default)]
     pub notes: Vec<NoteSpec>,
+    /// Eingebauter KOLOSS: spielt live gespielte Tasten (Clips kommen vorab gerechnet)
+    #[serde(default)]
+    pub koloss: Option<KolossSpec>,
 }
 
 #[derive(Deserialize, Debug, Clone)]
@@ -1189,7 +1206,14 @@ pub(super) fn build_tracks(
             .collect();
         let r = Box::new(rack(&t.id, &t.fx));
         let inst = t.inst.first().and_then(|u| u.plug.clone()).map(|plug| Instrument::new(plug, &t.notes, sr));
-        let tm = TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), r).with_instrument(inst);
+        let koloss = t
+            .koloss
+            .as_ref()
+            .filter(|_| inst.is_none() && !t.folder && ret.is_none())
+            .map(|k| KolossLive::new(k, sr, MAX_BLOCK));
+        let tm = TrackMix::new(p, t.stereo, clips, sr, t.strip.settings(), r)
+            .with_instrument(inst)
+            .with_koloss(koloss);
         tracks.push(match ret {
             // Returns: kein Laufzeitausgleich (wie im Browser)
             Some(j) => tm.into_return(j),
@@ -1669,6 +1693,28 @@ impl Engine {
         let units = t.fx.clone();
         self.update_rack(key, id, &old, units);
         self.prune_plugins();
+    }
+
+    /// Neue Einstellungen des KOLOSS einer Spur: gehen direkt an die laufende Engine (Stimmen klingen
+    /// weiter); hatte die Spur noch keinen KOLOSS, wird der Mix neu gebaut
+    pub fn set_koloss(&mut self, id: String, spec: KolossSpec) {
+        let Some(t) = self.last_mix.as_mut().and_then(|m| m.find_mut(&id)) else {
+            return;
+        };
+        let had = t.koloss.is_some();
+        t.koloss = Some(spec.clone());
+        if !had {
+            if let Some(spec) = self.last_mix.clone() {
+                self.set_mix(spec);
+            }
+            return;
+        }
+        let Some(key) = self.params.get(&id).map(|p| p.key) else {
+            return;
+        };
+        let mut p = Box::new(spec.params);
+        p.sanitize();
+        self.send(Cmd::Koloss { key, params: p, bpm: spec.bpm });
     }
 
     /// Live gespielte Taste an das Instrument-Plugin einer Spur (vel 0 = loslassen)
@@ -2176,6 +2222,7 @@ mod tests {
                 fx: vec![],
                 inst: vec![],
                 notes: vec![],
+                koloss: None,
                 bus: 1.0,
                 sends: [0.0; AUX_COUNT],
                 pre: [false; AUX_COUNT],
@@ -2292,6 +2339,54 @@ mod tests {
     /// Mithören über JACK: jack_iodelay schickt ein Messsignal in unseren Eingang und misst, wann es
     /// am Ausgang wieder ankommt (durch den Kanalzug der Spur). Braucht `jackd -d dummy`.
     /// Start: `cargo test -- --ignored --nocapture monitor_latency`
+    /// KOLOSS: live gespielte Taste klingt über die Engine, Regler gehen ohne Neubau durch
+    /// (jackd -d dummy laufen lassen, dann `cargo test --lib -- --ignored koloss_live_jack`)
+    #[test]
+    #[ignore]
+    fn koloss_live_jack() {
+        let mut e = Engine::new(AudioConfig {
+            host: Some("JACK".into()),
+            ..Default::default()
+        });
+        assert!(e.out.is_some(), "Ausgabe: {:?}", e.error);
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/koloss.json");
+        let f: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+        let params = f["cases"].as_array().unwrap().iter().find(|c| c["name"] == "STRAHL").unwrap()["params"].clone();
+        // Ohne Hall und Echo: sonst trägt der Ausklang den alten Pegel weiter
+        let mut params = params;
+        params["fx"]["reverb"]["on"] = false.into();
+        params["fx"]["delay"]["on"] = false.into();
+        let track = serde_json::json!({"id": "t", "gain": 1, "pan": 0, "stereo": true, "clips": [], "koloss": {"params": params, "bpm": 120}});
+        e.set_mix(MixSpec {
+            tracks: vec![serde_json::from_value(track).unwrap()],
+            returns: vec![],
+            master_gain: 1.0,
+        });
+        let peak = |e: &mut Engine, ms: u64| {
+            thread::sleep(Duration::from_millis(ms));
+            e.poll().meters.get("t").map(|m| m[0].max(m[2])).unwrap_or(0.0)
+        };
+        peak(&mut e, 200);
+        assert!(peak(&mut e, 200) == 0.0, "ohne Taste still");
+        e.note("t", 60, 100);
+        assert!(peak(&mut e, 400) > 0.01);
+        // Gehaltener Ton (Sustain)
+        let on = peak(&mut e, 200);
+        eprintln!("Taste gehalten: Spitze {on}");
+        assert!(on > 0.01);
+        // Regler: Pegel -24 dB, die Stimme klingt weiter (leiser)
+        let mut p2: KolossSpec = serde_json::from_value(serde_json::json!({"params": params, "bpm": 120})).unwrap();
+        p2.params.level = -24.0;
+        e.set_koloss("t".into(), p2);
+        peak(&mut e, 300);
+        let quiet = peak(&mut e, 200);
+        eprintln!("nach -24 dB: Spitze {quiet}");
+        assert!(quiet > 0.0 && quiet < on * 0.2);
+        e.note("t", 60, 0);
+        peak(&mut e, 4000);
+        assert!(peak(&mut e, 300) < 1e-4, "klingt aus");
+    }
+
     #[test]
     #[ignore]
     fn monitor_latency_jack() {

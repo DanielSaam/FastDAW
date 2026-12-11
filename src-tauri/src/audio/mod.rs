@@ -3,6 +3,7 @@ pub mod conv;
 pub mod engine;
 pub mod fxdsp;
 pub mod instr;
+pub mod koloss;
 pub mod master;
 pub mod mastering;
 pub mod mix;

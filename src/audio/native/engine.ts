@@ -16,7 +16,7 @@ import type { Range } from '../../timeline';
 import { AUTO_STEP, type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type RenderSpec, type ReturnSpec, type MasterSpec, type TrackSpec, native, parseRender, parseTake } from './bridge';
 import { mixTail, returnActive } from '../../auxsend';
 import type { FxUnit } from '../../fx/types';
-import { isPluginInstrument } from '../../midi/instrument';
+import { isKoloss, isPluginInstrument } from '../../midi/instrument';
 import { timelineNotes } from '../../midi/notes';
 import { nativeStrip } from './strip';
 import { MONITOR_CODE, recordWindow } from '../../monitoring';
@@ -27,7 +27,8 @@ function clipKey(spec: MixSpec): string {
   return spec.tracks
     .map((t) => {
       const inst = t.inst?.length ? `:${t.inst.map((u) => `${u.plugin?.format}${u.plugin?.path}${u.plugin?.id}`).join()}:${JSON.stringify(t.notes)}` : '';
-      return `${t.id}:${t.stereo}:${t.out ?? ''}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}${inst}`;
+      // KOLOSS: nur ob es ihn gibt; Reglerwerte gehen ohne Neubau an die laufende Engine
+      return `${t.id}:${t.stereo}:${t.out ?? ''}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}${inst}${t.koloss ? ':k' : ''}`;
     })
     .join('|');
 }
@@ -104,6 +105,7 @@ export class NativeEngine extends AudioEngine {
   private reductions = new Map<string, number>();
   /** Zuletzt gesendetes FX-Rack je Spur (JSON) */
   private lastFx = new Map<string, string>();
+  private lastKoloss = new Map<string, string>();
   private lastMaster = '';
   /** Pegelreduktion der Rack-Module aus der letzten Abfrage, Schlüssel "Spur-ID/Modul-ID" */
   private fxReductions: Record<string, number> = {};
@@ -276,6 +278,8 @@ export class NativeEngine extends AudioEngine {
       strip: nativeStrip(t.eq, t.comp),
       fx: withTempo(t.fx, p.bpm),
       ...(inst.length ? { inst, notes: timelineNotes(clips, p.bpm) } : {}),
+      // KOLOSS: live gespielte Tasten klingen in der Engine (über ASIO/JACK), die Clips bleiben gerechnete Puffer
+      ...(isKoloss(t.instrument) && t.kind !== 'folder' ? { koloss: { params: t.instrument.koloss, bpm: p.bpm } } : {}),
       clips: used.map((c) => {
         const f = fades.get(c.id)!;
         return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
@@ -369,8 +373,10 @@ export class NativeEngine extends AudioEngine {
     const paramKey = JSON.stringify([params, spec.masterGain]);
     const strips = new Map(spec.tracks.map((t) => [t.id, JSON.stringify(t.strip)]));
     const racks = new Map(all.map((t) => [t.id, JSON.stringify(t.fx)]));
+    const kolosses = new Map(spec.tracks.filter((t) => t.koloss).map((t) => [t.id, JSON.stringify(t.koloss)]));
     if (key !== this.lastClipKey) {
       this.lastClipKey = key;
+      this.lastKoloss = kolosses;
       this.lastParams = paramKey;
       this.lastStrips = strips;
       this.lastFx = racks;
@@ -396,6 +402,13 @@ export class NativeEngine extends AudioEngine {
       jobs.push(this.queue(() => native.fx(t.id, t.fx)));
     }
     this.lastFx = racks;
+    // KOLOSS-Regler, Preset, Tempo: direkt an die laufende Engine (Stimmen klingen weiter)
+    for (const t of spec.tracks) {
+      if (!t.koloss || this.lastKoloss.get(t.id) === kolosses.get(t.id)) continue;
+      const k = t.koloss;
+      jobs.push(this.queue(() => native.koloss(t.id, k)));
+    }
+    this.lastKoloss = kolosses;
     if (paramKey !== this.lastParams) {
       this.lastParams = paramKey;
       jobs.push(this.queue(() => native.params(params, spec.masterGain)));
@@ -745,9 +758,9 @@ export class NativeEngine extends AudioEngine {
     }
   }
 
-  /** Live gespielte Taste an ein Instrument-Plugin (die Engine spielt es über ASIO/JACK) */
+  /** Live gespielte Taste an ein Instrument-Plugin oder den KOLOSS (die Engine spielt über ASIO/JACK) */
   override liveNote(t: Track, pitch: number, vel: number): boolean {
-    if (!isPluginInstrument(t.instrument)) return false;
+    if (!isPluginInstrument(t.instrument) && !(isKoloss(t.instrument) && this.lastKoloss.has(t.id))) return false;
     void native.note(t.id, pitch, vel).catch(() => {});
     return true;
   }

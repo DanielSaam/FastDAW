@@ -198,16 +198,18 @@ export class MidiRenderer {
 
   /**
    * Eine Taste vorhören (Klaviatur antippen, Note setzen). Im Browser läuft der Ton durch den
-   * Kanalzug der Spur (EQ, FX, Fader); in der Desktop-App trocken über die Web-Audio-Ausgabe.
+   * Kanalzug der Spur (EQ, FX, Fader); in der Desktop-App spielen Plugins und KOLOSS in der
+   * nativen Engine (auch durch den Kanalzug), der Rest trocken über die Web-Audio-Ausgabe.
    */
   preview(t: Track, pitch: number, vel = 100, len = 0.35): void {
     const inst = t.instrument;
     if (!inst) return;
-    if (isPluginInstrument(inst)) {
-      // VST3/CLAP: die Engine spielt die Taste kurz an
-      if (this.engine.liveNote(t, pitch, vel)) setTimeout(() => this.engine.liveNote(t, pitch, 0), len * 1000);
+    // VST3/CLAP und in der Desktop-App der KOLOSS: die Engine spielt die Taste kurz an
+    if ((isPluginInstrument(inst) || inst.kind === 'koloss') && this.engine.liveNote(t, pitch, vel)) {
+      setTimeout(() => this.engine.liveNote(t, pitch, 0), len * 1000);
       return;
     }
+    if (isPluginInstrument(inst)) return;
     const sample = this.sampleFor(inst);
     if (inst.kind === 'sampler' && !sample) return;
     const out = this.engine.previewInput(t.id);
