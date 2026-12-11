@@ -65,6 +65,8 @@ const MAX_ROW = 32;
 const EDGE_PX = 10;
 const LONG_PRESS_MS = 450;
 const TAP_SLOP = 8;
+/** So lange klingt eine Taste beim Vorhören (Note setzen, verschieben) */
+const PREVIEW_S = 0.35;
 
 /** Gemeinsame Einstellungen aller Piano Rolls (gelten über Clips hinweg, nicht im Undo) */
 interface RollPrefs {
@@ -229,6 +231,8 @@ export class PianoRoll {
     this.size = { w: this.grid.clientWidth, h: this.grid.clientHeight };
     this.fitView(found.clip);
     this.render();
+    // Schon beim Öffnen laden: der erste Anschlag auf der Klaviatur klingt sofort
+    this.app.live.warm(found.track);
   }
 
   close(): void {
@@ -740,13 +744,13 @@ export class PianoRoll {
   private preview(p: number, vel = this.lastVel): void {
     const c = this.ctx;
     if (!c || this.app.engine.playing) return;
-    this.app.midi.preview(c.track, p, vel);
+    this.app.live.tap(c.track, p, vel, PREVIEW_S);
   }
 
   private previewChord(notes: Note[]): void {
     const c = this.ctx;
     if (!c || this.app.engine.playing) return;
-    for (const n of notes.slice(0, 6)) this.app.midi.preview(c.track, n.p, n.v);
+    for (const n of notes.slice(0, 6)) this.app.live.tap(c.track, n.p, n.v, PREVIEW_S);
   }
 
   private showLcd(n: Note | null, extra = ''): void {

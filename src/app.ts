@@ -140,6 +140,8 @@ export class App {
     noteOff: (p, at) => this.noteOff(p, at),
     devices: (names) => {
       this.setStatus(names.length ? `MIDI: ${names.join(', ')}` : 'MIDI: kein Keyboard angeschlossen');
+      const t = names.length ? this.noteTarget : null;
+      if (t) this.live.warm(t);
       this.emit();
     },
   });
@@ -367,6 +369,11 @@ export class App {
     if (this.engine.micOpen && !this.engine.recording && !this.engine.measuring && !this.project.tracks.some((t) => t.armed && !t.hidden && !t.instrument)) this.engine.closeMic();
     this.ensureMidi();
     this.live.prune(new Set(this.project.tracks.filter(isInstrument).map((t) => t.id)));
+    // Keyboard angeschlossen: Instrument der Zielspur schon laden, damit der erste Anschlag klingt
+    if (this.midiIn.devices.length) {
+      const t = this.noteTarget;
+      if (t) this.live.warm(t);
+    }
     this.emit(structural);
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => this.save(), 600);

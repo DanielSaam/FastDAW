@@ -26,6 +26,8 @@ test('Noten setzen, bearbeiten und hören', async ({ daw, page }) => {
   // NOTEN am gewählten Clip öffnet die Piano Roll
   await page.locator('.clip-tools [data-act=notes]').tap();
   await expect(page.locator('.piano-roll')).toBeVisible();
+  // Beim Öffnen ist der Live-Synth der Spur schon geladen (erster Anschlag klingt sofort)
+  await expect.poll(() => page.evaluate(() => (window.fastdaw.live as unknown as { slots: Map<string, unknown> }).slots.size)).toBe(1);
 
   const g = (await page.locator('.pr-grid').boundingBox())!;
   const at = (fx: number, fy: number) => ({ x: g.x + g.width * fx, y: g.y + g.height * fy });

@@ -53,7 +53,7 @@ export class LivePlayer {
     return { ctx: this.ownCtx, dest: this.ownCtx.destination };
   }
 
-  private async slot(t: Track): Promise<Slot | null> {
+  private async slot(t: Track, wake = true): Promise<Slot | null> {
     const { ctx, dest } = this.target(t);
     let s = this.slots.get(t.id);
     if (s && s.node.context !== ctx) {
@@ -80,7 +80,7 @@ export class LivePlayer {
       s.dest = dest;
     }
     this.send(s, t);
-    if (ctx instanceof AudioContext && ctx.state !== 'running') {
+    if (wake && ctx instanceof AudioContext && ctx.state !== 'running') {
       if (ctx === this.ownCtx) void ctx.resume();
       else void this.engine.resume();
     }
@@ -100,6 +100,31 @@ export class LivePlayer {
   refresh(t: Track): void {
     const s = this.slots.get(t.id);
     if (s && t.instrument && t.instrument.kind !== 'plugin') this.send(s, t);
+  }
+
+  /**
+   * Worklet der Spur schon vorbereiten (Piano Roll oder Instrument-Fenster geöffnet, Spur scharf):
+   * Modul laden und Instrument aufbauen, ohne den Audio-Kontext zu wecken. So klingt schon der
+   * erste Anschlag sofort und nicht erst nach dem Laden.
+   */
+  warm(t: Track): void {
+    // Desktop-App: nur im Kanalzug vorbereiten, keine eigene Ausgabe dafür öffnen
+    if (!t.instrument || t.instrument.kind === 'plugin' || this.slots.has(t.id) || !this.engine.previewInput(t.id)) return;
+    void this.slot(t, false);
+  }
+
+  /**
+   * Eine Taste kurz vorhören (Note setzen, Klaviatur antippen): spielt über den Live-Worklet, der
+   * nach len Sekunden gerechnetem Audio selbst loslässt. Nichts wird auf dem Haupt-Thread gerechnet.
+   */
+  tap(t: Track, p: number, v: number, len: number): void {
+    if (!t.instrument) return;
+    if (this.engine.liveNote(t, p, v)) {
+      setTimeout(() => this.engine.liveNote(t, p, 0), len * 1000);
+      return;
+    }
+    if (t.instrument.kind === 'plugin') return;
+    void this.slot(t).then((s) => s?.node.port.postMessage({ on: p, v, hold: len }));
   }
 
   /** Spuren, deren Instrument die Engine selbst spielt (VST3/CLAP), mit ihren Tasten */
