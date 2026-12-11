@@ -3,6 +3,7 @@
 // Instrument, das in der Desktop-App die native Engine spielt.
 
 import type { PluginRef } from '../fx/types';
+import { type KolossParams, normalizeKoloss } from './koloss/params';
 
 export type Wave = 'saw' | 'square' | 'tri' | 'sine';
 export const WAVES: Wave[] = ['saw', 'square', 'tri', 'sine'];
@@ -62,8 +63,8 @@ export interface SamplerParams {
   level: number;
 }
 
-/** synth/sampler: eingebaut (überall); plugin: VST3/CLAP-Instrument (nur Desktop-App) */
-export type InstrumentKind = 'synth' | 'sampler' | 'plugin';
+/** koloss/synth/sampler: eingebaut (überall); plugin: VST3/CLAP-Instrument (nur Desktop-App) */
+export type InstrumentKind = 'koloss' | 'synth' | 'sampler' | 'plugin';
 
 export interface Instrument {
   kind: InstrumentKind;
@@ -73,6 +74,13 @@ export interface Instrument {
   sampler: SamplerParams | null;
   /** VST3/CLAP-Instrument samt Zustand (kind 'plugin'); bleibt gespeichert, auch wenn man umschaltet */
   plugin?: PluginRef | null;
+  /** Großer Synth (kind 'koloss'); bleibt gespeichert, auch wenn man umschaltet */
+  koloss?: KolossParams;
+}
+
+/** Spielt den großen Synth KOLOSS */
+export function isKoloss(i: Instrument | null | undefined): i is Instrument & { koloss: KolossParams } {
+  return !!i && i.kind === 'koloss' && !!i.koloss;
 }
 
 /** Spielt ein VST3/CLAP-Instrument (klingt nur in der Desktop-App) */
@@ -178,6 +186,7 @@ export function normalizeInstrument(raw: unknown): Instrument | undefined {
     pr && (pr.format === 'vst3' || pr.format === 'clap') && typeof pr.path === 'string' && typeof pr.id === 'string'
       ? { format: pr.format, path: pr.path, id: pr.id, name: typeof pr.name === 'string' ? pr.name : 'Plugin', vendor: typeof pr.vendor === 'string' ? pr.vendor : '', ...(typeof pr.state === 'string' ? { state: pr.state } : {}) }
       : null;
-  const kind: InstrumentKind = i.kind === 'plugin' && plugin ? 'plugin' : i.kind === 'sampler' && sampler ? 'sampler' : 'synth';
-  return { kind, preset: typeof i.preset === 'string' ? i.preset : '', synth, sampler, ...(plugin ? { plugin } : {}) };
+  const koloss = i.koloss || i.kind === 'koloss' ? normalizeKoloss(i.koloss) : undefined;
+  const kind: InstrumentKind = i.kind === 'plugin' && plugin ? 'plugin' : i.kind === 'sampler' && sampler ? 'sampler' : i.kind === 'koloss' ? 'koloss' : 'synth';
+  return { kind, preset: typeof i.preset === 'string' ? i.preset : '', synth, sampler, ...(plugin ? { plugin } : {}), ...(koloss ? { koloss } : {}) };
 }

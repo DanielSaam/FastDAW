@@ -63,7 +63,8 @@ export class LivePlayer {
       // Inzwischen von einem anderen Aufruf angelegt
       s = this.slots.get(t.id);
       if (!s) {
-        const node = new AudioWorkletNode(ctx, 'live-synth', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+        // Stereo: der große Synth (KOLOSS) hat Unisono-Breite und Effekte
+        const node = new AudioWorkletNode(ctx, 'live-synth', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [2] });
         s = { node, dest, sent: '' };
         node.connect(dest);
         this.slots.set(t.id, s);
@@ -75,16 +76,27 @@ export class LivePlayer {
       s.node.connect(dest);
       s.dest = dest;
     }
-    const json = JSON.stringify(t.instrument);
-    if (json !== s.sent) {
-      s.sent = json;
-      s.node.port.postMessage({ inst: t.instrument, sample: t.instrument ? this.renderer.sampleFor(t.instrument) : null });
-    }
+    this.send(s, t);
     if (ctx instanceof AudioContext && ctx.state !== 'running') {
       if (ctx === this.ownCtx) void ctx.resume();
       else void this.engine.resume();
     }
     return s;
+  }
+
+  /** Instrument und Tempo an den Worklet, wenn sich etwas geändert hat */
+  private send(s: Slot, t: Track): void {
+    const bpm = this.renderer.bpm;
+    const json = JSON.stringify(t.instrument) + bpm;
+    if (json === s.sent) return;
+    s.sent = json;
+    s.node.port.postMessage({ bpm, inst: t.instrument, sample: t.instrument ? this.renderer.sampleFor(t.instrument) : null });
+  }
+
+  /** Regler gedreht: klingende Töne übernehmen die neuen Einstellungen sofort */
+  refresh(t: Track): void {
+    const s = this.slots.get(t.id);
+    if (s && t.instrument && t.instrument.kind !== 'plugin') this.send(s, t);
   }
 
   /** Spuren, deren Instrument die Engine selbst spielt (VST3/CLAP), mit ihren Tasten */
