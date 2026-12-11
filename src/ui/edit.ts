@@ -23,6 +23,7 @@ import { fmtBpm } from '../warp';
 import { notesSig, ticksToSec } from '../midi/notes';
 import { type Take, compSegments } from '../takes';
 import { isPortrait } from './portrait';
+import { INK, GRID_INK, SLIP_INK } from './theme';
 
 /** Spurkopf; etwas breiter seit Track View und Automationsmodus darin sitzen */
 /** Breite der Spurköpfe: quer 172 px, im Hochformat schmaler, damit die Zeitachse Platz hat */
@@ -839,7 +840,7 @@ export class EditWindow {
     const rowH = (H - 4 * dpr) / span;
     const bpm = this.app.project.bpm;
     const pps = (w * dpr) / c.duration;
-    g.fillStyle = 'rgba(10,20,10,0.85)';
+    g.fillStyle = INK.wave;
     for (const n of notes) {
       if (n.m) continue;
       const x = (ticksToSec(n.t, bpm) - c.offset) * pps - x0 * dpr;
@@ -868,7 +869,7 @@ export class EditWindow {
       const lo = cols[x * 2] * k, hi = cols[x * 2 + 1] * k;
       const over = hi > 1 || lo < -1;
       const l = Math.max(-1, lo), u = Math.min(1, hi);
-      g.fillStyle = over ? '#c62a1f' : 'rgba(10,20,10,0.85)';
+      g.fillStyle = over ? INK.waveOver : INK.wave;
       g.fillRect(x, mid - u * mid, 1, Math.max(1, (u - l) * mid));
     }
     return cv;
@@ -927,8 +928,8 @@ export class EditWindow {
 
     // --- Marker-Lineal: Abschnitte als farbige Balken, Marker als gelbe Fähnchen ---
     const mg = g.createLinearGradient(0, 0, 0, MARK_H);
-    mg.addColorStop(0, '#b4b4b0');
-    mg.addColorStop(1, '#a3a39f');
+    mg.addColorStop(0, INK.markerTop);
+    mg.addColorStop(1, INK.markerBottom);
     g.fillStyle = mg;
     g.fillRect(0, 0, w, MARK_H);
     g.font = 'bold 10px Tahoma, Verdana, sans-serif';
@@ -979,13 +980,13 @@ export class EditWindow {
       g.fillText(m.name, x + 9, MARK_H / 2 + 0.5);
       g.restore();
     });
-    g.fillStyle = '#6d6d6a';
+    g.fillStyle = INK.rulerLine;
     g.fillRect(0, MARK_H - 1, w, 1);
 
     // --- Takt-Lineal ---
     const top = MARK_H;
     const h = RULER_H - MARK_H;
-    g.fillStyle = '#c9c9c4';
+    g.fillStyle = INK.rulerBg;
     g.fillRect(0, top, w, h);
     const loop = project.loop;
     if (loop) {
@@ -1021,23 +1022,23 @@ export class EditWindow {
     for (let b = firstBar; b <= lastBar; b++) {
       const x = b * bar * this.px - sl;
       if (b % every === 0) {
-        g.fillStyle = '#222';
+        g.fillStyle = INK.rulerText;
         g.fillRect(Math.round(x), top + 7, 1, h - 7);
         g.fillText(String(b + 1), x + 3, top + 8);
       }
       if (beat * this.px > 10) {
-        g.fillStyle = '#555';
+        g.fillStyle = INK.rulerTick;
         for (let k = 1; k < project.beatsPerBar; k++) g.fillRect(Math.round(x + k * beat * this.px), RULER_H - 6, 1, 6);
       }
     }
     if (this.app.ui.grid) {
       // Rasterteilung als kurze Striche unten im Lineal
-      g.fillStyle = '#777';
+      g.fillStyle = INK.rulerSub;
       for (const l of gridLines(sl / this.px, (sl + w) / this.px, this.app.gridSpec, this.px)) {
         if (l.level === 2) g.fillRect(Math.round(X(l.time)), RULER_H - 3, 1, 3);
       }
     }
-    g.fillStyle = '#888';
+    g.fillStyle = INK.rulerLine;
     g.fillRect(0, RULER_H - 1, w, 1);
     this.drawGrid();
   }
@@ -1869,8 +1870,8 @@ export class EditWindow {
 }
 
 /** Farben der Rasterlinien je Ebene (Taktstrich, Zählzeit, Unterteilung) */
-const GRID_STYLE = ['rgba(20,24,40,0.55)', 'rgba(20,24,40,0.3)', 'rgba(20,24,40,0.15)'];
-const SLIP_STYLE = ['rgba(20,24,40,0.22)', null, null];
+const GRID_STYLE = GRID_INK;
+const SLIP_STYLE = SLIP_INK;
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 

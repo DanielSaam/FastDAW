@@ -9,6 +9,7 @@
 // Gezeichnet wird in vier Canvas-Flächen, nur wenn sich etwas ändert; der Playhead ist ein
 // DOM-Strich, der per transform wandert (siehe perf-Regeln in ui/frameloop.ts).
 
+import { INK } from './theme';
 import type { App } from '../app';
 import type { Clip, Track } from '../model';
 import { popupMenu } from './menu';
@@ -448,11 +449,11 @@ export class PianoRoll {
 
   private drawRuler(c: Clip, w: number): void {
     const g = this.canvas(this.ruler, w, RULER_H);
-    g.fillStyle = '#c9c9c5';
+    g.fillStyle = INK.rulerBg;
     g.fillRect(0, 0, w, RULER_H);
     const { from, to } = this.window(c);
     // Clip-Bereich hell, Rest dunkler
-    g.fillStyle = '#e2e2dc';
+    g.fillStyle = INK.rulerClip;
     g.fillRect(this.x(from), 0, (to - from) * this.ppt, RULER_H);
     const bar = this.barTicks;
     const beat = PPQ;
@@ -466,7 +467,7 @@ export class PianoRoll {
       const x = Math.round(this.x(t)) + 0.5;
       const isBar = t % bar === 0;
       if (!isBar && beat * this.ppt < 10) continue;
-      g.fillStyle = '#333';
+      g.fillStyle = INK.rulerText;
       g.fillRect(x, isBar ? 0 : RULER_H - 6, 1, isBar ? RULER_H : 6);
       const n = t / bar;
       if (isBar && n % every === 0) g.fillText(String(n + 1), x + 3, 3);

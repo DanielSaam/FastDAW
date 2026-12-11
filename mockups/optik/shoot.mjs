@@ -158,6 +158,70 @@ for (const size of sizes) {
           (strips.find((s) => s.querySelector('b')?.textContent === '3') ?? strips[0])?.click();
         });
         await page.waitForTimeout(800);
+      } else if (['menu', 'trackmenu', 'rename', 'color', 'confirm', 'browser', 'locations', 'grid'].includes(v)) {
+        await view(page, 'edit');
+        const pick = async (re) => page.locator('.popup-menu .menu-item', { hasText: re }).first().click();
+        if (v === 'menu') await page.locator('.topbar .menu-btn').first().click();
+        else if (v === 'browser') await page.keyboard.press('Control+o');
+        else if (v === 'locations') await page.locator('.rc-markers .rc-btn').last().click();
+        else if (v === 'grid') await page.locator('.rc-grid').first().click({ position: { x: 5, y: 5 }, delay: 700 }).catch(() => page.locator('.rc-grid').first().click());
+        else {
+          await page.locator('.th-name').nth(1).click();
+          await page.waitForTimeout(300);
+          if (v === 'rename') await pick(/Umbenennen/);
+          if (v === 'color') await pick(/Farbe/);
+          if (v === 'confirm') await pick(/löschen/i);
+        }
+        await page.waitForTimeout(700);
+      } else if (['eq', 'comp', 'picker', 'narrow', 'master'].includes(v)) {
+        await view(page, 'mix');
+        await play(page);
+        if (v === 'eq') await page.locator('.eq-module').first().click();
+        if (v === 'comp') await page.locator('.dyn-module').first().click();
+        if (v === 'master') await page.evaluate(() => document.querySelectorAll('.fx-module')[document.querySelectorAll('.fx-module').length - 1].click());
+        if (v === 'narrow') await page.locator('.cheek-btn').first().click();
+        if (v === 'picker') {
+          await page.evaluate(() => [...document.querySelectorAll('.fx-module')].find((s) => s.querySelector('b')?.textContent === '3')?.click());
+          await page.waitForTimeout(400);
+          await page.locator('.fx-add').first().click();
+        }
+        await page.waitForTimeout(800);
+      } else if (['auto', 'warp', 'takes'].includes(v)) {
+        await view(page, 'edit');
+        await page.evaluate((v) => {
+          const a = window.fastdaw;
+          const t = a.project.tracks;
+          if (v === 'auto') {
+            t[0].auto.volume = [{ t: 0, v: -6 }, { t: 2, v: 0 }, { t: 4, v: -12 }, { t: 6, v: -3 }];
+            a.ui.autoView[t[0].id] = 'volume';
+            a.ui.autoView[t[1].id] = 'pan';
+          }
+          if (v === 'warp') { a.ui.selectedClipId = 'c3'; a.ui.selectedTrackId = t[3].id; }
+          a.changed();
+          a.emit(true);
+        }, v);
+        await page.waitForTimeout(400);
+        if (v === 'warp') await page.locator('.clip-tools [data-act=warp]').first().click();
+        await page.waitForTimeout(600);
+      } else if (v === 'rec') {
+        await page.evaluate(() => { window.fastdaw.ui.view = 'rec'; window.fastdaw.emit(true); });
+        await page.waitForTimeout(600);
+      } else if (v === 'synth' || v === 'sampler') {
+        await view(page, 'edit');
+        await page.evaluate(() => {
+          const a = window.fastdaw;
+          const t = a.project.tracks.find((x) => x.instrument);
+          a.ui.selectedTrackId = t.id;
+          a.ui.selectedClipId = t.clips[0].id;
+          a.emit(true);
+        });
+        await page.waitForTimeout(300);
+        await page.locator('.clip-tools [data-act=notes]').click();
+        await page.waitForTimeout(300);
+        await page.locator('.pr-inst').click();
+        await page.waitForTimeout(400);
+        await page.locator('.inst-panel button', { hasText: v === 'synth' ? 'SYNTH' : 'SAMPLER' }).first().click();
+        await page.waitForTimeout(800);
       } else if (v === 'roll' || v === 'koloss') {
         await view(page, 'edit');
         await page.evaluate(() => {
