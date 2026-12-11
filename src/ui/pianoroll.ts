@@ -13,6 +13,7 @@ import type { App } from '../app';
 import type { Clip, Track } from '../model';
 import { popupMenu } from './menu';
 import { instrumentSheet } from './instrument';
+import { isPortrait } from './portrait';
 import {
   CHORDS,
   KEY_NAMES,
@@ -168,6 +169,7 @@ export class PianoRoll {
         <button class="pr-btn pr-tog pr-loop" data-act="loop" title="Clip im Loop abspielen"><small>LOOP</small><b>⟲</b></button>
         <button class="pr-btn pr-rec" data-act="rec" title="Noten aufnehmen: MIDI-Keyboard oder Klaviatur links (mit LOOP: Overdub in diesen Clip)"><b>●</b></button>
         <button class="pr-btn pr-play" data-act="play" title="Wiedergabe (Leertaste)"><b>▶</b></button>
+        <span class="pr-break" aria-hidden="true"></span>
       </div>
       <div class="pr-body">
         <canvas class="pr-corner-cv" aria-hidden="true"></canvas>
@@ -337,7 +339,8 @@ export class PianoRoll {
     this.ppt = w / (span * 1.04);
     this.scrollT = from - span * 0.01;
     const h = Math.max(120, this.size.h || 250);
-    this.rowH = h < 300 ? 14 : 18;
+    // Hochformat: höhere Zeilen, damit Tasten und Noten unter den Finger passen
+    this.rowH = h < 300 ? 14 : isPortrait() ? 22 : 18;
     const notes = c.midi!.notes;
     const mid = notes.length ? notes.reduce((s, n) => s + n.p, 0) / notes.length : 60;
     this.scrollY = (127 - mid) * this.rowH - h / 2;
