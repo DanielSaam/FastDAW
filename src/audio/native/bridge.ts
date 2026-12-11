@@ -78,7 +78,29 @@ export interface PollResult {
   xruns: number;
   recording: boolean;
   recSeconds: number;
+  /** Ein Plugin wurde in seinem Editor verstellt: Zustand vor dem Speichern abholen */
+  pluginsDirty: boolean;
+  /** Module, deren Plugin nicht lädt: "Rack-ID/Modul-ID" → Grund */
+  pluginErrors: Record<string, string>;
   error: string | null;
+}
+
+/** Ein gefundener Effekt (Plugin-Suche) */
+export interface PluginEntry {
+  format: 'vst3' | 'clap';
+  path: string;
+  id: string;
+  name: string;
+  vendor: string;
+  version: string;
+  /** Art laut Plugin, z. B. "Dynamics", "EQ", "reverb" */
+  category: string;
+}
+
+export interface PluginScan {
+  plugins: PluginEntry[];
+  failed: { path: string; error: string }[];
+  dirs: string[];
 }
 
 export interface ClipSpec {
@@ -181,6 +203,12 @@ export const native = {
     }),
   recPosition: () => invoke<number | null>('engine_rec_position'),
   recStop: () => invoke<ArrayBuffer>('engine_rec_stop'),
+  /** Gefundene Plugins; rescan = Ordner neu durchsuchen, force = auch unveränderte Dateien neu öffnen */
+  plugins: (rescan = false, force = false) => invoke<PluginScan>('plugins_list', { rescan, force }),
+  /** Zustände der Plugins (Base64), Schlüssel "Rack-ID/Modul-ID"; all = false: nur verstellte */
+  pluginStates: (all = false) => invoke<Record<string, string>>('engine_plugin_states', { all }),
+  /** Oberfläche eines Plugins in eigenem Fenster */
+  pluginEditor: (key: string, title: string) => invoke<void>('engine_plugin_editor', { key, title }),
 };
 
 /** Antwort von engine_rec_stop zerlegen: Kopf (Kanäle, Überläufe, Start in s), dann Kanäle als f32 */

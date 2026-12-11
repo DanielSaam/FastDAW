@@ -2,6 +2,7 @@
 //! Die Oberfläche spricht die Engine über die Befehle unten an (src/audio/native/ im Web-Code).
 
 mod audio;
+mod plugins;
 
 use std::path::PathBuf;
 
@@ -13,6 +14,8 @@ use tauri::{Manager, State};
 struct App {
     engine: EngineHandle,
     config_file: Option<PathBuf>,
+    /// Ergebnis der letzten Plugin-Suche (plugins.json)
+    plugin_cache: Option<PathBuf>,
 }
 
 fn load_config(path: &Option<PathBuf>) -> AudioConfig {
@@ -151,12 +154,61 @@ fn engine_rec_stop(app: State<'_, App>) -> Result<Response, String> {
     Ok(Response::new(app.engine.call(|e| e.stop_recording())?))
 }
 
+/// Gefundene Plugins. rescan = false: aus dem Zwischenspeicher, falls vorhanden (sonst suchen);
+/// rescan = true: alle Ordner neu durchsuchen (geänderte Dateien werden neu geöffnet, force = alle)
+#[tauri::command(async)]
+async fn plugins_list(app: State<'_, App>, rescan: bool, force: bool) -> Result<plugins::scan::ScanResult, String> {
+    let cache = app.plugin_cache.clone();
+    if !rescan {
+        if let Some(r) = cache.as_deref().and_then(plugins::scan::cached) {
+            return Ok(r);
+        }
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let result = tauri::async_runtime::spawn_blocking(move || plugins::scan::scan_all(cache.as_deref(), force, Some(&exe)))
+        .await
+        .map_err(|e| e.to_string())?;
+    // Module, deren Plugin vorher fehlte, jetzt noch einmal laden
+    app.engine.call(|e| e.plugins_retry())?;
+    Ok(result)
+}
+
+/// Zustände der Plugins (Base64), Schlüssel "Spur-ID/Modul-ID"; all = false: nur verstellte
+#[tauri::command(async)]
+fn engine_plugin_states(app: State<'_, App>, all: bool) -> Result<std::collections::HashMap<String, String>, String> {
+    app.engine.call(move |e| e.plugin_states(all))
+}
+
+/// Oberfläche eines Plugins in eigenem Fenster öffnen
+#[tauri::command(async)]
+fn engine_plugin_editor(app: State<'_, App>, key: String, title: String) -> Result<(), String> {
+    let k = key.clone();
+    let p = app.engine.call(move |e| e.plugin(&k))?.ok_or("Plugin ist nicht geladen")?;
+    plugins::editor_open(&p, title)
+}
+
 pub fn run() {
+    // Plugin-Suche: die App startet sich selbst mit --scan-plugin, je Plugin-Datei ein Prozess
+    let args: Vec<String> = std::env::args().collect();
+    if args.get(1).map(String::as_str) == Some("--scan-plugin") {
+        std::process::exit(plugins::scan::child_main(&args[2..]));
+    }
+
     tauri::Builder::default()
         .setup(|app| {
-            let config_file = app.path().app_config_dir().ok().map(|d| d.join("audio.json"));
+            // Plugins verlangen den Haupt-Thread für fast alles außer dem Rechnen
+            let handle = app.handle().clone();
+            plugins::mainthread::install(move |task| handle.run_on_main_thread(task).is_ok(), plugins::tick_all);
+            plugins::editor::set_app(app.handle().clone());
+            let dir = app.path().app_config_dir().ok();
+            let config_file = dir.as_ref().map(|d| d.join("audio.json"));
+            let plugin_cache = dir.as_ref().map(|d| d.join("plugins.json"));
             let engine = EngineHandle::start(load_config(&config_file));
-            app.manage(App { engine, config_file });
+            app.manage(App {
+                engine,
+                config_file,
+                plugin_cache,
+            });
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -181,12 +233,16 @@ pub fn run() {
             engine_rec_start,
             engine_rec_position,
             engine_rec_stop,
+            plugins_list,
+            engine_plugin_states,
+            engine_plugin_editor,
         ])
         // Hauptfenster zu: auch das Mastering-Fenster schließen und die App beenden
         .on_window_event(|window, event| {
             if window.label() == "main" && matches!(event, tauri::WindowEvent::Destroyed) {
                 window.app_handle().exit(0);
             }
+            plugins::editor::on_window_event(window, event);
         })
         .run(tauri::generate_context!())
         .expect("FastDAW konnte nicht starten");

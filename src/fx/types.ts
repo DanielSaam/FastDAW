@@ -11,6 +11,24 @@ export interface FxUnit {
   on: boolean;
   /** Reglerwerte, Schlüssel = FxParamDef.id */
   params: Record<string, number>;
+  /** Nur type 'plugin': welches fremde Plugin (VST3/CLAP) und sein gespeicherter Zustand */
+  plugin?: PluginRef;
+}
+
+/**
+ * Fremdes Plugin im Rack (nur Desktop-App). Im Browser bleibt das Modul überbrückt, der Zustand
+ * wird aber unverändert mitgespeichert.
+ */
+export interface PluginRef {
+  format: 'vst3' | 'clap';
+  /** Datei oder Bundle auf dem Rechner, auf dem es eingesetzt wurde */
+  path: string;
+  /** VST3: Klassen-ID (32 Hex-Zeichen), CLAP: Plugin-ID */
+  id: string;
+  name: string;
+  vendor: string;
+  /** Zustand des Plugins (Base64), wie es ihn selbst speichert */
+  state?: string;
 }
 
 export interface FxParamDef {
@@ -55,7 +73,8 @@ export interface FxProcessor {
 }
 
 /** Gruppe in der Auswahlliste (siehe FX_CATEGORIES in registry.ts) */
-export type FxCategory = 'dyn' | 'color' | 'space';
+/** 'plugin' = fremde Plugins, eigene Spalte nur in der Desktop-App */
+export type FxCategory = 'dyn' | 'color' | 'space' | 'plugin';
 
 export interface FxDef {
   /** Fester Schlüssel, wird gespeichert. Nie umbenennen. */

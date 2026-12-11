@@ -162,6 +162,10 @@ export class App {
         if (start !== null) this.takeSaver.setStart(start);
       }
     };
+    // Plugin im eigenen Fenster verstellt: speichern (ohne Rückgängig-Schritt)
+    this.engine.onPluginsDirty = () => {
+      if (this.saveTimer === null) this.saveTimer = window.setTimeout(() => void this.save(), 1500);
+    };
     this.engine.onDropout = (total) => {
       const what = this.engine.recording ? 'Aufnahme' : 'Wiedergabe';
       this.setStatus(`⚠ ${total} Audio-Aussetzer bei der ${what}. Abhilfe: Session-Menü → Audio-Puffer größer stellen`);
@@ -272,6 +276,8 @@ export class App {
         if (!this.engine.recording) await this.takeSaver.finish();
       }
     }
+    // Desktop: was im Editor eines Plugins verstellt wurde, gehört ins Projekt
+    await this.engine.flushPluginStates(this.project);
     const json = JSON.stringify(this.project);
     if (json === this.lastSaved) return;
     try {

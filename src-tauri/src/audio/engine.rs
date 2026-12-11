@@ -33,6 +33,7 @@ use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, LiveInput, Met
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::space::build_convolver;
 use super::strip::{StripSettings, StripSpec};
+use crate::plugins::host::{self as plughost, PluginHost};
 
 // ---------------------------------------------------------------------------------------------
 // Einstellungen und Beschreibung für die Oberfläche
@@ -543,6 +544,7 @@ impl OutState {
             } else {
                 None
             };
+            crate::plugins::set_transport(self.playing, self.pos, self.metro.bpm);
             self.mix.render(self.pos, n, self.playing, input, l, r);
             // Master-Sektion, Meter hinter dem Limiter, dann MONO (nur Abhöre)
             self.master.process(l, r, master, &self.shared.master_gr);
@@ -949,6 +951,10 @@ pub struct Poll {
     pub xruns: u32,
     pub recording: bool,
     pub rec_seconds: f64,
+    /// Ein Plugin wurde in seinem Editor verstellt (Zustand fürs Speichern abholen)
+    pub plugins_dirty: bool,
+    /// Module, deren Plugin nicht lädt: "Spur-ID/Modul-ID" → Grund
+    pub plugin_errors: HashMap<String, String>,
     pub error: Option<String>,
 }
 
@@ -976,6 +982,8 @@ pub struct Engine {
     /// einen geladenen Treiber pro Prozess: läuft ein Stream, bricht cpals Aufzählung beim ersten
     /// fremden Treiber ab und zeigt nur den aktiven (oder gar keinen) an.
     asio_cache: Option<HostInfo>,
+    /// Laufende VST3/CLAP-Instanzen der Rack-Module
+    pub plugins: PluginHost,
 }
 
 fn host_by_name(name: &str) -> Option<cpal::Host> {
@@ -1149,6 +1157,7 @@ impl Engine {
             host_name: String::new(),
             error: None,
             asio_cache: None,
+            plugins: PluginHost::default(),
         };
         e.restart();
         e
@@ -1196,6 +1205,9 @@ impl Engine {
             Ok(rig) => self.out = Some(rig),
             Err(e) => self.error = Some(e),
         }
+        // Plugins auf die (vielleicht neue) Samplerate; noch rechnet kein Rack mit ihnen
+        let sr = self.sr();
+        self.plugins.set_rate(sr);
         // Mix, Master und Metronom wieder einspielen
         if let Some(spec) = self.last_mix.take() {
             self.set_mix(spec);
@@ -1486,10 +1498,13 @@ impl Engine {
         self.buffers.retain(|k, _| keep.contains(k));
     }
 
-    pub fn set_mix(&mut self, spec: MixSpec) {
+    pub fn set_mix(&mut self, mut spec: MixSpec) {
         self.collect_garbage();
-        let routing = Routing::new(&spec.tracks);
         let sr = self.sr();
+        for t in spec.tracks.iter_mut().chain(spec.returns.iter_mut()) {
+            self.plugins.attach(&t.id, &mut t.fx, sr);
+        }
+        let routing = Routing::new(&spec.tracks);
         let frames = |s: f64| (s * sr).round() as i64;
         let mut tracks = vec![];
         let mut ids = std::collections::HashSet::new();
@@ -1547,6 +1562,21 @@ impl Engine {
         let mut mix = Mix::new(tracks);
         mix.latency = latency;
         self.send(Cmd::SetMix(Box::new(mix)));
+        self.prune_plugins();
+    }
+
+    /// Plugin-Instanzen freigeben, die in keinem Rack mehr stecken
+    fn prune_plugins(&mut self) {
+        let mut keep = std::collections::HashSet::new();
+        if let Some(spec) = &self.last_mix {
+            for t in spec.tracks.iter().chain(&spec.returns) {
+                keep.extend(t.fx.iter().filter(|u| u.plugin.is_some()).map(|u| plughost::key(&t.id, &u.id)));
+            }
+        }
+        if let Some(m) = &self.master {
+            keep.extend(m.fx.iter().filter(|u| u.plugin.is_some()).map(|u| plughost::key(MASTER_ID, &u.id)));
+        }
+        self.plugins.prune(&keep);
     }
 
     /// EQ/Kompressor-Regler: nur die Einstellungen schicken, der Mix bleibt
@@ -1567,12 +1597,15 @@ impl Engine {
     }
 
     /// FX-Rack einer Spur: nur Werte/IN → einzelne Befehle, sonst neues Rack
-    pub fn set_fx(&mut self, id: String, units: Vec<FxUnitSpec>) {
+    pub fn set_fx(&mut self, id: String, mut units: Vec<FxUnitSpec>) {
+        let sr = self.sr();
+        self.plugins.attach(&id, &mut units, sr);
         if id == MASTER_ID {
             if let Some(m) = &mut self.master {
                 let old = std::mem::replace(&mut m.fx, units.clone());
                 self.update_rack(MASTER_KEY, id, &old, units);
             }
+            self.prune_plugins();
             return;
         }
         let Some(key) = self.params.get(&id).map(|p| p.key) else {
@@ -1593,6 +1626,27 @@ impl Engine {
         let old = std::mem::replace(&mut t.fx, units);
         let units = t.fx.clone();
         self.update_rack(key, id, &old, units);
+        self.prune_plugins();
+    }
+
+    /// Zustände der Plugins fürs Projekt (Base64), nur verstellte oder alle
+    pub fn plugin_states(&mut self, all: bool) -> HashMap<String, String> {
+        self.plugins.take_states(all)
+    }
+
+    pub fn plugin(&self, key: &str) -> Option<Arc<crate::plugins::Plugin>> {
+        self.plugins.get(key)
+    }
+
+    /// Nach einer neuen Plugin-Suche: Module, deren Plugin nicht lud, noch einmal versuchen
+    pub fn plugins_retry(&mut self) {
+        self.plugins.retry();
+        if let Some(spec) = self.last_mix.clone() {
+            self.set_mix(spec);
+        }
+        if let Some(m) = self.master.clone() {
+            self.set_master(m);
+        }
     }
 
     /// Spektrum-Samples mitschicken (Mastering-Konsole offen)
@@ -1601,7 +1655,9 @@ impl Engine {
     }
 
     /// Master-Sektion: Einstellungen als Befehl, Rack wie bei einer Spur
-    pub fn set_master(&mut self, spec: MasterSpec) {
+    pub fn set_master(&mut self, mut spec: MasterSpec) {
+        let sr = self.sr();
+        self.plugins.attach(MASTER_ID, &mut spec.fx, sr);
         self.send(Cmd::Master(spec.settings));
         let old = self.master.take().map(|m| m.fx);
         let units = spec.fx.clone();
@@ -1613,6 +1669,7 @@ impl Engine {
                 self.send(Cmd::Rack { key: MASTER_KEY, rack });
             }
         }
+        self.prune_plugins();
     }
 
     /// Gleiche Module in gleicher Reihenfolge: nur Werte/IN schicken, sonst neues Rack
@@ -1732,6 +1789,12 @@ impl Engine {
     pub fn poll(&mut self) -> Poll {
         self.run_ir_jobs();
         self.collect_garbage();
+        if self.plugins.latency_changed() {
+            // Ein Plugin rechnet jetzt mit anderer Laufzeit: Ausgleich neu planen
+            if let Some(spec) = self.last_mix.clone() {
+                self.set_mix(spec);
+            }
+        }
         let s = &self.shared;
         let sr = self.sr();
         let side = |m: &Meter| {
@@ -1789,6 +1852,8 @@ impl Engine {
             xruns: s.xruns.load(Ordering::Relaxed),
             recording: s.recording.load(Ordering::Relaxed),
             rec_seconds,
+            plugins_dirty: self.plugins.any_dirty(),
+            plugin_errors: self.plugins.errors(),
             error: s.error.lock().ok().and_then(|g| g.clone()).or_else(|| self.error.clone()),
         }
     }
