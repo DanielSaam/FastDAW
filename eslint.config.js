@@ -13,7 +13,7 @@ export default tseslint.config(
   },
   {
     // Node-Skripte und End-to-End-Tests, deren page.evaluate-Callbacks im Browser laufen
-    files: ['scripts/**/*.mjs', 'e2e/**/*.ts', 'playwright.config.ts'],
+    files: ['scripts/**/*.mjs', 'mockups/**/*.mjs', 'e2e/**/*.ts', 'playwright.config.ts'],
     languageOptions: { globals: { ...globals.node, ...globals.browser } },
   },
   {

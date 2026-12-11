@@ -170,7 +170,7 @@ export function drawLane(cv: HTMLCanvasElement, w: number, h: number, d: LaneDra
   g.beginPath();
   path.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y)));
   g.lineWidth = 2;
-  g.strokeStyle = off || !lane.length ? 'rgba(30,30,30,0.45)' : '#111';
+  g.strokeStyle = off || !lane.length ? 'rgba(230,236,242,0.4)' : '#eef3f8';
   g.setLineDash(off || !lane.length ? [5, 4] : []);
   g.stroke();
   g.setLineDash([]);

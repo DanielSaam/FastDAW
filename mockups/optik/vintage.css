@@ -1,0 +1,318 @@
+/* Vorschlag B "Vintage-Pult": warme 70er-Jahre-Konsole. Blaugrauer Hammerschlaglack, Tasten wie
+   Elfenbein-Kappen an alten Bandmaschinen, bernsteinfarbene Anzeigen statt Cyan, Namen auf
+   cremefarbenem Abdeckband wie mit Filzstift beschriftet, Holz an den Enden.
+
+canvas-map {
+  ".ruler": { "#c9c9c4": "#2b2620", "#6d6d6a": "#000000", "#222": "#e9d9b4", "#555": "#8a7a5e", "#777": "#6b5f4c", "#888": "#000000" },
+  ".grid-lines": { "rgba(20,24,40,0.55)": "rgba(255,214,150,0.20)", "rgba(20,24,40,0.3)": "rgba(255,214,150,0.11)", "rgba(20,24,40,0.15)": "rgba(255,214,150,0.05)", "rgba(20,24,40,0.22)": "rgba(255,214,150,0.09)" },
+  ".wave": { "rgba(10,20,10,0.85)": "rgba(248,236,206,0.92)" },
+  "gradient": { "#b4b4b0": "#3a332b", "#a3a39f": "#2e2822" },
+  ".pr-ruler, .pr-corner-cv": { "#c9c9c5": "#2b2620", "#e2e2dc": "#352f28", "#333": "#e9d9b4" }
+} end-map */
+
+:root {
+  --vfd: #ffb547;
+  --enamel-hi: #6d7a85;
+  --enamel: #56626c;
+  --enamel-lo: #434d56;
+  --ivory: #efe6cf;
+  --amber: #ffb547;
+}
+
+body {
+  background: #1a1714;
+}
+
+/* Anzeigen: Bernstein statt Cyan */
+.lcd,
+.lcd-btn,
+.pr-lcd {
+  color: var(--amber) !important;
+  text-shadow: 0 0 7px rgba(255, 170, 60, 0.65) !important;
+  background: radial-gradient(ellipse at 50% 0%, #2a1b0c, #0d0904 70%) !important;
+  border: 1px solid #000;
+  border-radius: 3px;
+  box-shadow: inset 0 0 10px #000, 0 1px 0 rgba(255, 255, 255, 0.15);
+}
+
+/* ---------- Topbar: Hammerschlaglack, Holzwangen, Elfenbeintasten ---------- */
+.topbar,
+.pr-bar {
+  background:
+    radial-gradient(circle at 20% 40%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.5px) 0 0 / 5px 5px,
+    radial-gradient(circle at 70% 70%, rgba(0, 0, 0, 0.08) 0 1px, transparent 1.5px) 0 0 / 7px 7px,
+    linear-gradient(var(--enamel-hi), var(--enamel) 45%, var(--enamel-lo));
+  border-bottom: 3px solid #2a1a0e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25), 0 2px 6px rgba(0, 0, 0, 0.5);
+}
+
+.topbar-row {
+  border-left: 10px solid #5a361d;
+  border-right: 10px solid #5a361d;
+  border-image: linear-gradient(90deg, #3c2414, #6a4226 50%, #2e1b0e) 1;
+}
+
+.seg,
+.pr-tools {
+  border: 1px solid #1b1f23;
+  border-radius: 3px;
+  overflow: hidden;
+  box-shadow: 0 2px 0 rgba(0, 0, 0, 0.35);
+}
+
+.seg-btn,
+.pr-btn,
+.kl-tab {
+  background: linear-gradient(#fbf5e6, var(--ivory) 40%, #cfc4a8);
+  color: #2b241a;
+  border-color: #6b604c;
+  box-shadow: inset 0 1px 0 #fff, inset 0 -2px 0 rgba(0, 0, 0, 0.18);
+  font-family: 'Arial Narrow', Arial, sans-serif;
+  font-weight: bold;
+}
+
+.pr-btn small {
+  color: #6b604c;
+}
+
+.seg-btn.on,
+.pr-btn.on,
+.kl-tab.on {
+  background: radial-gradient(ellipse at 50% 60%, #ffd789, #f0a83c 70%, #c77d1d);
+  color: #2a1500;
+  box-shadow: inset 0 0 8px rgba(255, 255, 255, 0.5), 0 0 10px rgba(255, 170, 60, 0.45);
+  text-shadow: none;
+}
+
+.pr-btn.on small {
+  color: #5a3505;
+}
+
+.seg-btn:disabled {
+  color: #a59a82;
+}
+
+.transport {
+  background: linear-gradient(#2d2620, #1b1612);
+  border-radius: 4px;
+  box-shadow: inset 0 1px 3px #000, 0 1px 0 rgba(255, 255, 255, 0.2);
+}
+
+/* Transport: dicke Bandmaschinentasten */
+.tp {
+  border: 1px solid #1a1510;
+  border-radius: 3px;
+  background: linear-gradient(#fbf5e6, var(--ivory) 40%, #c9bd9f);
+  box-shadow: inset 0 1px 0 #fff, inset 0 -3px 0 rgba(0, 0, 0, 0.2), 0 2px 2px #000;
+  color: #2b241a;
+}
+
+.tp-play.on {
+  background: radial-gradient(ellipse at 50% 60%, #c8ff9a, #63c33a 70%, #2f7c19);
+  color: #0d2a05;
+}
+
+.tp-rec {
+  color: #b3221a;
+}
+
+.menu-btn {
+  border: 1px solid #1b1f23;
+}
+
+/* ---------- Edit-Fenster ---------- */
+.edit-window {
+  background: #221e1a;
+}
+
+.ruler-row {
+  background: #2b2620;
+  border-bottom: 1px solid #000;
+}
+
+.ruler-corner {
+  background: linear-gradient(var(--enamel-hi), var(--enamel-lo));
+  border-right: 2px solid #2a1a0e;
+  color: #e9e1cc;
+}
+
+.rc-btn,
+.th-view,
+.mini,
+.hw-flat {
+  border: 1px solid #3a3226;
+  background: linear-gradient(#fbf5e6, var(--ivory) 40%, #cfc4a8);
+  box-shadow: inset 0 1px 0 #fff, inset 0 -2px 0 rgba(0, 0, 0, 0.15);
+  color: #2b241a;
+}
+
+.rc-loop.on {
+  background: radial-gradient(ellipse at 50% 60%, #ffd789, #f0a83c 70%, #c77d1d);
+}
+
+.track-row {
+  background: #2a2520;
+  border-bottom: 1px solid #120f0c;
+}
+
+.track-row:nth-child(even) {
+  background: #26221d;
+}
+
+.track-row.selected {
+  background: #352c22;
+}
+
+.track-head {
+  background:
+    radial-gradient(circle at 20% 40%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.5px) 0 0 / 5px 5px,
+    linear-gradient(90deg, var(--enamel-hi), var(--enamel));
+  border-right: 2px solid #2a1a0e;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.2), 3px 0 6px rgba(0, 0, 0, 0.4);
+  color: #fff;
+}
+
+.track-row.selected .track-head {
+  background: linear-gradient(90deg, #7b8a96, #64717c);
+}
+
+/* Name auf Abdeckband */
+.th-name {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 1px 6px;
+  background: linear-gradient(#f6edd3, #e7dbb8);
+  color: #1d1a14;
+  font-family: 'Arial Narrow', Arial, sans-serif;
+  font-size: 13px;
+  transform: rotate(-0.6deg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+
+.th-name b {
+  color: #7a6a50;
+}
+
+.th-color {
+  width: 6px;
+  border-right: 1px solid #1a1510;
+}
+
+.mini.solo.on {
+  background: #f2c31b;
+}
+
+.mini.mute.on {
+  background: #ef8f1a;
+}
+
+.mini.fx.on {
+  background: radial-gradient(ellipse at 50% 60%, #ffd789, #f0a83c 70%, #c77d1d);
+}
+
+.th-auto {
+  border-color: #1a1510;
+}
+
+/* Clips: gedeckte Bandfarben, cremefarbene Wellenform */
+.clip {
+  background: color-mix(in srgb, color-mix(in srgb, var(--c) 55%, #8c7656) 40%, #1d1915);
+  border: 1px solid #0d0b09;
+  border-radius: 3px;
+}
+
+.clip-name {
+  background: color-mix(in srgb, var(--c) 55%, #8c7656);
+  color: #fff8e6;
+  font-weight: bold;
+  text-shadow: 0 1px 1px rgba(0, 0, 0, 0.5);
+}
+
+.clip.selected {
+  border-color: var(--amber);
+  box-shadow: 0 0 0 1px var(--amber), 0 0 10px rgba(255, 170, 60, 0.4);
+}
+
+/* ---------- Mixer: Hammerschlaglack, Abdeckband-Scribble ---------- */
+.mix-window {
+  background: linear-gradient(#2d2925, #1c1916);
+}
+
+.console-brand {
+  background: linear-gradient(#3c2414, #6a4226 50%, #3c2414);
+  color: #f0d9a0;
+}
+
+.strip {
+  background:
+    radial-gradient(circle at 20% 40%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.5px) 0 0 / 5px 5px,
+    radial-gradient(circle at 70% 70%, rgba(0, 0, 0, 0.09) 0 1px, transparent 1.5px) 0 0 / 7px 7px,
+    linear-gradient(90deg, #4b5660, var(--enamel-hi) 12%, #5f6b76 50%, #525d67 88%, #424c55);
+  border-left: 1px solid #8592a0;
+  border-right: 1px solid #1c2126;
+}
+
+.strip:not(.strip-master) .scribble {
+  background: transparent;
+  box-shadow: none;
+  padding: 2px 1px;
+}
+
+.strip:not(.strip-master) .scribble {
+  box-shadow: inset 0 -3px 0 var(--c, #ccc);
+  min-width: 0;
+  overflow: hidden;
+}
+
+.scribble-name {
+  font: bold 12px 'Arial Narrow', Arial, sans-serif;
+  letter-spacing: 0.3px;
+  text-overflow: ellipsis;
+  color: #1d1a14;
+  background: linear-gradient(#f6edd3, #e2d5b0);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.5);
+  border-radius: 0;
+  transform: rotate(-0.8deg);
+}
+
+.strip:nth-child(even) .scribble-name {
+  transform: rotate(0.6deg);
+}
+
+.knob-cap {
+  background: radial-gradient(circle at 40% 30%, #fff8e8, #d9cdb0 45%, #9a8e72 85%);
+}
+
+.knob-skirt {
+  background: repeating-conic-gradient(#1e1a15 0 6deg, #3a332a 6deg 12deg);
+}
+
+.channel-num {
+  color: #f6edd3;
+}
+
+/* ---------- Mastering-Pult ---------- */
+.mc-head {
+  background:
+    radial-gradient(circle at 20% 40%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.5px) 0 0 / 5px 5px,
+    linear-gradient(var(--enamel-hi), var(--enamel) 45%, var(--enamel-lo));
+  border-bottom: 3px solid #2a1a0e;
+}
+
+.mc-desk {
+  background:
+    radial-gradient(circle at 20% 40%, rgba(255, 255, 255, 0.05) 0 1px, transparent 1.5px) 0 0 / 5px 5px,
+    radial-gradient(circle at 70% 70%, rgba(0, 0, 0, 0.09) 0 1px, transparent 1.5px) 0 0 / 7px 7px,
+    linear-gradient(#5f6b76, #525d67 40%, #47515a);
+}
+
+.mc-val,
+.mc-chip {
+  color: var(--amber) !important;
+  text-shadow: 0 0 5px rgba(255, 170, 60, 0.6) !important;
+}
+
+.mc-lufs-main,
+.mc-lufs {
+  color: var(--amber);
+}
