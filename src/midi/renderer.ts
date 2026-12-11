@@ -6,11 +6,11 @@
 // Die gerechneten Puffer landen nie in IndexedDB: Sie entstehen beim Laden einer Session neu.
 
 import type { AudioEngine } from '../audio/engine';
-import { type Clip, type Project, type Track, midiBufferId } from '../model';
+import { type Clip, type Project, midiBufferId } from '../model';
 import { type Instrument, isKoloss, isPluginInstrument } from './instrument';
 import { renderKoloss } from './koloss/engine';
 import type { Note } from './notes';
-import { type SampleData, type Voice, renderNotes, renderVoices, tailOf } from './synth';
+import { type SampleData, renderNotes } from './synth';
 
 interface Job {
   clipId: string;
@@ -58,7 +58,6 @@ export class MidiRenderer {
   private queue = new Map<string, Job>();
   private nextId = 1;
   private samples = new Map<string, SampleData>();
-  private previewCtx: AudioContext | null = null;
   private lastProject: Project | null = null;
 
   /** Fertige Puffer: ids, die neu sind (Engine muss die Clips erst planen) bzw. ersetzt wurden */
@@ -194,62 +193,5 @@ export class MidiRenderer {
       this.samples.set(key, data);
     }
     return data;
-  }
-
-  /**
-   * Eine Taste vorhören (Klaviatur antippen, Note setzen). Im Browser läuft der Ton durch den
-   * Kanalzug der Spur (EQ, FX, Fader); in der Desktop-App spielen Plugins und KOLOSS in der
-   * nativen Engine (auch durch den Kanalzug), der Rest trocken über die Web-Audio-Ausgabe.
-   */
-  preview(t: Track, pitch: number, vel = 100, len = 0.35): void {
-    const inst = t.instrument;
-    if (!inst) return;
-    // VST3/CLAP und in der Desktop-App der KOLOSS: die Engine spielt die Taste kurz an
-    if ((isPluginInstrument(inst) || inst.kind === 'koloss') && this.engine.liveNote(t, pitch, vel)) {
-      setTimeout(() => this.engine.liveNote(t, pitch, 0), len * 1000);
-      return;
-    }
-    if (isPluginInstrument(inst)) return;
-    const sample = this.sampleFor(inst);
-    if (inst.kind === 'sampler' && !sample) return;
-    const out = this.engine.previewInput(t.id);
-    let ctx: BaseAudioContext;
-    let dest: AudioNode;
-    if (out) {
-      ctx = out.context;
-      dest = out;
-      void this.engine.resume();
-    } else {
-      this.previewCtx ??= new AudioContext({ latencyHint: 'interactive' });
-      ctx = this.previewCtx;
-      dest = ctx.destination;
-      void this.previewCtx.resume();
-    }
-    const sr = ctx.sampleRate;
-    if (isKoloss(inst)) {
-      // Taste mit dem großen Synth: kurz offline rechnen (stereo, mit Effekten, höchstens 4 s)
-      const ticks = Math.round((len * (this.bpm / 60)) * 960);
-      const [l, r] = renderKoloss([{ p: pitch, t: 0, d: Math.max(1, ticks), v: vel }], { ...inst.koloss, arp: { ...inst.koloss.arp, on: false } }, this.bpm, sr);
-      const n = Math.max(1, Math.min(l.length, 4 * sr));
-      const buf = new AudioBuffer({ numberOfChannels: 2, length: n, sampleRate: sr });
-      buf.copyToChannel(l.subarray(0, n) as Float32Array<ArrayBuffer>, 0);
-      buf.copyToChannel(r.subarray(0, n) as Float32Array<ArrayBuffer>, 1);
-      const src = ctx.createBufferSource();
-      src.buffer = buf;
-      src.connect(dest);
-      src.start();
-      src.onended = () => src.disconnect();
-      return;
-    }
-    const voice: Voice = { start: 0, end: len, vel: vel / 127, pitch: [{ at: 0, to: pitch, glide: 0 }] };
-    const frames = Math.ceil(Math.min(4, len + tailOf(inst)) * sr);
-    const data = renderVoices([voice], inst, sr, frames, sample);
-    const buf = new AudioBuffer({ numberOfChannels: 1, length: Math.max(1, frames), sampleRate: sr });
-    buf.copyToChannel(data as Float32Array<ArrayBuffer>, 0);
-    const src = ctx.createBufferSource();
-    src.buffer = buf;
-    src.connect(dest);
-    src.start();
-    src.onended = () => src.disconnect();
   }
 }

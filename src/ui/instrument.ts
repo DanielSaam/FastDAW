@@ -87,6 +87,7 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
   return new Promise((resolve) => {
     const track = app.track(trackId);
     if (!track?.instrument) return resolve();
+    app.live.warm(track);
     const back = document.createElement('div');
     back.className = 'inst-backdrop';
     const panel = document.createElement('div');
