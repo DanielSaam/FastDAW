@@ -8,8 +8,8 @@ import type { Track } from '../model';
 import type { MidiRenderer } from './renderer';
 import workletUrl from './synth-worklet.ts?worker&url';
 
-/** So lange klingt ein Anschlag mindestens, dessen Loslassen kam, bevor der Worklet bereit war */
-const TAP_MS = 120;
+/** So lange klingt ein Anschlag (s), dessen Loslassen kam, bevor der Worklet bereit war */
+const TAP_S = 0.12;
 
 interface Slot {
   node: AudioWorkletNode;
@@ -116,16 +116,11 @@ export class LivePlayer {
     }
     if (t.instrument.kind === 'plugin') return;
     void this.slot(t).then((s) => {
-      if (!s) return;
-      s.node.port.postMessage({ on: p, v });
       // Schon wieder losgelassen, während der Worklet noch lud (erster Anschlag, kurzes Antippen):
-      // das Loslassen fand keinen Worklet und ging verloren. Kurz klingen lassen, dann nachschicken
-      // (außer die Taste ist inzwischen wieder gedrückt, dann kommt ihr eigenes Loslassen)
-      if (!this.down.get(t.id)?.has(p)) {
-        setTimeout(() => {
-          if (!this.down.get(t.id)?.has(p)) s.node.port.postMessage({ off: p });
-        }, TAP_MS);
-      }
+      // das Loslassen fand keinen Worklet. Der Worklet lässt die Taste nach TAP_S Audio selbst los
+      // (gezählt in gerechneten Samples: der erste KOLOSS-Aufbau kann den Audio-Thread kurz aufhalten)
+      const hold = this.down.get(t.id)?.has(p) ? undefined : TAP_S;
+      s?.node.port.postMessage({ on: p, v, hold });
     });
   }
 
