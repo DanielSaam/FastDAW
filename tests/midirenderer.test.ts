@@ -102,3 +102,30 @@ describe('MidiRenderer', () => {
     expect(r.pending).toBe(false);
   });
 });
+
+describe('renderKey', () => {
+  it('ändert sich mit jeder Note, Länge, Stärke, Slide und Stumm, nicht mit Kopien', async () => {
+    const { renderKey } = await import('../src/midi/renderer');
+    const base = [
+      { p: 60, t: 0, d: 240, v: 100 },
+      { p: 64, t: 240, d: 240, v: 90 },
+    ];
+    const k = renderKey(base, 'i');
+    expect(renderKey(base.map((n) => ({ ...n })), 'i')).toBe(k);
+    const variants = [
+      (n: (typeof base)[0]) => (n.p = 61),
+      (n: (typeof base)[0]) => (n.t = 1),
+      (n: (typeof base)[0]) => (n.d = 239.5),
+      (n: (typeof base)[0]) => (n.v = 99),
+      (n: (typeof base)[0] & { s?: 1 }) => (n.s = 1),
+      (n: (typeof base)[0] & { m?: 1 }) => (n.m = 1),
+    ];
+    for (const f of variants) {
+      const c = base.map((n) => ({ ...n }));
+      f(c[1]);
+      expect(renderKey(c, 'i')).not.toBe(k);
+    }
+    expect(renderKey(base.slice(0, 1), 'i')).not.toBe(k);
+    expect(renderKey(base, 'j')).not.toBe(k);
+  });
+});

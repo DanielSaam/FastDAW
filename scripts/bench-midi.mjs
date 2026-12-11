@@ -98,8 +98,8 @@ const r = await page.evaluate(async () => {
     a.changed(true);
     await idle();
     const t0 = performance.now();
-    for (let i = 0; i < 10; i++) a.midi.sync(a.project);
-    out.syncMs = (performance.now() - t0) / 10;
+    for (let i = 0; i < 40; i++) a.midi.sync(a.project);
+    out.syncMs = (performance.now() - t0) / 40;
   }
   return out;
 });

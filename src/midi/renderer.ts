@@ -6,7 +6,7 @@
 // Die gerechneten Puffer landen nie in IndexedDB: Sie entstehen beim Laden einer Session neu.
 
 import type { AudioEngine } from '../audio/engine';
-import { type Clip, type Project, midiBufferId } from '../model';
+import { type Project, type Track, midiBufferId } from '../model';
 import { type Instrument, isKoloss, isPluginInstrument } from './instrument';
 import { renderKoloss } from './koloss/engine';
 import type { Note } from './notes';
@@ -22,10 +22,43 @@ interface Job {
   sample: SampleData | null;
 }
 
-/** Was das Klangergebnis bestimmt (ohne Lage des Clips auf der Timeline) */
-function renderKey(c: Clip, inst: Instrument, bpm: number, sr: number): string {
+/** Was am Instrument das Klangergebnis bestimmt (einmal je Spur und Abgleich) */
+function instKey(inst: Instrument, bpm: number, sr: number): string {
   const i = isKoloss(inst) ? { k: 'k', s: inst.koloss } : inst.kind === 'sampler' && inst.sampler ? { k: 's', s: inst.sampler, g: inst.synth.glide, m: inst.synth.mono } : { k: 'y', s: inst.synth };
-  return hash(JSON.stringify([c.midi!.notes, i, bpm, sr]));
+  return hash(JSON.stringify([i, bpm, sr]));
+}
+
+const f64 = new Float64Array(1);
+const u32 = new Uint32Array(f64.buffer);
+
+/**
+ * Was das Klangergebnis eines Clips bestimmt (ohne Lage auf der Timeline): Noten als Zahlen
+ * gehasht (kein JSON: läuft bei jeder Änderung für jeden MIDI-Clip) plus Instrument.
+ */
+export function renderKey(notes: readonly Note[], inst: string): string {
+  let a = 0x811c9dc5 ^ notes.length, b = 0x5bd1e995;
+  for (let i = 0; i < notes.length; i++) {
+    const n = notes[i];
+    // Ganze Ticks sind die Regel; Bruchteile gehen über ihre Bits ein
+    const t = n.t, d = n.d;
+    const w0 = n.p | ((n.v + (n.s ? 128 : 0) + (n.m ? 256 : 0)) << 8);
+    const w1 = t === (t | 0) ? t : bits(t);
+    const w2 = d === (d | 0) ? d : bits(d);
+    a = Math.imul(a ^ w0, 0x01000193);
+    b = Math.imul(b ^ w0, 0x5bd1e995);
+    a = Math.imul(a ^ w1, 0x01000193);
+    b = Math.imul(b ^ w1, 0x5bd1e995);
+    a = Math.imul(a ^ w2, 0x01000193);
+    b = Math.imul(b ^ w2, 0x5bd1e995);
+    a ^= a >>> 15;
+    b ^= b >>> 13;
+  }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36) + inst;
+}
+
+function bits(x: number): number {
+  f64[0] = x;
+  return u32[0] ^ Math.imul(u32[1], 0x9e3779b1);
 }
 
 /** FNV-1a, zweimal mit verschiedenem Startwert (64 Bit reichen gegen Zufallstreffer) */
@@ -89,6 +122,8 @@ export class MidiRenderer {
     const seen = new Set<object>();
     const live = new Set<string>();
     const dropped: string[] = [];
+    let ik: string | null = null;
+    let ikTrack: Track | null = null;
     for (const t of p.tracks) {
       for (const c of t.clips) {
         if (!c.midi) continue;
@@ -109,7 +144,11 @@ export class MidiRenderer {
         const sample = this.sampleFor(t.instrument);
         if (t.instrument.kind === 'sampler' && !sample) continue;
         const sr = this.engine.ctx.sampleRate;
-        const key = renderKey(c, t.instrument, p.bpm, sr);
+        if (ik === null || ikTrack !== t) {
+          ik = instKey(t.instrument, p.bpm, sr);
+          ikTrack = t;
+        }
+        const key = renderKey(c.midi.notes, ik);
         if (this.done.get(c.id) === key && this.engine.buffers.has(id)) continue;
         const running = this.lanes.find((l) => l.job?.clipId === c.id);
         if (running?.job!.key === key) continue;
