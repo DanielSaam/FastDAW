@@ -2,18 +2,19 @@
 // Rust (src-tauri/src/audio/), nah am Treiber (ASIO, WASAPI, PipeWire, JACK, ALSA).
 //
 // NativeEngine erbt von der Web-Audio-Engine, damit die ganze Oberfläche unverändert bleibt:
-// Dekodieren, Export (OfflineAudioContext), Wellenformen und alles, was die native Engine noch
-// nicht kann (Export), laufen weiter über Web Audio bzw.
-// sind im Desktop-Prototyp nur nicht zu hören. Der Web-Audio-Kontext bleibt angehalten und gibt
-// nichts aus. Überschrieben wird, was die native Engine selbst macht.
+// Dekodieren und Wellenformen laufen weiter über Web Audio. Der Web-Audio-Kontext bleibt
+// angehalten und gibt nichts aus. Überschrieben wird, was die native Engine selbst macht, auch
+// WAV-Export und Bounce in Place (offline in Rust, mit Plugins: src-tauri/src/audio/offline.rs).
 import { AudioEngine, type LoopRecord, type RecordResult } from '../engine';
-import { type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../../automation';
+import { AUTO_PARAMS, type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../../automation';
 import { clipGainDb, trackFades } from '../../fades';
 import { replaceRange } from '../../clips';
-import { type Clip, type Project, type Track, dbToGain, isBus, outputOf } from '../../model';
+import { type Clip, type Project, type Track, dbToGain, isBus, outputOf, projectLength } from '../../model';
+import { type BounceOptions, type BounceResult, compact, tailLength, trackSpan } from '../export';
+import { rackTail } from '../../fx/registry';
 import type { Range } from '../../timeline';
-import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type ReturnSpec, type MasterSpec, native, parseTake } from './bridge';
-import { returnActive } from '../../auxsend';
+import { AUTO_STEP, type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type RenderSpec, type ReturnSpec, type MasterSpec, type TrackSpec, native, parseRender, parseTake } from './bridge';
+import { mixTail, returnActive } from '../../auxsend';
 import type { FxUnit } from '../../fx/types';
 import { nativeStrip } from './strip';
 import { MONITOR_CODE, recordWindow } from '../../monitoring';
@@ -27,6 +28,29 @@ function clipKey(spec: MixSpec): string {
 /** TAPE ECHO braucht das Tempo für SYNC (im Browser setTempo) */
 function withTempo(fx: FxUnit[], bpm: number): FxUnit[] {
   return fx.map((u) => (u.type === 'echo' ? { ...u, params: { ...u.params, bpm } } : u));
+}
+
+/** Ausklang, den Export und Bounce für Plugins zusätzlich rendern (s); Stille am Ende fällt weg */
+const PLUGIN_TAIL = 8;
+
+/** Steckt in einem der Racks ein eingeschaltetes Plugin? */
+function hasPlugins(racks: readonly FxUnit[][]): boolean {
+  return racks.some((fx) => fx.some((u) => u.on && u.plugin));
+}
+
+/** Hat die Spur Automation, die beim Rendern laufen muss? */
+function automated(t: Track): boolean {
+  return AUTO_PARAMS.some((param) => autoOn(t, param));
+}
+
+/** Stille am Ende weg, aber nie kürzer als keep Samples */
+function trimTail(buf: AudioBuffer, keep: number): AudioBuffer {
+  const chans = Array.from({ length: buf.numberOfChannels }, (_, c) => buf.getChannelData(c));
+  const length = tailLength(chans, keep);
+  if (length >= buf.length) return buf;
+  const out = new AudioBuffer({ length, numberOfChannels: chans.length, sampleRate: buf.sampleRate });
+  chans.forEach((d, c) => out.copyToChannel(d.subarray(0, length), c));
+  return out;
 }
 
 /** Wie oft die Engine abgefragt wird (ms): Position, Meter, Aussetzer */
@@ -215,29 +239,30 @@ export class NativeEngine extends AudioEngine {
     return t.clips.flatMap((c) => replaceRange([{ ...c }], s.range.start, s.range.end));
   }
 
+  /** Kanal einer Spur bzw. eines Routing-Ordners für die Engine */
+  private channelSpec(p: Project, t: Track, clips: Clip[], levels: Levels): TrackSpec {
+    const used = clips.filter((c) => this.buffers.has(c.bufferId));
+    const fades = trackFades(used);
+    return {
+      id: t.id,
+      stereo: t.stereo,
+      folder: isBus(t),
+      out: outputOf(p, t),
+      ...levels,
+      strip: nativeStrip(t.eq, t.comp),
+      fx: withTempo(t.fx, p.bpm),
+      clips: used.map((c) => {
+        const f = fades.get(c.id)!;
+        return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
+      }),
+    };
+  }
+
   private buildSpec(p: Project): MixSpec {
     const pos = this._nplaying ? this.position() : null;
     // Routing-Ordner kommen als eigene Kanäle mit (EQ, Kompressor, Rack, Pan, Sends, Meter),
     // ihre Spuren spielen dort hinein; einfache Ordner haben keinen Kanal
-    const tracks = p.tracks
-      .filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)))
-      .map((t) => {
-        const clips = this.nativeClips(t).filter((c) => this.buffers.has(c.bufferId));
-        const fades = trackFades(clips);
-        return {
-          id: t.id,
-          stereo: t.stereo,
-          folder: isBus(t),
-          out: outputOf(p, t),
-          ...this.levels(p, t, pos),
-          strip: nativeStrip(t.eq, t.comp),
-          fx: withTempo(t.fx, p.bpm),
-          clips: clips.map((c) => {
-            const f = fades.get(c.id)!;
-            return { buffer: c.bufferId, start: c.start, offset: c.offset, duration: c.duration, gain: dbToGain(clipGainDb(c)), fadeIn: f.fadeIn, fadeOut: f.fadeOut, inShape: f.inShape, outShape: f.outShape };
-          }),
-        };
-      });
+    const tracks = p.tracks.filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t))).map((t) => this.channelSpec(p, t, this.nativeClips(t), this.levels(p, t, pos)));
     return { tracks, returns: this.returnSpecs(p), masterGain: dbToGain(p.masterDb) };
   }
 
@@ -578,6 +603,101 @@ export class NativeEngine extends AudioEngine {
         const s = u.plugin && this.pluginStates.get(`${host}/${u.id}`);
         if (s) u.plugin!.state = s;
       }
+    }
+  }
+
+  // ---------- Export und Bounce (offline in der nativen Engine, mit Plugins) ----------
+
+  /** Bounce to Disk: derselbe Mix wie bei der Wiedergabe, samt Plugins und Master-Sektion */
+  override async renderMix(p: Project, onProgress?: (f: number) => void): Promise<AudioBuffer> {
+    await this.flushPluginStates(p);
+    const sr = this.ctx.sampleRate;
+    const active = p.tracks.filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)));
+    const base = projectLength(p) + 0.5 + mixTail(p);
+    const plugins = hasPlugins([...active.map((t) => t.fx), ...p.returns.map((r) => r.fx), p.master.fx]);
+    const length = base + (plugins ? PLUGIN_TAIL : 0);
+    const auto: Record<string, string> = {};
+    const tracks: TrackSpec[] = [];
+    for (const t of active) {
+      tracks.push(this.channelSpec(p, t, t.clips, { ...this.levels(p, t, null), monitor: 0 }));
+      if (automated(t)) auto[t.id] = await this.uploadAuto(t.id, 0, length, sr, (pos) => this.levels(p, t, pos));
+    }
+    const { input, eq, comp, width, limiter } = p.master;
+    const buf = await this.renderNative(
+      {
+        mix: { tracks, returns: this.returnSpecs(p).map((r) => ({ ...r, monitor: 0 })), masterGain: dbToGain(p.masterDb) },
+        master: { input, eq, comp, width, limiter, fx: withTempo(p.master.fx, p.bpm), mono: false, compare: null },
+        start: 0,
+        length,
+        auto,
+        direct: false,
+        bpm: p.bpm,
+      },
+      onProgress,
+    );
+    // Ausklang der Plugins (Hall usw.) nur so weit, wie noch etwas zu hören ist
+    return plugins ? trimTail(buf, Math.ceil(base * buf.sampleRate)) : buf;
+  }
+
+  /** Bounce in Place: eine Spur mit Kanalzug, Rack und Plugins, auf Wunsch mit Fader und Pan */
+  override async renderTrack(p: Project, t: Track, opts: BounceOptions, onProgress?: (f: number) => void): Promise<BounceResult | null> {
+    const span = trackSpan(t);
+    if (!span) return null;
+    await this.flushPluginStates(p);
+    const sr = this.ctx.sampleRate;
+    const keep = span.end - span.start;
+    const length = keep + rackTail(t.fx, p.bpm) + (hasPlugins([t.fx]) ? PLUGIN_TAIL : 0);
+    // Wie export.ts postFader: Fader, Pan und Mute-Automation, aber kein festes Mute/Solo
+    const levels = (pos: number): Levels => {
+      const at = (param: AutoParam) => (autoOn(t, param) ? valueAt(t.auto[param], pos, param, staticValue(t, param)) : staticValue(t, param));
+      const muted = autoOn(t, 'mute') && at('mute') >= 0.5;
+      return { gain: muted ? 0 : audioValue('volume', at('volume')), pan: at('pan'), bus: 1, sends: [0, 0], pre: [false, false], active: false, monitor: 0 };
+    };
+    const auto: Record<string, string> = {};
+    if (opts.postFader && automated(t)) auto[t.id] = await this.uploadAuto(t.id, span.start, length, sr, levels);
+    const ch = { ...this.channelSpec(p, t, t.clips, levels(span.start)), folder: false, out: null };
+    const buf = await this.renderNative(
+      { mix: { tracks: [ch], returns: [], masterGain: 1 }, master: null, start: span.start, length, auto, direct: !opts.postFader, bpm: p.bpm },
+      onProgress,
+    );
+    return { buffer: compact(buf, Math.ceil(keep * buf.sampleRate)), start: span.start };
+  }
+
+  /** Automation eines Kanals als Tabelle in die Engine laden (Pegel, Pan, Send A, Send B je AUTO_STEP) */
+  private async uploadAuto(id: string, from: number, length: number, sr: number, at: (pos: number) => Levels): Promise<string> {
+    const count = Math.ceil((length * sr) / AUTO_STEP) + 2;
+    const data = new Float32Array(count * 4);
+    for (let k = 0; k < count; k++) {
+      const lv = at(from + (k * AUTO_STEP) / sr);
+      data[k] = lv.gain;
+      data[count + k] = lv.pan;
+      data[2 * count + k] = lv.sends[0];
+      data[3 * count + k] = lv.sends[1];
+    }
+    const key = `auto:${id}:${++this.autoSeq}`;
+    await native.uploadRaw(key, 4, data);
+    return key;
+  }
+
+  private autoSeq = 0;
+
+  private async renderNative(spec: RenderSpec, onProgress?: (f: number) => void): Promise<AudioBuffer> {
+    await this.ensureUploaded(new Set(spec.mix.tracks.flatMap((t) => t.clips.map((c) => c.buffer))));
+    const timer = onProgress
+      ? setInterval(() => {
+          native
+            .renderProgress()
+            .then((f) => f !== null && onProgress(f))
+            .catch(() => {});
+        }, 250)
+      : undefined;
+    try {
+      const { sampleRate, channels } = parseRender(await native.render(spec));
+      const out = new AudioBuffer({ length: Math.max(1, channels[0].length), numberOfChannels: 2, sampleRate });
+      channels.forEach((d, c) => out.copyToChannel(d as Float32Array<ArrayBuffer>, c));
+      return out;
+    } finally {
+      clearInterval(timer);
     }
   }
 

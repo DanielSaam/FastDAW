@@ -216,6 +216,8 @@ pub struct TrackMix {
     rack: Option<Box<Rack>>,
     /// Laufzeitausgleich (PDC): wartet, bis die Spur mit der langsamsten gleichzieht
     pdc: Option<Box<Delay>>,
+    /// Bounce vor dem Fader: Ausgang direkt hinter dem Rack (beide Seiten voll), ohne Sends
+    pub direct: bool,
 }
 
 impl TrackMix {
@@ -245,6 +247,7 @@ impl TrackMix {
             strip_settings: strip,
             rack: Some(rack),
             pdc: None,
+            direct: false,
         }
     }
 
@@ -263,6 +266,20 @@ impl TrackMix {
     /// Ausgang in die Bus-Schiene `index` statt auf die Summe (Spur in einem Routing-Ordner)
     pub fn routed_to(mut self, index: Option<usize>) -> Self {
         self.out = index;
+        self
+    }
+
+    /// Kanalzug sofort im Zielzustand (Offline-Rendern)
+    pub fn snapped(mut self) -> Self {
+        self.strip.snap();
+        self
+    }
+
+    /// Bounce vor dem Fader: Ausgang voll auf beiden Seiten, keine Sends
+    pub fn into_direct(mut self) -> Self {
+        self.direct = true;
+        self.cur = [1.0; 4];
+        self.send_cur = [0.0; AUX_COUNT];
         self
     }
 
@@ -427,10 +444,13 @@ impl Mix {
             t.mon_cur = mon_to;
             let live = mon_from > 0.0 || mon_to > 0.0;
             let p = &t.params;
-            let g = p.gain.load();
-            let [gl, gr] = side_gains(g, p.pan.load(), t.stereo);
-            let target = [gl, gr, g, p.bus.load()];
-            let send_to: [f32; AUX_COUNT] = std::array::from_fn(|j| p.sends[j].load());
+            let (target, send_to) = if t.direct {
+                ([1.0; 4], [0.0; AUX_COUNT])
+            } else {
+                let g = p.gain.load();
+                let [gl, gr] = side_gains(g, p.pan.load(), t.stereo);
+                ([gl, gr, g, p.bus.load()], std::array::from_fn(|j| p.sends[j].load()))
+            };
             let pre: [bool; AUX_COUNT] = std::array::from_fn(|j| p.pre[j].load(Ordering::Relaxed));
             let (from, send_from) = (t.cur, t.send_cur);
             t.cur = target;

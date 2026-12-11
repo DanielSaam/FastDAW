@@ -25,7 +25,7 @@ pub mod runloop;
 
 use std::cell::UnsafeCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 
 use serde::{Deserialize, Serialize};
@@ -91,22 +91,22 @@ pub struct Transport {
     pub sr: f64,
 }
 
-static T_PLAYING: AtomicBool = AtomicBool::new(false);
-static T_POS: AtomicI64 = AtomicI64::new(0);
-static T_BPM: AtomicU64 = AtomicU64::new(0);
+thread_local! {
+    /// Ablauf des Threads, der gerade rechnet: Audio-Thread (live) oder Offline-Rendern (Export,
+    /// Bounce). Beide rechnen ihre Plugins im eigenen Thread, so stört der Export die Wiedergabe nicht.
+    static TRANSPORT: std::cell::Cell<(bool, i64, f64)> = const { std::cell::Cell::new((false, 0, 0.0)) };
+}
 
-/// Aus dem Audio-Thread vor jedem Block
+/// Vor jedem Block, im rechnenden Thread
 pub fn set_transport(playing: bool, pos: i64, bpm: f64) {
-    T_PLAYING.store(playing, Ordering::Relaxed);
-    T_POS.store(pos, Ordering::Relaxed);
-    T_BPM.store(bpm.to_bits(), Ordering::Relaxed);
+    TRANSPORT.with(|t| t.set((playing, pos, bpm)));
 }
 
 fn transport(sr: f64) -> Transport {
-    let bpm = f64::from_bits(T_BPM.load(Ordering::Relaxed));
+    let (playing, pos, bpm) = TRANSPORT.with(|t| t.get());
     Transport {
-        playing: T_PLAYING.load(Ordering::Relaxed),
-        pos: T_POS.load(Ordering::Relaxed),
+        playing,
+        pos,
         bpm: if bpm > 0.0 { bpm } else { 120.0 },
         sr,
     }
@@ -128,6 +128,8 @@ pub struct Flags {
 /// Format-spezifischer Teil einer Instanz. Alles außer process() läuft im Haupt-Thread;
 /// process() nur im Audio-Thread, und nie gleichzeitig mit activate/deactivate/destroy.
 pub trait Backend: Send + Sync {
+    /// Rechnet für Export/Bounce statt live (vor activate, im Haupt-Thread)
+    fn set_offline(&self) {}
     fn activate(&self, sr: f64, max_block: u32) -> Result<(), String>;
     fn deactivate(&self);
     fn latency(&self) -> u32;
@@ -186,7 +188,8 @@ impl Drop for BusyGuard<'_> {
 
 impl Plugin {
     /// Lädt das Plugin (im Haupt-Thread), spielt den Zustand ein und aktiviert es
-    pub fn create(key: String, reference: PluginRef, state: Option<Vec<u8>>, sr: f64) -> Result<Arc<Plugin>, String> {
+    /// offline: eigene Instanz für Export/Bounce (Plugin darf sich Zeit lassen, z. B. mehr Oversampling)
+    pub fn create(key: String, reference: PluginRef, state: Option<Vec<u8>>, sr: f64, offline: bool) -> Result<Arc<Plugin>, String> {
         if !std::path::Path::new(&reference.path).exists() {
             return Err("auf diesem Rechner nicht installiert".into());
         }
@@ -202,6 +205,9 @@ impl Plugin {
                 if let Err(e) = b.load(s) {
                     eprintln!("Plugin {}: Zustand nicht geladen: {e}", r.name);
                 }
+            }
+            if offline {
+                b.set_offline();
             }
             if let Err(e) = b.activate(sr, MAX_BLOCK as u32) {
                 b.destroy();
@@ -416,7 +422,7 @@ mod tests {
                 vendor: e.vendor.clone(),
                 state: None,
             };
-            let p = Plugin::create("t/1".into(), r.clone(), None, 48_000.0).unwrap_or_else(|err| panic!("{}: {err}", e.name));
+            let p = Plugin::create("t/1".into(), r.clone(), None, 48_000.0, false).unwrap_or_else(|err| panic!("{}: {err}", e.name));
             eprintln!("Laufzeit {} Samples", p.latency());
             let mut energy = 0.0f64;
             for b in 0..200 {
@@ -433,7 +439,7 @@ mod tests {
             eprintln!("Zustand {} Bytes", state.len());
             p.reactivate(44_100.0);
             drop(p);
-            let q = Plugin::create("t/2".into(), r, Some(state.clone()), 48_000.0).unwrap();
+            let q = Plugin::create("t/2".into(), r, Some(state.clone()), 48_000.0, false).unwrap();
             let again = q.save().unwrap();
             eprintln!("Zustand wieder {} Bytes", again.len());
             assert!(!again.is_empty());

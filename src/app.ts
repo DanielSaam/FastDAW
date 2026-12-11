@@ -2,7 +2,7 @@
 import { type MonitorMode, toggledMode } from './monitoring';
 import type { AudioEngine } from './audio/engine';
 import { createEngine } from './audio/create';
-import { type WavBits, download, encodeWav, renderMix, renderTrack } from './audio/export';
+import { type WavBits, download, encodeWav } from './audio/export';
 import { type TrackDrop, dropProblem, moveTrack } from './order';
 import { type Clip, type Project, type Track, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, trackBufferIds, uid, visibleTracks } from './model';
 import { MAX_GROUPS, type TrackGroup, clipsInRange, groupLetter, linkedTracks, relativeDb } from './groups';
@@ -1292,7 +1292,7 @@ export class App {
     let bufferId: string | null = null;
     const gen = this.sessionGen;
     try {
-      const res = await renderTrack(this.project, t, this.engine.buffers, this.engine.ctx.sampleRate, { postFader: opts.postFader });
+      const res = await this.engine.renderTrack(this.project, t, { postFader: opts.postFader }, (f) => this.setStatus(`Bounce in Place: ${t.name}… ${Math.round(f * 100)} %`, true));
       if (!res || gen !== this.sessionGen) return null;
       bufferId = uid();
       await this.storeAudio(bufferId, res.buffer);
@@ -1329,7 +1329,7 @@ export class App {
       return shown;
     } catch (e) {
       console.error(e);
-      this.setStatus('Bounce fehlgeschlagen: ' + (e as Error).message);
+      this.setStatus('Bounce fehlgeschlagen: ' + (e instanceof Error ? e.message : String(e)));
       return null;
     } finally {
       this.bouncing = false;
@@ -2012,7 +2012,14 @@ export class App {
       return;
     }
     this.setStatus('Bounce to Disk…', true);
-    const mix = await renderMix(this.project, this.engine.buffers, this.engine.ctx.sampleRate);
+    let mix: AudioBuffer;
+    try {
+      mix = await this.engine.renderMix(this.project, (f) => this.setStatus(`Bounce to Disk… ${Math.round(f * 100)} %`, true));
+    } catch (e) {
+      console.error(e);
+      this.setStatus('Export fehlgeschlagen: ' + (e instanceof Error ? e.message : String(e)));
+      return;
+    }
     const name = safeName(this.project.name || 'mix');
     const bits = this.wavBits;
     download(encodeWav(mix, { bits }), `${name}.wav`);

@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::path::{Path, PathBuf};
 use std::ptr;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use vst3::Steinberg::Vst::*;
@@ -750,6 +750,8 @@ pub struct Vst3Plugin {
     from_audio: Mutex<rtrb::Consumer<(u32, f64)>>,
     active: Mutex<bool>,
     view: Mutex<Option<View>>,
+    /// Rechnet für Export/Bounce (kOffline statt kRealtime)
+    offline: AtomicBool,
 }
 
 unsafe impl Send for Vst3Plugin {}
@@ -840,6 +842,7 @@ impl Vst3Plugin {
                 from_audio: Mutex::new(from_audio),
                 active: Mutex::new(false),
                 view: Mutex::new(None),
+                offline: AtomicBool::new(false),
             };
             // Controller mit dem Anfangszustand der Komponente abgleichen
             plugin.sync_controller();
@@ -917,7 +920,21 @@ impl Vst3Plugin {
     }
 }
 
+impl Vst3Plugin {
+    fn process_mode(&self) -> int32 {
+        if self.offline.load(Ordering::Relaxed) {
+            ProcessModes_::kOffline as int32
+        } else {
+            ProcessModes_::kRealtime as int32
+        }
+    }
+}
+
 impl Backend for Vst3Plugin {
+    fn set_offline(&self) {
+        self.offline.store(true, Ordering::Relaxed);
+    }
+
     fn activate(&self, sr: f64, max_block: u32) -> Result<(), String> {
         let mut active = self.active.lock().map_err(|_| "gesperrt")?;
         if *active {
@@ -937,7 +954,7 @@ impl Backend for Vst3Plugin {
             a.in_bufs = a.ins.iter_mut().map(|b| b.buffers()).collect();
             a.out_bufs = a.outs.iter_mut().map(|b| b.buffers()).collect();
             let mut setup = ProcessSetup {
-                processMode: ProcessModes_::kRealtime as int32,
+                processMode: self.process_mode(),
                 symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
                 maxSamplesPerBlock: max_block as int32,
                 sampleRate: sr,
@@ -1127,7 +1144,7 @@ impl Backend for Vst3Plugin {
         ctx.timeSigDenominator = 4;
         a.continuous += n as i64;
         let mut data = ProcessData {
-            processMode: ProcessModes_::kRealtime as int32,
+            processMode: self.process_mode(),
             symbolicSampleSize: SymbolicSampleSizes_::kSample32 as int32,
             numSamples: n as int32,
             numInputs: a.in_bufs.len() as int32,

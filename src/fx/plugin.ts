@@ -1,5 +1,5 @@
 // Platzhalter-Modul für fremde Plugins (VST3/CLAP). Gerechnet werden sie nur in der nativen
-// Engine der Desktop-App; im Browser und beim Export über Web Audio reicht das Modul das Signal
+// Engine der Desktop-App (auch in Export und Bounce); im Browser reicht das Modul das Signal
 // unverändert durch. Name, Hersteller und Zustand stehen in FxUnit.plugin.
 import type { FxDef, FxUnit } from './types';
 

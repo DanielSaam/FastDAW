@@ -187,6 +187,21 @@ fn engine_plugin_editor(app: State<'_, App>, key: String, title: String) -> Resu
     plugins::editor_open(&p, title)
 }
 
+/// Export / Bounce in Place: Mix offline rendern (eigener Thread, die Wiedergabe läuft weiter).
+/// Antwort: Samplerate (f64), dann links und rechts als f32, little endian
+#[tauri::command(async)]
+async fn engine_render(app: State<'_, App>, spec: audio::offline::RenderSpec) -> Result<Response, String> {
+    let job = app.engine.call(move |e| e.prepare_render(spec))??;
+    let data = tauri::async_runtime::spawn_blocking(move || job.run()).await.map_err(|e| e.to_string())?;
+    Ok(Response::new(data))
+}
+
+/// Fortschritt des laufenden Renderns (0 … 1), None = keins
+#[tauri::command(async)]
+fn engine_render_progress() -> Option<f32> {
+    audio::offline::progress()
+}
+
 pub fn run() {
     // Plugin-Suche: die App startet sich selbst mit --scan-plugin, je Plugin-Datei ein Prozess
     let args: Vec<String> = std::env::args().collect();
@@ -236,6 +251,8 @@ pub fn run() {
             plugins_list,
             engine_plugin_states,
             engine_plugin_editor,
+            engine_render,
+            engine_render_progress,
         ])
         // Hauptfenster zu: auch das Mastering-Fenster schließen und die App beenden
         .on_window_event(|window, event| {

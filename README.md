@@ -78,7 +78,14 @@ einen Block verteilt).
 Sends A/B (PRE/POST, mit Automation) laufen in die beiden AUX-Returns samt Rack, Fader und Meter. Hall und Echo klingen
 nach dem Stoppen aus wie im Browser.
 Die Master-Sektion (Bus-Kompressor, Master-Rack, WIDTH, Limiter, MONO) rechnet ebenfalls nativ; Bus-Kompressor und
-Limiter sind bitgleich mit dem Browser (`scripts/master-fixture.ts`). Der WAV-Export rechnet weiter über Web Audio.
+Limiter sind bitgleich mit dem Browser (`scripts/master-fixture.ts`).
+
+**Export und Bounce in der Desktop-App** rechnen ebenfalls in Rust (`src-tauri/src/audio/offline.rs`): derselbe Mix wie bei
+der Wiedergabe, samt Plugins, nur schneller als Echtzeit in einem eigenen Thread (die Wiedergabe läuft weiter). Der Export
+bekommt eigene Plugin-Instanzen aus dem gespeicherten Zustand, im Offline-Modus der Plugins (VST3 `kOffline`, CLAP
+`render`). Automation (Fader, Pan, Sends) schickt die Oberfläche als Tabelle mit (ein Wert je 256 Samples). Für Plugins
+werden bis zu 8 s Ausklang mitgerendert, Stille am Ende fällt weg. Ohne Plugins weicht das Ergebnis weniger als -60 dB
+vom Browser-Export ab.
 
 **Mithören mit Effekten** (Session-Menü → *Mithören*, Alt+I oder das IN-Feld am Kanalzug der scharfen Spur): die
 scharfe Spur hört ihren Eingang durch EQ, Kompressor, FX-Rack, Sends (Hall auf dem Return) und Fader. *Auto* wie
@@ -104,7 +111,7 @@ im Projekt, ist dort aber überbrückt. Fehlt ein Plugin auf dem Rechner, zeigt 
 durch. Code: `src-tauri/src/plugins/` (`vst3.rs`, `clap.rs`, `scan.rs`, `editor.rs`). Test mit echten Plugins
 (`apt install lsp-plugins-vst3 lsp-plugins-clap dragonfly-reverb`):
 `cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored real_plugins`.
-Noch nicht: der WAV-Export rechnet über Web Audio und lässt Plugins deshalb weg.
+WAV-Export und Bounce in Place enthalten die Plugins (siehe oben).
 
 ![Desktop-App unter Linux: VST3-Hall und CLAP-Kompressor im FX-Rack, Editor im eigenen Fenster](docs/desktop-plugins-linux.png)
 

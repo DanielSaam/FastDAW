@@ -16,6 +16,7 @@ import { TrackPanner, channelInput } from './panner';
 import { masterLatency, planPdc } from './pdc';
 import { calibrateShaperLatency } from '../fx/shaper';
 import { Ticker } from './ticker';
+import { type BounceOptions, type BounceResult, renderMix, renderTrack } from './export';
 import { type MonitorMode, inputLive, loadMonitorMode, recordWindow, saveMonitorMode } from '../monitoring';
 import { METER_FFT, hasSignal } from './meter';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
@@ -427,6 +428,21 @@ export class AudioEngine {
   /** Vor dem Speichern: aktuelle Zustände der Plugins ins Projekt schreiben (nur Desktop-App) */
   async flushPluginStates(p: Project): Promise<void> {
     void p;
+  }
+
+  /**
+   * Bounce to Disk: ganzer Mix offline (Web Audio). Die Desktop-App rechnet in der nativen Engine,
+   * mit Plugins. onProgress: Fortschritt 0 … 1, wenn bekannt.
+   */
+  renderMix(p: Project, onProgress?: (f: number) => void): Promise<AudioBuffer> {
+    void onProgress;
+    return renderMix(p, this.buffers, this.ctx.sampleRate);
+  }
+
+  /** Bounce in Place einer Spur (siehe renderMix) */
+  renderTrack(p: Project, t: Track, opts: BounceOptions, onProgress?: (f: number) => void): Promise<BounceResult | null> {
+    void onProgress;
+    return renderTrack(p, t, this.buffers, this.ctx.sampleRate, opts);
   }
 
   /** Ein Plugin wurde in seinem Editor verstellt (Speichern anstoßen) */
