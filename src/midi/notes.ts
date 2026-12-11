@@ -304,3 +304,32 @@ export function notesSig(notes: readonly Note[]): string {
   }
   return `${notes.length}.${(h >>> 0).toString(36)}`;
 }
+
+/** Note auf der Zeitleiste (Sekunden), für Instrument-Plugins in der nativen Engine */
+export interface TimelineNote {
+  t: number;
+  d: number;
+  p: number;
+  v: number;
+}
+
+/**
+ * Noten der MIDI-Clips auf der Zeitleiste: nur was im sichtbaren Fenster des Clips anschlägt,
+ * Ende am Clip-Ende gekappt, stumme Noten weg. Slide-Noten schlagen hier normal an.
+ */
+export function timelineNotes(clips: readonly { start: number; offset: number; duration: number; midi?: MidiData }[], bpm: number): TimelineNote[] {
+  const out: TimelineNote[] = [];
+  for (const c of clips) {
+    if (!c.midi) continue;
+    const origin = c.start - c.offset;
+    const end = c.start + c.duration;
+    for (const n of c.midi.notes) {
+      if (n.m) continue;
+      const t = origin + ticksToSec(n.t, bpm);
+      if (t < c.start - 1e-9 || t >= end) continue;
+      const e = Math.min(end, origin + ticksToSec(n.t + n.d, bpm));
+      if (e > t) out.push({ t, d: e - t, p: n.p, v: n.v });
+    }
+  }
+  return out.sort((a, b) => a.t - b.t || a.p - b.p);
+}

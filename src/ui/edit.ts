@@ -21,7 +21,6 @@ import { MAX_REPEAT } from '../clips';
 import { warpDialog } from './warp';
 import { fmtBpm } from '../warp';
 import { notesSig, ticksToSec } from '../midi/notes';
-import { instrumentSheet } from './instrument';
 import { type Take, compSegments } from '../takes';
 import { isPortrait } from './portrait';
 
@@ -326,11 +325,7 @@ export class EditWindow {
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
         </div>
         <div class="th-btns">
-          ${
-            t.instrument
-              ? `<button class="mini ins" data-act="ins" title="Instrument: ${escapeHtml(t.instrument.kind === 'sampler' ? 'Sampler' : t.instrument.preset || 'Synth')}">♪</button>`
-              : `<button class="mini rec ${t.armed ? 'on' : ''} ${t.armed && this.app.engine.monitorMode !== 'off' ? 'mon' : ''}" data-act="rec" title="${t.armed && this.app.engine.monitorMode !== 'off' ? 'Scharf, Mithören an (Alt+I)' : 'Aufnahme scharf schalten'}">R</button>`
-          }
+          <button class="mini rec ${t.armed ? 'on' : ''} ${t.armed && !t.instrument && this.app.engine.monitorMode !== 'off' ? 'mon' : ''}" data-act="rec" title="${t.instrument ? 'Scharf schalten: MIDI-Keyboard spielt und nimmt Noten auf' : t.armed && this.app.engine.monitorMode !== 'off' ? 'Scharf, Mithören an (Alt+I)' : 'Aufnahme scharf schalten'}">R</button>
           <button class="mini solo ${t.solo ? 'on' : ''}" data-act="solo">S</button>
           <button class="mini mute ${muted ? 'on' : ''}" data-act="mute">M</button>
           <button class="mini fx ${activeUnits(t.fx) ? 'on' : ''}" data-act="fx" title="FX-Rack">FX</button>
@@ -365,7 +360,6 @@ export class EditWindow {
       const btn = (e.target as HTMLElement).closest('button');
       const act = btn?.dataset.act;
       if (act === 'rec') this.app.toggleArm(t.id);
-      else if (act === 'ins') void instrumentSheet(this.app, t.id, () => this.app.emit(true));
       else if (act === 'solo') this.app.toggleSolo(t.id);
       else if (act === 'mute') this.app.toggleMute(t.id);
       else if (act === 'view') {

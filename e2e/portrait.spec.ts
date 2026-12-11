@@ -113,3 +113,30 @@ test('Aufnahme-Ansicht: Spur wählen, aufnehmen, Clip landet auf der Spur; quer 
   await expect(page.locator('.topbar').getByRole('button', { name: 'Aufnahme-Ansicht' })).toBeHidden();
   await expect(page.locator('.track-head').first()).toHaveCSS('width', '172px');
 });
+
+test('Hochformat: Piano Roll mit zweizeiliger Leiste, Instrument-Fenster als Bottom-Sheet', async ({ daw, page }) => {
+  await daw.ready();
+  await page.locator('.add-track:not(.hidden-tracks)').tap();
+  await daw.menuPick(/Instrument-Spur/);
+  await page.locator('.clip-tools [data-act=notes]').tap();
+  await expect(page.locator('.piano-roll')).toBeVisible();
+  // Alle Tasten der Leiste im Bild, Werkzeuge in der zweiten Zeile
+  expect(await fitsWidth(page, '.pr-bar button, .pr-lcd')).toEqual([]);
+  const close = (await page.locator('.pr-close').boundingBox())!;
+  const tool = (await page.locator('.pr-tool').first().boundingBox())!;
+  expect(tool.y).toBeGreaterThan(close.y + close.height - 1);
+  // Gitter bekommt den Großteil der Höhe
+  const grid = (await page.locator('.pr-grid').boundingBox())!;
+  expect(grid.height).toBeGreaterThan(500);
+
+  await page.locator('.pr-inst').tap();
+  const panel = page.locator('.inst-panel');
+  await expect(panel).toBeVisible();
+  expect(await fitsWidth(page, '.inst-panel button, .inst-panel .rotary-body, .inst-lcd')).toEqual([]);
+  // Unten angedockt, die obere Hälfte der Noten bleibt sichtbar, Klaviatur ganz im Bild
+  const pb = (await panel.boundingBox())!;
+  expect(Math.round(pb.y + pb.height)).toBe(915);
+  expect(pb.y).toBeGreaterThan(915 * 0.25);
+  const kb = (await page.locator('.inst-keys').boundingBox())!;
+  expect(kb.y + kb.height).toBeLessThanOrEqual(915);
+});

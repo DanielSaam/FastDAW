@@ -1,6 +1,8 @@
-// Instrument einer Instrument-Spur: eingebauter Synthesizer oder Sampler. Die Noten der MIDI-Clips
-// werden damit zu Audio gerechnet (siehe midi/synth.ts und midi/renderer.ts). Später kommen hier
-// weitere Arten dazu (VST3/CLAP-Instrumente in der Desktop-App).
+// Instrument einer Instrument-Spur: eingebauter Synthesizer oder Sampler (die Noten der MIDI-Clips
+// werden damit zu Audio gerechnet, siehe midi/synth.ts und midi/renderer.ts) oder ein VST3/CLAP-
+// Instrument, das in der Desktop-App die native Engine spielt.
+
+import type { PluginRef } from '../fx/types';
 
 export type Wave = 'saw' | 'square' | 'tri' | 'sine';
 export const WAVES: Wave[] = ['saw', 'square', 'tri', 'sine'];
@@ -60,7 +62,8 @@ export interface SamplerParams {
   level: number;
 }
 
-export type InstrumentKind = 'synth' | 'sampler';
+/** synth/sampler: eingebaut (überall); plugin: VST3/CLAP-Instrument (nur Desktop-App) */
+export type InstrumentKind = 'synth' | 'sampler' | 'plugin';
 
 export interface Instrument {
   kind: InstrumentKind;
@@ -68,6 +71,13 @@ export interface Instrument {
   preset: string;
   synth: SynthParams;
   sampler: SamplerParams | null;
+  /** VST3/CLAP-Instrument samt Zustand (kind 'plugin'); bleibt gespeichert, auch wenn man umschaltet */
+  plugin?: PluginRef | null;
+}
+
+/** Spielt ein VST3/CLAP-Instrument (klingt nur in der Desktop-App) */
+export function isPluginInstrument(i: Instrument | null | undefined): i is Instrument & { plugin: PluginRef } {
+  return !!i && i.kind === 'plugin' && !!i.plugin;
 }
 
 const BASE: SynthParams = {
@@ -163,6 +173,11 @@ export function normalizeInstrument(raw: unknown): Instrument | undefined {
       level: clamp(sm.level, -24, 6, 0),
     };
   }
-  const kind = i.kind === 'sampler' && sampler ? 'sampler' : 'synth';
-  return { kind, preset: typeof i.preset === 'string' ? i.preset : '', synth, sampler };
+  const pr = i.plugin as Partial<PluginRef> | null | undefined;
+  const plugin: PluginRef | null =
+    pr && (pr.format === 'vst3' || pr.format === 'clap') && typeof pr.path === 'string' && typeof pr.id === 'string'
+      ? { format: pr.format, path: pr.path, id: pr.id, name: typeof pr.name === 'string' ? pr.name : 'Plugin', vendor: typeof pr.vendor === 'string' ? pr.vendor : '', ...(typeof pr.state === 'string' ? { state: pr.state } : {}) }
+      : null;
+  const kind: InstrumentKind = i.kind === 'plugin' && plugin ? 'plugin' : i.kind === 'sampler' && sampler ? 'sampler' : 'synth';
+  return { kind, preset: typeof i.preset === 'string' ? i.preset : '', synth, sampler, ...(plugin ? { plugin } : {}) };
 }

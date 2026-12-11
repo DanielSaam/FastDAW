@@ -13,6 +13,7 @@ import type { App } from '../app';
 import type { Clip, Track } from '../model';
 import { popupMenu } from './menu';
 import { instrumentSheet } from './instrument';
+import { isPortrait } from './portrait';
 import {
   CHORDS,
   KEY_NAMES,
@@ -166,7 +167,9 @@ export class PianoRoll {
         <button class="pr-btn pr-tog pr-ghost" data-act="ghost" title="Ghost Notes: Noten der anderen Instrument-Spuren blass im Hintergrund"><small>GHOST</small><b>◌</b></button>
         <div class="pr-lcd" title="Note unter dem Finger"></div>
         <button class="pr-btn pr-tog pr-loop" data-act="loop" title="Clip im Loop abspielen"><small>LOOP</small><b>⟲</b></button>
+        <button class="pr-btn pr-rec" data-act="rec" title="Noten aufnehmen: MIDI-Keyboard oder Klaviatur links (mit LOOP: Overdub in diesen Clip)"><b>●</b></button>
         <button class="pr-btn pr-play" data-act="play" title="Wiedergabe (Leertaste)"><b>▶</b></button>
+        <span class="pr-break" aria-hidden="true"></span>
       </div>
       <div class="pr-body">
         <canvas class="pr-corner-cv" aria-hidden="true"></canvas>
@@ -274,6 +277,8 @@ export class PianoRoll {
     this.bar.querySelector('.pr-loop')!.classList.toggle('on', p.loopOn && !!p.loop && Math.abs(p.loop.start - r.start) < 1e-3 && Math.abs(p.loop.end - r.end) < 1e-3);
     this.bar.querySelector('.pr-play b')!.textContent = this.app.engine.playing ? '■' : '▶';
     this.bar.querySelector('.pr-play')!.classList.toggle('on', this.app.engine.playing);
+    this.bar.querySelector('.pr-rec')!.classList.toggle('on', this.app.engine.noteRecording);
+    this.bar.querySelector('.pr-rec')!.classList.toggle('armed', !!c.track.armed);
     this.velHead.querySelector('small')!.textContent = this.sel.size ? `${this.sel.size} SEL` : '';
     // Ruhezustand: Überblick über den Clip
     if (!this.gesture) {
@@ -334,7 +339,8 @@ export class PianoRoll {
     this.ppt = w / (span * 1.04);
     this.scrollT = from - span * 0.01;
     const h = Math.max(120, this.size.h || 250);
-    this.rowH = h < 300 ? 14 : 18;
+    // Hochformat: höhere Zeilen, damit Tasten und Noten unter den Finger passen
+    this.rowH = h < 300 ? 14 : isPortrait() ? 22 : 18;
     const notes = c.midi!.notes;
     const mid = notes.length ? notes.reduce((s, n) => s + n.p, 0) / notes.length : 60;
     this.scrollY = (127 - mid) * this.rowH - h / 2;
@@ -351,6 +357,8 @@ export class PianoRoll {
   }
 
   // ---------- Zeichnen ----------
+
+  private recKey = '';
 
   private redraw(): void {
     this.dirty = true;
@@ -518,6 +526,25 @@ export class PianoRoll {
       }
     }
 
+    // Gerade aufgenommene Noten (noch nicht im Clip): rot umrandet, wachsen mit
+    const rec = this.app.recordingNotes(c.track.id);
+    if (rec) {
+      const origin = c.clip.start - c.clip.offset;
+      const bpm = this.app.project.bpm;
+      for (const n of rec.notes) {
+        const x = this.x(secToTicks(n.t - origin, bpm)), y = this.y(n.p);
+        const nw = Math.max(3, secToTicks(n.d, bpm) * this.ppt);
+        if (x > w || x + nw < 0 || y > h || y + this.rowH < 0) continue;
+        g.fillStyle = 'rgba(227, 38, 28, 0.55)';
+        roundRect(g, x, y + 1, nw, this.rowH - 2, Math.min(3, this.rowH / 4));
+        g.fill();
+        g.lineWidth = 1;
+        g.strokeStyle = '#ff8a80';
+        roundRect(g, x + 0.5, y + 1.5, nw - 1, this.rowH - 3, Math.min(3, this.rowH / 4));
+        g.stroke();
+      }
+    }
+
     // Noten
     const color = c.track.color;
     g.font = `bold ${Math.min(10, this.rowH - 4)}px Tahoma, sans-serif`;
@@ -619,12 +646,18 @@ export class PianoRoll {
     return out;
   }
 
-  /** Playhead (läuft per transform, zeichnet nichts neu) */
+  /** Playhead (läuft per transform, zeichnet nichts neu; nur beim Aufnehmen wachsen Noten) */
   tick(): void {
     if (!this.clipId) return;
     const c = this.ctx;
     if (!c) return;
     const e = this.app.engine;
+    const rec = e.noteRecording ? this.app.recordingNotes(c.track.id) : null;
+    const recKey = rec ? `${rec.notes.length}/${rec.held}` : '';
+    if (rec?.held || recKey !== this.recKey) {
+      this.recKey = recKey;
+      this.redraw();
+    }
     const pos = e.playing ? e.position() : this.app.ui.cursor;
     const t = secToTicks(pos - (c.clip.start - c.clip.offset), this.app.project.bpm);
     const x = Math.round(this.x(t));
@@ -1105,27 +1138,44 @@ export class PianoRoll {
   private installKeys(): void {
     const el = this.keys;
     let drag: { y: number; st: number; moved: boolean; p: number } | null = null;
+    // Gehaltene Tasten je Finger: klingen, solange der Finger liegt (und werden aufgenommen)
+    const held = new Map<number, number>();
+    const release = (id: number): void => {
+      const p = held.get(id);
+      if (p === undefined) return;
+      held.delete(id);
+      this.app.noteOff(p);
+    };
     el.addEventListener('pointerdown', (e) => {
       el.setPointerCapture(e.pointerId);
       const r = el.getBoundingClientRect();
       const y = e.clientY - r.top;
       const p = this.pitchAt(y);
-      drag = { y: e.clientY, st: this.scrollY, moved: false, p };
-      // Taste antippen spielt den Ton (wie am Instrument)
+      if (!held.size) drag = { y: e.clientY, st: this.scrollY, moved: false, p };
+      // Taste antippen spielt den Ton (wie am Instrument), gehalten klingt er weiter
       this.pressedKey = p;
-      this.preview(p, 100);
+      const c = this.ctx;
+      if (c) {
+        release(e.pointerId);
+        held.set(e.pointerId, p);
+        this.app.noteOn(p, this.lastVel || 100, performance.now(), c.track);
+      }
       this.redraw();
     });
     el.addEventListener('pointermove', (e) => {
-      if (!drag || !el.hasPointerCapture(e.pointerId)) return;
+      if (!drag || !el.hasPointerCapture(e.pointerId) || held.size > 1) return;
       if (Math.abs(e.clientY - drag.y) > TAP_SLOP) drag.moved = true;
       if (!drag.moved) return;
+      // Wird gescrollt: der Ton hört auf
+      release(e.pointerId);
       this.pressedKey = -1;
       this.scrollY = drag.st - (e.clientY - drag.y);
       this.clampScroll();
       this.redraw();
     });
-    const end = () => {
+    const end = (e: PointerEvent) => {
+      release(e.pointerId);
+      if (held.size) return;
       drag = null;
       this.pressedKey = -1;
       this.redraw();
@@ -1367,6 +1417,11 @@ export class PianoRoll {
     else if (act === 'inst') await instrumentSheet(this.app, c.track.id, () => this.renderBar());
     else if (act === 'play') {
       await this.app.togglePlay();
+      this.renderBar();
+    } else if (act === 'rec') {
+      // Aufnahme in die Spur dieses Clips: schaltet sie dafür scharf
+      if (!this.app.engine.recording && !c.track.armed) this.app.toggleArm(c.track.id);
+      await this.app.toggleRecord();
       this.renderBar();
     } else if (act === 'loop') {
       const r = this.clipRange(c.clip);

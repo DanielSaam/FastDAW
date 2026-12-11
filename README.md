@@ -402,7 +402,25 @@ Loopback-Test über JACK: `jackd -d dummy &` und `cargo test --manifest-path src
     Worker; das Ergebnis spielt wie ein Audio-Clip (auch in der Desktop-App, beim Export und Bounce in Place)
     und wird beim Laden neu gerechnet, nicht gespeichert
 
+  - **MIDI-Keyboard spielen und aufnehmen**: **R** schaltet auch Instrument-Spuren scharf (ohne Mikrofon). Ein
+    angeschlossenes Keyboard (USB/Bluetooth, im Browser über Web MIDI, in der Desktop-App nativ) spielt die
+    scharfe Instrument-Spur, sonst die ausgewählte; Sustain-Pedal wird beachtet. Die Klaviatur der Piano Roll und
+    des Instrument-Fensters spielt mit, solange der Finger liegt (mehrere Finger = Akkord)
+  - Aufnehmen mit ● im Transport oder **●** in der Piano Roll (schaltet die Spur dafür scharf): Vorzähler und
+    Punch wie bei Audio. Mit **LOOP** (Loop-Bereich) ist es Overdub: jeder Durchlauf landet sofort im Clip und
+    klingt im nächsten mit, Undo nimmt Durchlauf für Durchlauf zurück. Gespielte Noten erscheinen schon während
+    der Aufnahme rot in der Piano Roll. Liegt an der Stelle schon ein MIDI-Clip, kommen die Noten hinein (der
+    Clip wächst auf ganze Takte), sonst entsteht ein neuer
+  - Live klingt das Instrument über einen AudioWorklet mit denselben Stimmen wie die gerechneten Clips, im
+    Browser durch den Kanalzug der Spur (EQ, FX, Fader)
+  - **VST3/CLAP-Instrumente** (Desktop-App): im Instrument-Fenster **PLUGIN** → Instrument wählen (die
+    Plugin-Suche findet jetzt auch Instrumente), **EDITOR** öffnet seine Oberfläche. Die native Engine spielt die
+    Noten der MIDI-Clips sample-genau und live gespielte Tasten sofort, über ASIO/JACK und durch den Kanalzug
+    der Spur; Zustand wird mit der Session gespeichert, Export und Bounce in Place rechnen es mit. Im Browser
+    bleibt so eine Spur stumm (Noten und Zustand bleiben erhalten)
+
   ![Piano Roll](docs/pianoroll-phone.png)
+  ![Noten aufnehmen](docs/midirecord-phone.png)
   ![Instrument](docs/instrument-phone.png)
 - **Metronom**, Tempo und Taktart
 - **Bounce to Disk**: Offline-Mixdown als 16-Bit-Stereo-WAV
@@ -452,6 +470,8 @@ src/
   midi/instrument.ts  Instrument einer Spur: Synth-Parameter, Presets, Sampler
   midi/synth.ts       Klangerzeugung (Stimmen, Slide/Legato, Synth und Sampler), reines TS
   midi/renderer.ts    rechnet MIDI-Clips im Worker (render-worker.ts) zu Puffern für die Engine, Vorhören
+  midi/live.ts        Live-Spielen über den AudioWorklet synth-worklet.ts; midi/input.ts MIDI-Eingang
+  midi/record.ts      Notenaufnahme (Loop, Punch) und Ablage in MIDI-Clips
   ui/pianoroll.ts     Piano Roll; ui/instrument.ts Instrument-Fenster
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
@@ -594,9 +614,11 @@ Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy e
 - Aufnahme immer auf eine scharfgeschaltete Spur; stereo nur, wenn Browser und Gerät zwei Eingangskanäle liefern
 - Stereo-Clips zeigen eine gemeinsame Wellenform (nicht L/R getrennt)
 - Ordner gehen höchstens drei Ebenen tief
-- Instrument-Spuren: noch keine MIDI-Aufnahme (Keyboard), kein MIDI-Import/Export, keine VST3/CLAP-Instrumente;
-  der Ausklang einer Note endet am Clip-Ende. In der Desktop-App klingt das Vorhören beim Setzen trocken über die
-  Standard-Ausgabe (Wiedergabe läuft normal über die native Engine)
+- Instrument-Spuren: kein MIDI-Import/Export; der Ausklang einer Note des eingebauten Synths endet am Clip-Ende.
+  In der Desktop-App klingt der eingebaute Synth/Sampler beim Live-Spielen trocken über die Standard-Ausgabe des
+  Systems (nicht über ASIO/JACK); VST3/CLAP-Instrumente spielen live über die Engine
+- Web MIDI gibt es in Chrome und Edge (fragt einmal nach); Safari kann es nicht, Firefox nur eingeschränkt. Ohne
+  MIDI spielt die Klaviatur der Piano Roll
 - Im Mixer haben einfache Ordner keinen Kanalzug: Wer einen Kanalzug vor den ersten Kanal eines Ordners zieht,
   legt ihn in diesen Ordner (wie im Edit-Fenster); die Statuszeile sagt, wo er gelandet ist
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen

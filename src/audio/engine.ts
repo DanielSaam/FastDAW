@@ -372,7 +372,41 @@ export class AudioEngine {
     return this._playing;
   }
   get recording(): boolean {
-    return this._recording;
+    return this._recording || this.noteRec;
+  }
+
+  /**
+   * Taste live an ein Instrument, das die Engine selbst spielt (VST3/CLAP in der Desktop-App).
+   * false: hier nicht, der LivePlayer spielt es (eingebauter Synth/Sampler).
+   */
+  liveNote(t: Track, pitch: number, vel: number): boolean {
+    void t;
+    void pitch;
+    void vel;
+    return false;
+  }
+
+  /** Notenaufnahme (Instrument-Spur): Transport läuft wie bei einer Aufnahme, ohne Mikrofon */
+  protected noteRec = false;
+
+  get noteRecording(): boolean {
+    return this.noteRec;
+  }
+
+  /** Notenaufnahme starten: Vorlauf und Vorzähler wie bei der Audioaufnahme, aber ohne Eingang */
+  startNoteRecording(p: Project, from: number, preRollBars: number, countIn: boolean, loop: Range | null): void {
+    this.noteRec = true;
+    const beat = 60 / p.bpm;
+    const pre = beat * p.beatsPerBar * preRollBars;
+    this.play(p, from - pre, loop);
+    if (countIn && !p.metronome) {
+      for (let i = 0; i < p.beatsPerBar * preRollBars; i++) this.click(this.startCtxTime + i * beat + this.chainLatency, i % p.beatsPerBar === 0);
+    }
+  }
+
+  stopNoteRecording(): void {
+    this.noteRec = false;
+    this.stop();
   }
 
   async resume(): Promise<void> {
@@ -1076,7 +1110,7 @@ export class AudioEngine {
 
   /** Hört die scharfe Spur gerade ihren Eingang (Modus, Transport, Punch-Bereich)? */
   monitorLive(): boolean {
-    const armed = this.project?.tracks.find((t) => t.armed && !t.hidden);
+    const armed = this.project?.tracks.find((t) => t.armed && !t.hidden && !t.instrument);
     return !!armed && this.micOpen && !this.measuring && inputLive(this._monitorMode, this.playing, this.position(), this.recording ? this.recWindow : null);
   }
 
@@ -1087,7 +1121,7 @@ export class AudioEngine {
    */
   protected syncMonitor(): void {
     const gate = this.monitorGate;
-    const armed = this.project?.tracks.find((t) => t.armed && !t.hidden);
+    const armed = this.project?.tracks.find((t) => t.armed && !t.hidden && !t.instrument);
     const ch = armed ? (this.channels.get(armed.id) ?? null) : null;
     const now = this.ctx.currentTime;
     if (gate && ch !== this.monitorCh) {

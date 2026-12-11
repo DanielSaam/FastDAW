@@ -482,7 +482,8 @@ export class FxPanel {
     const list = this.plugList;
     if (!list) return;
     list.innerHTML = '';
-    const all = this.plugScan?.plugins ?? [];
+    // Instrumente gehören auf Instrument-Spuren (Instrument-Fenster), nicht ins FX-Rack
+    const all = (this.plugScan?.plugins ?? []).filter((p) => !p.instrument);
     const q = (this.plugSearch?.value ?? '').trim().toLowerCase();
     const shown = all.filter((p) => !q || `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q));
     if (!shown.length) {

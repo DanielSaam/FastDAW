@@ -7,6 +7,7 @@ use std::sync::Arc;
 use super::color::Delay;
 use super::conv::Convolver;
 use super::fxdsp::FxParams;
+use super::instr::Instrument;
 use super::rack::Rack;
 use super::strip::{StripDsp, StripSettings};
 
@@ -218,6 +219,8 @@ pub struct TrackMix {
     pdc: Option<Box<Delay>>,
     /// Bounce vor dem Fader: Ausgang direkt hinter dem Rack (beide Seiten voll), ohne Sends
     pub direct: bool,
+    /// Instrument-Plugin (VST3/CLAP): erzeugt den Klang der Spur aus Noten statt aus Clips
+    pub inst: Option<Box<Instrument>>,
 }
 
 impl TrackMix {
@@ -248,7 +251,14 @@ impl TrackMix {
             rack: Some(rack),
             pdc: None,
             direct: false,
+            inst: None,
         }
+    }
+
+    /// Instrument-Plugin statt Clips
+    pub fn with_instrument(mut self, inst: Option<Instrument>) -> Self {
+        self.inst = inst.map(Box::new);
+        self
     }
 
     /// Return-Kanal: Eingang ist die AUX-Schiene `index`
@@ -347,6 +357,14 @@ impl Mix {
     /// Auch der Kanalzug wird übernommen (Filter- und Kompressor-Zustand), sonst knackt es.
     pub fn inherit(&mut self, old: &mut Mix) {
         for t in &mut self.tracks {
+            // Instrument: Stand der Noten (was klingt, wo die Wiedergabe steht) übernehmen
+            if let Some(i) = &mut t.inst {
+                if let Some(oi) = old.tracks.iter().find(|o| Arc::ptr_eq(&o.params, &t.params)).and_then(|o| o.inst.as_ref()) {
+                    if Arc::ptr_eq(&i.plug, &oi.plug) {
+                        i.seq.inherit(&oi.seq);
+                    }
+                }
+            }
             if let Some(o) = old.tracks.iter_mut().find(|o| Arc::ptr_eq(&o.params, &t.params) && o.stereo == t.stereo) {
                 t.cur = o.cur;
                 t.send_cur = o.send_cur;
@@ -365,6 +383,13 @@ impl Mix {
                     live.replace(fresh);
                 }
             }
+        }
+    }
+
+    /// Live gespielte Taste an das Instrument einer Spur (vel 0 = loslassen)
+    pub fn note(&mut self, key: u32, pitch: u8, vel: u8) {
+        if let Some(i) = self.tracks.iter_mut().find(|t| t.params.key == key).and_then(|t| t.inst.as_mut()) {
+            i.seq.live(pitch, vel);
         }
     }
 
@@ -459,7 +484,9 @@ impl Mix {
             let has_rack = t.rack.as_ref().is_some_and(|r| !r.is_empty());
             // Rechnet die Spur? Beim Abspielen ja (Returns nur mit Signal), sonst nur zum Ausklingen.
             // Routing-Ordner rechnen, sobald eine ihrer Spuren etwas schickt (auch deren Ausklang).
+            // Instrumente rechnen immer (live gespielte Tasten, Ausklang nach dem Stoppen)
             let feeding = live
+                || t.inst.is_some()
                 || match (t.bus_in, t.ret) {
                     (Some(j), _) => self.bus_fed[j],
                     (None, Some(_)) => (playing || any_live) && p.active.load(Ordering::Relaxed),
@@ -497,6 +524,16 @@ impl Mix {
                             // Mono-Eingang wie channelInput im Browser ("speakers"): Mitte
                             for i in 0..n {
                                 sl[i] = 0.5 * (bl[i] + br[i]);
+                            }
+                        }
+                    }
+                    (None, None) if t.inst.is_some() => {
+                        let i = t.inst.as_mut().unwrap();
+                        i.render(pos, n, playing, sl, sr);
+                        if !t.stereo {
+                            // Mono-Spur: Mitte des Instruments
+                            for k in 0..n {
+                                sl[k] = 0.5 * (sl[k] + sr[k]);
                             }
                         }
                     }

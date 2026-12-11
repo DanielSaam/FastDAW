@@ -112,6 +112,16 @@ fn transport(sr: f64) -> Transport {
     }
 }
 
+/// Note für ein Instrument-Plugin, Zeit in Samples ab Blockanfang
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NoteEvent {
+    pub offset: u32,
+    pub pitch: u8,
+    /// Anschlag 0..1 (Note-Off: Loslass-Geschwindigkeit)
+    pub vel: f32,
+    pub on: bool,
+}
+
 /// Meldungen eines Plugins an die Engine (aus beliebigen Threads)
 #[derive(Default)]
 pub struct Flags {
@@ -144,11 +154,12 @@ pub trait Backend: Send + Sync {
     fn close_editor(&self);
     /// Regelmäßig im Haupt-Thread (Rückrufe, Timer, Parameter-Abgleich)
     fn tick(&self);
-    /// Rechnet n Samples, Ein- und Ausgang stereo. Im Audio-Thread.
+    /// Rechnet n Samples, Ein- und Ausgang stereo, dazu Noten (Instrumente; nach Zeit sortiert).
+    /// Im Audio-Thread.
     ///
     /// # Safety
     /// Nur aus dem Audio-Thread, exklusiv (Plugin::process sorgt dafür).
-    unsafe fn process(&self, l: &mut [f32], r: &mut [f32], n: usize, t: &Transport);
+    unsafe fn process(&self, l: &mut [f32], r: &mut [f32], n: usize, t: &Transport, notes: &[NoteEvent]);
     /// Instanz freigeben (nach deactivate)
     fn destroy(&self);
 }
@@ -255,6 +266,11 @@ impl Plugin {
     /// Rechnet den Block an Ort und Stelle (stereo). false, wenn das Plugin gerade nicht kann
     /// (wird umkonfiguriert): dann bleibt das Signal unverändert.
     pub fn process(&self, l: &mut [f32], r: &mut [f32], n: usize) -> bool {
+        self.process_notes(l, r, n, &[])
+    }
+
+    /// Wie process, mit Noten für ein Instrument (Zeiten im Block, sortiert)
+    pub fn process_notes(&self, l: &mut [f32], r: &mut [f32], n: usize, notes: &[NoteEvent]) -> bool {
         if !self.active.load(Ordering::Acquire) {
             return false;
         }
@@ -264,7 +280,7 @@ impl Plugin {
         let _g = BusyGuard(&self.busy);
         mainthread::mark_audio(true);
         let t = transport(f64::from_bits(self.sr.load(Ordering::Relaxed)));
-        unsafe { self.backend().process(l, r, n, &t) };
+        unsafe { self.backend().process(l, r, n, &t, notes) };
         true
     }
 
@@ -284,7 +300,7 @@ impl Plugin {
         let n = n.min(MAX_BLOCK);
         l[..n].fill(0.0);
         r[..n].fill(0.0);
-        unsafe { self.backend().process(l, r, n, &t) };
+        unsafe { self.backend().process(l, r, n, &t, &[]) };
     }
 
     /// Neue Samplerate (Gerät gewechselt): neu aktivieren. Im Steuer-Thread, ohne laufenden Stream.
@@ -443,6 +459,59 @@ mod tests {
             let again = q.save().unwrap();
             eprintln!("Zustand wieder {} Bytes", again.len());
             assert!(!again.is_empty());
+        }
+    }
+
+    /// Instrument-Plugins (z. B. Surge XT als VST3 und CLAP): Note an, Klang, Note aus, Ausklang.
+    /// cargo test -- --ignored real_instruments
+    #[test]
+    #[ignore]
+    fn real_instruments() {
+        let found = scan::scan_all(None, true, None);
+        let want = std::env::var("PLUGIN_FILTER").unwrap_or_else(|_| "Surge XT".into());
+        let picks: Vec<_> = found.plugins.iter().filter(|p| p.instrument && p.name == want).collect();
+        assert!(!picks.is_empty(), "kein Instrument {want} installiert");
+        for e in picks {
+            eprintln!("--- {:?} {} ({})", e.format, e.name, e.category);
+            let r = PluginRef {
+                format: e.format,
+                path: e.path.clone(),
+                id: e.id.clone(),
+                name: e.name.clone(),
+                vendor: e.vendor.clone(),
+                state: None,
+            };
+            let p = Plugin::create("t/inst".into(), r, None, 48_000.0, false).unwrap_or_else(|err| panic!("{}: {err}", e.name));
+            let energy = |notes: &[NoteEvent], blocks: usize| {
+                let mut sum = 0.0f64;
+                for b in 0..blocks {
+                    let mut l = vec![0.0f32; 256];
+                    let mut rr = vec![0.0f32; 256];
+                    assert!(p.process_notes(&mut l, &mut rr, 256, if b == 0 { notes } else { &[] }));
+                    assert!(l.iter().all(|v| v.is_finite()));
+                    sum += l.iter().chain(&rr).map(|v| (*v as f64).powi(2)).sum::<f64>();
+                }
+                sum
+            };
+            let quiet = energy(&[], 20);
+            let on = NoteEvent {
+                offset: 10,
+                pitch: 60,
+                vel: 0.8,
+                on: true,
+            };
+            let playing = energy(&[on], 100);
+            let off = NoteEvent {
+                offset: 0,
+                pitch: 60,
+                vel: 0.0,
+                on: false,
+            };
+            energy(&[off], 400);
+            let after = energy(&[], 50);
+            eprintln!("still {quiet:.4}, Note {playing:.2}, nach dem Ausklang {after:.6}");
+            assert!(playing > 1.0, "{:?} {} spielt die Note nicht", e.format, e.name);
+            assert!(after < playing * 0.01, "Note hört nicht auf");
         }
     }
 }

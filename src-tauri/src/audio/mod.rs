@@ -2,6 +2,7 @@ pub mod color;
 pub mod conv;
 pub mod engine;
 pub mod fxdsp;
+pub mod instr;
 pub mod master;
 pub mod mastering;
 pub mod mix;

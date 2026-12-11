@@ -95,6 +95,8 @@ export interface PluginEntry {
   version: string;
   /** Art laut Plugin, z. B. "Dynamics", "EQ", "reverb" */
   category: string;
+  /** Instrument (spielt Noten, für Instrument-Spuren) statt Effekt */
+  instrument?: boolean;
 }
 
 export interface PluginScan {
@@ -142,6 +144,10 @@ export interface TrackSpec extends Levels {
   /** EQ und Kompressor */
   strip: NativeStrip;
   fx: FxUnit[];
+  /** Instrument-Plugin der Spur (ein Modul, id "inst") */
+  inst?: FxUnit[];
+  /** Noten der MIDI-Clips auf der Zeitleiste (s), nur mit Instrument-Plugin */
+  notes?: { t: number; d: number; p: number; v: number }[];
 }
 
 /** AUX-Return: wie eine Stereo-Spur ohne Clips und ohne Kanalzug, Eingang = Sends */
@@ -216,6 +222,8 @@ export const native = {
   renderProgress: () => invoke<number | null>('engine_render_progress'),
   /** Oberfläche eines Plugins in eigenem Fenster */
   pluginEditor: (key: string, title: string) => invoke<void>('engine_plugin_editor', { key, title }),
+  /** Live gespielte Taste an das Instrument-Plugin einer Spur (vel 0 = loslassen) */
+  note: (id: string, pitch: number, vel: number) => invoke<void>('engine_note', { id, pitch, vel }),
 };
 
 /** Auftrag zum Offline-Rendern (src-tauri/src/audio/offline.rs) */

@@ -2,6 +2,7 @@
 //! Die Oberfläche spricht die Engine über die Befehle unten an (src/audio/native/ im Web-Code).
 
 mod audio;
+mod midi;
 mod plugins;
 
 use std::path::PathBuf;
@@ -179,6 +180,12 @@ fn engine_plugin_states(app: State<'_, App>, all: bool) -> Result<std::collectio
     app.engine.call(move |e| e.plugin_states(all))
 }
 
+/// Live gespielte Taste an das Instrument-Plugin einer Spur (vel 0 = loslassen)
+#[tauri::command]
+fn engine_note(app: State<'_, App>, id: String, pitch: u8, vel: u8) -> Result<(), String> {
+    app.engine.post(move |e| e.note(&id, pitch, vel))
+}
+
 /// Oberfläche eines Plugins in eigenem Fenster öffnen
 #[tauri::command(async)]
 fn engine_plugin_editor(app: State<'_, App>, key: String, title: String) -> Result<(), String> {
@@ -251,8 +258,11 @@ pub fn run() {
             plugins_list,
             engine_plugin_states,
             engine_plugin_editor,
+            engine_note,
             engine_render,
             engine_render_progress,
+            midi::midi_ports,
+            midi::midi_open,
         ])
         // Hauptfenster zu: auch das Mastering-Fenster schließen und die App beenden
         .on_window_event(|window, event| {

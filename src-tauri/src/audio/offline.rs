@@ -112,6 +112,7 @@ impl OfflineJob {
         let mut plugins = PluginHost::offline();
         for t in spec.mix.tracks.iter_mut().chain(spec.mix.returns.iter_mut()) {
             plugins.attach(&t.id, &mut t.fx, sr);
+            plugins.attach(&t.id, &mut t.inst, sr);
         }
         if let Some(m) = &mut spec.master {
             plugins.attach("master", &mut m.fx, sr);
@@ -388,5 +389,37 @@ mod real {
                 assert!(late > 1e-4, "{name}: kein Hall im Export");
             }
         }
+    }
+
+    /// Instrument-Spur mit Surge XT: Noten aus der Spur-Beschreibung klingen im Export an ihrer Stelle
+    #[test]
+    #[ignore]
+    fn offline_real_instrument_plays_notes() {
+        let found = scan::scan_all(None, true, None);
+        let mut n = 0;
+        for e in found.plugins.iter().filter(|p| p.instrument && p.name == "Surge XT") {
+            n += 1;
+            let plugin = serde_json::json!({"format": e.format, "path": e.path, "id": e.id, "name": e.name});
+            let inst = serde_json::json!([{"id":"inst","type":"plugin","on":true,"params":{},"plugin":plugin}]);
+            let json = format!(
+                r#"{{"mix":{{"tracks":[{{"id":"t1","gain":1,"pan":0,"stereo":true,"inst":{inst},
+                    "notes":[{{"t":0.5,"d":0.25,"p":60,"v":100}},{{"t":1.0,"d":0.25,"p":67,"v":100}}],
+                    "clips":[]}}],"masterGain":1}},
+                  "start":0,"length":2,"bpm":120}}"#
+            );
+            let spec: RenderSpec = serde_json::from_str(&json).unwrap();
+            let mut b = HashMap::new();
+            let bytes = OfflineJob::new(spec, &mut b, 48_000.0).unwrap().run();
+            let v: Vec<f32> = bytes[8..].chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            let l = &v[..v.len() / 2];
+            let peak = |a: usize, z: usize| l[a..z].iter().fold(0f32, |m, x| m.max(x.abs()));
+            let before = peak(0, 23_900);
+            let first = peak(24_000, 36_000);
+            let second = peak(48_000, 60_000);
+            eprintln!("{:?}: vor der Note {before:.5}, Note 1 {first:.3}, Note 2 {second:.3}", e.format);
+            assert!(before < 1e-4, "klingt vor der ersten Note");
+            assert!(first > 0.01 && second > 0.01, "Noten fehlen im Export");
+        }
+        assert!(n > 0, "Surge XT nicht installiert");
     }
 }
