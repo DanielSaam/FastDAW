@@ -1058,7 +1058,7 @@ export class EditWindow {
     this.playhead.style.display = playing ? 'block' : 'none';
     if (playing) {
       const x = Math.max(0, e.position()) * this.px;
-      this.playhead.style.left = `${headerW() + x}px`;
+      this.playhead.style.transform = `translateX(${headerW() + x}px)`;
       // Seitenweises Mitscrollen ("Page Scroll") wie in klassischen DAWs
       const viewW = this.scroller.clientWidth - headerW();
       if (!this.gestureActive && (x > this.scroller.scrollLeft + viewW - 20 || x < this.scroller.scrollLeft)) {

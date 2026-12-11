@@ -255,7 +255,73 @@ export class AudioEngine {
   async loadMasterDsp(): Promise<void> {
     // Laufzeit des Oversampling-Shapers im laufenden Browser messen (Laufzeitausgleich, TUBE-dry-Weg)
     await calibrateShaperLatency();
-    if (await loadMasterDsp(this.ctx)) this.bus.attachDsp();
+    if (await loadMasterDsp(this.ctx)) {
+      this.bus.attachDsp();
+      this.attachLoudness();
+    }
+  }
+
+  // ---------- Lautheitsmessung (Mastering-Konsole) ----------
+
+  /** Fertige 100-ms-Messblöcke hinter dem Limiter (out) und am Eingang der Master-Sektion (in) */
+  protected loud: { out: number[]; in: number[] } = { out: [], in: [] };
+  private loudNodes: AudioWorkletNode[] = [];
+
+  private attachLoudness(): void {
+    const sink = this.ctx.createGain();
+    sink.gain.value = 0;
+    sink.connect(this.ctx.destination);
+    for (const [src, key] of [[this.bus.output, 'out'], [this.bus.input, 'in']] as const) {
+      const n = new AudioWorkletNode(this.ctx, 'loudness', {
+        numberOfInputs: 1,
+        numberOfOutputs: 1,
+        outputChannelCount: [1],
+        channelCount: 2,
+        channelCountMode: 'explicit',
+        channelInterpretation: 'speakers',
+      });
+      n.port.onmessage = (e: MessageEvent<Float64Array>) => {
+        const q = this.loud[key];
+        for (const v of e.data) q.push(v);
+        // Nicht abgeholt (Konsole zu, Transport steht): nur die letzten 10 s behalten
+        if (q.length > 600) q.splice(0, q.length - 600);
+      };
+      src.connect(n).connect(sink);
+      if (this._playing) n.port.postMessage('run');
+      this.loudNodes.push(n);
+    }
+  }
+
+  /** Lautheit nur bei laufendem Transport messen (App.tickLoudness wertet sonst nichts aus) */
+  private loudnessRunning(on: boolean): void {
+    for (const n of this.loudNodes) n.port.postMessage(on ? 'run' : 'pause');
+  }
+
+  /** Neue Messblöcke abholen (je LOUD_FIELDS Werte) */
+  takeLoudness(): { out: number[]; in: number[] } {
+    const l = this.loud;
+    this.loud = { out: [], in: [] };
+    return l;
+  }
+
+  /** VERGLEICH: Master umgehen, unbearbeitetes Signal um gainDb angepasst */
+  setCompare(on: boolean, gainDb: number): void {
+    this.bus.setCompare(on, gainDb);
+  }
+
+  private scopeBuf: Float32Array<ArrayBuffer> | null = null;
+
+  /** Letzte Samples hinter dem Limiter (Mitte, für die Spektrum-Anzeige). false = nichts da */
+  readScope(out: Float32Array): boolean {
+    const [l, r] = this.masterTaps;
+    if (!this.scopeBuf || this.scopeBuf.length !== l.fftSize) this.scopeBuf = new Float32Array(l.fftSize);
+    const b = this.scopeBuf;
+    const n = Math.min(out.length, b.length);
+    l.getFloatTimeDomainData(b);
+    for (let i = 0; i < n; i++) out[i] = b[b.length - n + i] * 0.5;
+    r.getFloatTimeDomainData(b);
+    for (let i = 0; i < n; i++) out[i] += b[b.length - n + i] * 0.5;
+    return true;
   }
 
   get mono(): boolean {
@@ -602,6 +668,7 @@ export class AudioEngine {
     this.startCtxTime = t0;
     this.startPos = from;
     this._playing = true;
+    this.loudnessRunning(true);
     this.dropouts.start();
     this.dropoutCheck = this.ctx.currentTime;
     this.metronomeOn = p.metronome;
@@ -789,6 +856,7 @@ export class AudioEngine {
     if (this._playing) this.startPos = this.position();
     this.stopSources();
     this.stopScheduler();
+    if (this._playing) this.loudnessRunning(false);
     this._playing = false;
     this.loop = null;
     this.segments = [];

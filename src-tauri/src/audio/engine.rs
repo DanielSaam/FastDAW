@@ -25,6 +25,10 @@ use serde::{Deserialize, Serialize};
 use super::conv::Convolver;
 use super::fxdsp::{FxKind, FxParams};
 use super::master::{Master, MasterGr, MasterSettings};
+use super::mastering::LOUD_FIELDS;
+
+/// Höchstens so viele Spektrum-Samples je Abruf
+const SCOPE_MAX: usize = 4096;
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, Meter, Mix, TrackMix, TrackParams, AUX_COUNT, MAX_BLOCK};
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::space::build_convolver;
@@ -111,6 +115,8 @@ pub struct Shared {
     pub master: Meter,
     /// Pegelreduktion von Bus-Kompressor und Limiter
     pub master_gr: MasterGr,
+    /// Samples für die Spektrum-Anzeige in den Scope-Ring schreiben
+    pub scope_on: AtomicBool,
     pub input: Meter,
     pub xruns: AtomicU32,
     pub recording: AtomicBool,
@@ -134,6 +140,7 @@ impl Shared {
             block: AtomicU32::new(0),
             master_gain: AtomicF32::new(1.0),
             master_gr: MasterGr::default(),
+            scope_on: AtomicBool::new(false),
             master: Meter::default(),
             input: Meter::default(),
             xruns: AtomicU32::new(0),
@@ -270,6 +277,9 @@ fn nanos(i: cpal::StreamInstant) -> u64 {
 struct OutState {
     cmds: rtrb::Consumer<Cmd>,
     garbage: rtrb::Producer<Garbage>,
+    /// Lautheits-Messblöcke (0 = hinter dem Limiter, 1 = Eingang) und Spektrum-Samples zum Steuer-Thread
+    loud: rtrb::Producer<(u8, [f64; LOUD_FIELDS])>,
+    scope: rtrb::Producer<f32>,
     mix: Box<Mix>,
     master: Box<Master>,
     shared: Arc<Shared>,
@@ -387,6 +397,17 @@ impl OutState {
             self.master.process(l, r, master, &self.shared.master_gr);
             self.shared.master.l.add(l);
             self.shared.master.r.add(r);
+            let loud = &mut self.loud;
+            self.master.take_loudness(|which, b| {
+                let _ = loud.push((which, b));
+            });
+            if self.shared.scope_on.load(Ordering::Relaxed) {
+                for i in 0..n {
+                    if self.scope.push(0.5 * (l[i] + r[i])).is_err() {
+                        break;
+                    }
+                }
+            }
             self.master.monitor(l, r);
             // Metronom am Master vorbei (wie im Browser)
             self.metronome(n);
@@ -539,6 +560,8 @@ struct OutputRig {
     _stream: cpal::Stream,
     cmds: rtrb::Producer<Cmd>,
     garbage: rtrb::Consumer<Garbage>,
+    loud: rtrb::Consumer<(u8, [f64; LOUD_FIELDS])>,
+    scope: rtrb::Consumer<f32>,
     sr: u32,
     channels: u16,
     device: cpal::Device,
@@ -596,6 +619,12 @@ pub struct TrackSpec {
     #[serde(default)]
     pub active: bool,
     pub stereo: bool,
+    /// Routing-Ordner (Bus): eigener Kanalzug ohne Clips, Eingang = seine Spuren
+    #[serde(default)]
+    pub folder: bool,
+    /// Ausgang: id des Routing-Ordners, in dem die Spur steckt (None = Summe)
+    #[serde(default)]
+    pub out: Option<String>,
     pub clips: Vec<ClipSpec>,
     /// EQ und Kanal-Kompressor
     #[serde(default)]
@@ -618,6 +647,68 @@ pub struct MixSpec {
 impl MixSpec {
     fn find_mut(&mut self, id: &str) -> Option<&mut TrackSpec> {
         self.tracks.iter_mut().chain(self.returns.iter_mut()).find(|t| t.id == id)
+    }
+}
+
+/// Routing-Ordner im Mix: Reihenfolge der Kanäle, Bus-Schienen und Laufzeitausgleich
+struct Routing<'a> {
+    /// Index in MixSpec.tracks je Kanal: erst Spuren, dann Ordner von innen nach außen
+    order: Vec<usize>,
+    /// Bus-Schiene je Routing-Ordner (id)
+    bus: HashMap<String, usize>,
+    by_id: HashMap<&'a str, &'a TrackSpec>,
+    /// Längster Weg bis zur Summe (Samples)
+    max: usize,
+}
+
+impl<'a> Routing<'a> {
+    fn new(tracks: &'a [TrackSpec]) -> Self {
+        let by_id: HashMap<&str, &TrackSpec> = tracks.iter().map(|t| (t.id.as_str(), t)).collect();
+        let mut r = Self {
+            order: vec![],
+            bus: HashMap::new(),
+            by_id,
+            max: 0,
+        };
+        // Ordner nach Tiefe: der innerste zuerst, damit er vor dem äußeren gerechnet ist
+        let mut folders: Vec<(usize, usize)> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.folder)
+            .map(|(i, t)| (r.chain(t).len(), i))
+            .collect();
+        folders.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+        for (j, &(_, i)) in folders.iter().enumerate() {
+            r.bus.insert(tracks[i].id.clone(), j);
+        }
+        r.order = (0..tracks.len()).filter(|&i| !tracks[i].folder).chain(folders.iter().map(|f| f.1)).collect();
+        r.max = tracks.iter().filter(|t| !t.folder).map(|t| r.path(t)).max().unwrap_or(0);
+        r
+    }
+
+    /// Routing-Ordner, durch die die Spur nacheinander läuft (innerster zuerst, wie busChain)
+    fn chain(&self, t: &TrackSpec) -> Vec<&'a TrackSpec> {
+        let mut out: Vec<&TrackSpec> = vec![];
+        let mut next = t.out.as_deref();
+        while let Some(b) = next.and_then(|id| self.by_id.get(id)).filter(|b| b.folder) {
+            // Schutz gegen Kreise in kaputten Daten
+            if out.iter().any(|x| x.id == b.id) || b.id == t.id {
+                break;
+            }
+            out.push(b);
+            next = b.out.as_deref();
+        }
+        out
+    }
+
+    /// Weg bis zur Summe (Samples): eigenes Rack und die Racks der Routing-Ordner (wie planPdc)
+    fn path(&self, t: &TrackSpec) -> usize {
+        rack_latency(&t.fx) + self.chain(t).iter().map(|b| rack_latency(&b.fx)).sum::<usize>()
+    }
+
+    /// Bus-Schiene, in die der Kanal spielt (None = Summe)
+    fn out(&self, t: &TrackSpec) -> Option<usize> {
+        self.chain(t).first().and_then(|b| self.bus.get(&b.id).copied())
     }
 }
 
@@ -677,6 +768,10 @@ pub struct Poll {
     /// Pegelreduktion (dB) von Bus-Kompressor und Limiter seit dem letzten Abruf
     pub master_gr: [f32; 2],
     pub input: [f32; 4],
+    /// Lautheits-Messblöcke seit dem letzten Abruf: hinter dem Limiter, am Master-Eingang
+    pub loud: [Vec<f64>; 2],
+    /// Spektrum-Samples (Mitte hinter dem Limiter), nur mit set_scope(true)
+    pub scope: Vec<f32>,
     pub xruns: u32,
     pub recording: bool,
     pub rec_seconds: f64,
@@ -955,9 +1050,13 @@ impl Engine {
         };
         let (cmd_tx, cmd_rx) = rtrb::RingBuffer::new(256);
         let (gb_tx, gb_rx) = rtrb::RingBuffer::new(256);
+        let (loud_tx, loud_rx) = rtrb::RingBuffer::new(512);
+        let (scope_tx, scope_rx) = rtrb::RingBuffer::new(16384);
         let state = OutState {
             cmds: cmd_rx,
             garbage: gb_tx,
+            loud: loud_tx,
+            scope: scope_tx,
             mix: Box::new(Mix::new(vec![])),
             master: Box::new(Master::new(
                 config.sample_rate as f64,
@@ -1001,6 +1100,8 @@ impl Engine {
             _stream: stream,
             cmds: cmd_tx,
             garbage: gb_rx,
+            loud: loud_rx,
+            scope: scope_rx,
             sr: config.sample_rate,
             channels: config.channels,
             device,
@@ -1164,14 +1265,14 @@ impl Engine {
 
     pub fn set_mix(&mut self, spec: MixSpec) {
         self.collect_garbage();
-        // Laufzeitausgleich wie planPdc (pdc.ts): jede Spur wartet bis zur langsamsten
-        let max_lat = spec.tracks.iter().map(|t| rack_latency(&t.fx)).max().unwrap_or(0);
+        let routing = Routing::new(&spec.tracks);
         let sr = self.sr();
         let frames = |s: f64| (s * sr).round() as i64;
         let mut tracks = vec![];
         let mut ids = std::collections::HashSet::new();
         let returns = spec.returns.iter().enumerate().map(|(j, t)| (t, Some(j)));
-        for (t, ret) in spec.tracks.iter().map(|t| (t, None)).chain(returns) {
+        let ordered = routing.order.iter().map(|&i| (&spec.tracks[i], None));
+        for (t, ret) in ordered.chain(returns) {
             ids.insert(t.id.clone());
             let key = &mut self.next_key;
             let p = self
@@ -1208,15 +1309,18 @@ impl Engine {
             tracks.push(match ret {
                 // Returns: kein Laufzeitausgleich (wie im Browser)
                 Some(j) => tm.into_return(j),
-                None => tm.with_pdc(max_lat - rack_latency(&t.fx)),
+                // Routing-Ordner: kein eigener Ausgleich, den tragen ihre Spuren
+                None if t.folder => tm.into_bus(routing.bus[&t.id]).routed_to(routing.out(t)),
+                None => tm.with_pdc(routing.max - routing.path(t)).routed_to(routing.out(t)),
             });
         }
         self.params.retain(|k, _| ids.contains(k));
         self.fx_meters.retain(|k, _| ids.contains(k));
         self.shared.master_gain.store(spec.master_gain);
+        let latency = routing.max as i64;
         self.last_mix = Some(spec);
         let mut mix = Mix::new(tracks);
-        mix.latency = max_lat as i64;
+        mix.latency = latency;
         self.send(Cmd::SetMix(Box::new(mix)));
     }
 
@@ -1264,6 +1368,11 @@ impl Engine {
         let old = std::mem::replace(&mut t.fx, units);
         let units = t.fx.clone();
         self.update_rack(key, id, &old, units);
+    }
+
+    /// Spektrum-Samples mitschicken (Mastering-Konsole offen)
+    pub fn set_scope(&mut self, on: bool) {
+        self.shared.scope_on.store(on, Ordering::Relaxed);
     }
 
     /// Master-Sektion: Einstellungen als Befehl, Rack wie bei einer Spur
@@ -1404,6 +1513,23 @@ impl Engine {
             })
             .flat_map(|(id, fx, m)| fx.iter().filter_map(move |u| Some((format!("{id}/{}", u.id), m.get(&u.key())?.take()))))
             .collect();
+        let mut loud: [Vec<f64>; 2] = [vec![], vec![]];
+        let mut scope = vec![];
+        if let Some(out) = &mut self.out {
+            while let Ok((which, b)) = out.loud.pop() {
+                loud[which as usize & 1].extend_from_slice(&b);
+            }
+            let n = out.scope.slots();
+            if n > 0 {
+                if let Ok(chunk) = out.scope.read_chunk(n) {
+                    let (a, b) = chunk.as_slices();
+                    // Nur die letzten SCOPE_MAX Samples schicken
+                    let all: Vec<f32> = a.iter().chain(b).copied().collect();
+                    chunk.commit_all();
+                    scope = all[all.len().saturating_sub(SCOPE_MAX)..].to_vec();
+                }
+            }
+        }
         let lat = s.out_latency_ns.load(Ordering::Relaxed) as f64 / 1e9;
         let rec_seconds = self
             .input
@@ -1418,6 +1544,8 @@ impl Engine {
             master_gr: s.master_gr.take(),
             master: side(&s.master),
             input: side(&s.input),
+            loud,
+            scope,
             xruns: s.xruns.load(Ordering::Relaxed),
             recording: s.recording.load(Ordering::Relaxed),
             rec_seconds,
@@ -1560,6 +1688,45 @@ mod tests {
         assert!(!is_asio_wrapper("Focusrite USB ASIO"));
     }
 
+    /// Routing-Ordner: innere vor äußeren rechnen, Bus-Schienen, Laufzeitausgleich über den Ordner
+    #[test]
+    fn routing_orders_folders_and_plans_pdc() {
+        let t = |id: &str, folder: bool, out: Option<&str>, tube: bool| {
+            let fx = if tube {
+                r#"[{"id":"tb","type":"tube","on":true,"params":{"mix":100}}]"#
+            } else {
+                "[]"
+            };
+            let out = out.map(|o| format!("\"{o}\"")).unwrap_or("null".into());
+            let json = format!(r#"{{"id":"{id}","gain":1,"pan":0,"stereo":true,"folder":{folder},"out":{out},"clips":[],"fx":{fx}}}"#);
+            serde_json::from_str::<TrackSpec>(&json).unwrap()
+        };
+        // Außen-Ordner A (mit TUBE) enthält Innen-Ordner B; Spur 1 in B, Spur 2 in A, Spur 3 frei
+        let tracks = vec![
+            t("A", true, None, true),
+            t("B", true, Some("A"), false),
+            t("1", false, Some("B"), false),
+            t("2", false, Some("A"), false),
+            t("3", false, None, false),
+        ];
+        let r = Routing::new(&tracks);
+        let ids: Vec<&str> = r.order.iter().map(|&i| tracks[i].id.as_str()).collect();
+        assert_eq!(ids, ["1", "2", "3", "B", "A"]);
+        assert_eq!(r.bus["B"], 0);
+        assert_eq!(r.bus["A"], 1);
+        assert_eq!(r.out(&tracks[2]), Some(0));
+        assert_eq!(r.out(&tracks[3]), Some(1));
+        assert_eq!(r.out(&tracks[1]), Some(1));
+        assert_eq!(r.out(&tracks[0]), None);
+        // TUBE im Ordner A: Spuren darin tragen seine Laufzeit, Spur 3 wartet so lange
+        assert_eq!(r.max, 192);
+        assert_eq!(r.path(&tracks[2]), 192);
+        assert_eq!(r.path(&tracks[4]), 0);
+        // Ordner, die es im Mix nicht gibt (ausgeblendet), gehen auf die Summe
+        let lone = vec![t("x", false, Some("weg"), false)];
+        assert_eq!(Routing::new(&lone).out(&lone[0]), None);
+    }
+
     /// So schickt die Oberfläche eine Spur (NativeEngine.buildSpec): Rack und Kanalzug kommen an
     #[test]
     fn track_spec_from_ui_json() {
@@ -1640,6 +1807,8 @@ mod tests {
                 sends: [0.0; AUX_COUNT],
                 pre: [false; AUX_COUNT],
                 active: false,
+                folder: false,
+                out: None,
             }],
             returns: vec![],
             master_gain: 1.0,

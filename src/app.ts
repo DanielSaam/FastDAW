@@ -15,6 +15,7 @@ import { resampleBuffer } from './audio/resample';
 import { stretchBuffer } from './audio/stretchclient';
 import { type ClipWarp, type WarpMode, bpmFromName, fmtBpm, guessMode, sameRender, scaleClipTimes, warpFactor, warpFactorOk } from './warp';
 import { History } from './history';
+import { LoudnessStats } from './loudness';
 import { MIN_COMP, type Take, compTake, loopPasses, nextTakeNumber, segmentAt, takeName } from './takes';
 import { TakeSaver } from './recovery';
 import {
@@ -258,6 +259,18 @@ export class App {
   async save(): Promise<void> {
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = null;
+    // Aufnahmen, deren Speichern fehlschlug (Speicher voll), bei jeder Gelegenheit nachholen
+    if (this.unsavedAudio.size) {
+      const keep = this.audioInUse();
+      for (const [id, buf] of [...this.unsavedAudio]) {
+        if (!keep.has(id)) this.unsavedAudio.delete(id);
+        else if (!(await this.persistAudio(id, buf))) break;
+      }
+      if (!this.unsavedAudio.size) {
+        this.setStatus('Gespeichert: alle Aufnahmen sind wieder sicher');
+        if (!this.engine.recording) await this.takeSaver.finish();
+      }
+    }
     const json = JSON.stringify(this.project);
     if (json === this.lastSaved) return;
     try {
@@ -265,7 +278,38 @@ export class App {
       this.lastSaved = json;
     } catch (e) {
       console.warn('Speichern fehlgeschlagen', e);
+      this.storageWarning();
     }
+  }
+
+  /** Aufnahmen, die nur im Arbeitsspeicher liegen, weil IndexedDB sie nicht nahm */
+  private unsavedAudio = new Map<string, AudioBuffer>();
+  private storageWarnedAt = 0;
+
+  /**
+   * Aufnahme in IndexedDB schreiben. Schlägt das fehl (meist: Speicher des Handys voll), bleibt
+   * sie im Arbeitsspeicher spielbar, wird bei jedem Speichern erneut versucht, und der Nutzer
+   * erfährt es, statt sie nach einem Neustart stillschweigend zu verlieren.
+   */
+  private async persistAudio(id: string, buf: AudioBuffer): Promise<boolean> {
+    try {
+      await db.saveAudio(id, buf);
+      this.unsavedAudio.delete(id);
+      return true;
+    } catch (e) {
+      console.warn('Aufnahme nicht gespeichert', e);
+      this.unsavedAudio.set(id, buf);
+      this.storageWarning();
+      return false;
+    }
+  }
+
+  /** Warnt (höchstens alle 30 s, force: sofort), dass gerade nichts dauerhaft gespeichert wird */
+  private storageWarning(force = false): void {
+    const now = Date.now();
+    if (!force && now - this.storageWarnedAt < 30_000) return;
+    this.storageWarnedAt = now;
+    this.setStatus('⚠ Speichern fehlgeschlagen (Speicher voll?). Nicht neu laden: Platz schaffen oder Backup exportieren', true);
   }
 
   // ---------- Undo / Redo ----------
@@ -347,7 +391,7 @@ export class App {
   private async storeAudio(id: string, buf: AudioBuffer): Promise<void> {
     this.pendingAudio.add(id);
     this.engine.buffers.set(id, buf);
-    await db.saveAudio(id, buf);
+    await this.persistAudio(id, buf);
   }
 
   /** Aufnahmen, die die Session oder ein Undo-/Redo-Stand noch braucht. */
@@ -380,6 +424,49 @@ export class App {
   /** MONO-Abhörschalter der Master-Sektion (nur Lautsprecher, wird nicht gespeichert) */
   toggleMono(): void {
     this.engine.mono = !this.engine.mono;
+    this.emit();
+  }
+
+  // ---------- Mastering-Konsole: Lautheit und VERGLEICH ----------
+
+  /** Lautheit hinter dem Limiter (was exportiert wird) und am Eingang der Master-Sektion */
+  readonly loudOut = new LoudnessStats();
+  readonly loudIn = new LoudnessStats();
+  private loudPlaying = false;
+  /** VERGLEICH: Pegel des unbearbeiteten Signals (dB), null = aus. Abhörschalter, nicht gespeichert. */
+  compareDb: number | null = null;
+
+  /** Jedes Bild: Messblöcke der Engine übernehmen. Gemessen wird nur, während der Transport läuft. */
+  tickLoudness(): void {
+    const b = this.engine.takeLoudness();
+    const playing = this.engine.playing;
+    // Start am Songanfang: neue Messung (wie RESET am Lautheitsmesser)
+    if (playing && !this.loudPlaying && this.engine.position() < 0.2) this.resetLoudness();
+    this.loudPlaying = playing;
+    if (!playing) return;
+    this.loudOut.push(b.out);
+    this.loudIn.push(b.in);
+  }
+
+  resetLoudness(): void {
+    this.loudOut.reset();
+    this.loudIn.reset();
+  }
+
+  /**
+   * VERGLEICH: ganze Master-Sektion umgehen. Das unbearbeitete Signal wird so angehoben bzw.
+   * abgesenkt, dass es gleich laut ist (Short-Term-Lautheit vorher/nachher), damit man den Klang
+   * und nicht die Lautstärke vergleicht.
+   */
+  toggleCompare(): void {
+    if (this.compareDb !== null) this.compareDb = null;
+    else {
+      const o = this.loudOut.readout().shortTerm;
+      const i = this.loudIn.readout().shortTerm;
+      const d = Number.isFinite(o) && Number.isFinite(i) ? o - i : 0;
+      this.compareDb = Math.round(Math.min(12, Math.max(-30, d)) * 10) / 10;
+    }
+    this.engine.setCompare(this.compareDb !== null, this.compareDb ?? 0);
     this.emit();
   }
 
@@ -841,7 +928,7 @@ export class App {
     this.recordLoop = null;
     if (loop) {
       const takes = await this.placeLoopTakes(armed, res.buffer, res.start, loop);
-      await this.takeSaver.finish();
+      await this.finishTakeBackup();
       this.engine.dropouts.check();
       const drops = this.engine.dropouts.total;
       const warn = drops > 0 ? `. ⚠ ${drops} Aussetzer während der Aufnahme: Takes anhören, ggf. Audio-Puffer größer stellen` : '';
@@ -849,15 +936,26 @@ export class App {
         const nums = takes.length === 1 ? `Take ${takes[0].n}` : `Takes ${takes[0].n}–${takes[takes.length - 1].n}`;
         this.setStatus(`Aufgenommen: ${nums} auf ${armed.name}. Comp: Take-Spur antippen oder darüber wischen${warn}`);
       } else this.setStatus('Loop-Aufnahme zu kurz: kein Take');
+      if (this.unsavedAudio.size) this.storageWarning(true);
       return;
     }
     const clip = await this.placeTake(armed, res.buffer, res.start, this.recordFrom, this.recordTo);
     // Erst wenn der Take sicher gespeichert ist, die Sicherung verwerfen
-    await this.takeSaver.finish();
+    await this.finishTakeBackup();
     this.engine.dropouts.check();
     const drops = this.engine.dropouts.total;
     const warn = drops > 0 ? `. ⚠ ${drops} Aussetzer während der Aufnahme: Take anhören, ggf. Audio-Puffer größer stellen` : '';
     if (clip) this.setStatus(`Aufgenommen: ${clip.name} (${clip.duration.toFixed(1)} s, Latenzausgleich ${this.latencyMs()} ms)${warn}`);
+    if (this.unsavedAudio.size) this.storageWarning(true);
+  }
+
+  /**
+   * Sicherung der Aufnahme löschen, sobald der Take in IndexedDB liegt. Ging das Speichern schief,
+   * bleibt sie (einzige dauerhafte Kopie) und wird erst gelöscht, wenn save() alles nachgeholt hat.
+   */
+  private async finishTakeBackup(): Promise<void> {
+    if (this.unsavedAudio.size) return;
+    await this.takeSaver.finish();
   }
 
   /**
@@ -971,7 +1069,7 @@ export class App {
     track.clips.push(clip);
     this.ui.selectedClipId = clip.id;
     this.ui.selectedTrackId = track.id;
-    await db.saveAudio(id, buffer);
+    await this.persistAudio(id, buffer);
     void this.ensurePersistent();
     this.changed(true);
     return clip;
@@ -1680,8 +1778,7 @@ export class App {
         const clip: Clip = { id: uid(), bufferId: id, name: file.name.replace(/\.[^.]+$/, ''), start, offset: 0, duration: buf.duration };
         track.clips.push(clip);
         this.ui.selectedClipId = clip.id;
-        await db.saveAudio(id, buf);
-        this.setStatus(`Importiert: ${file.name}`);
+        if (await this.persistAudio(id, buf)) this.setStatus(`Importiert: ${file.name}`);
         // Loop mit Tempo im Namen ("… 120 BPM"): gleich ans Session-Tempo anpassen (wie Auto-Warp)
         const bpm = bpmFromName(clip.name);
         if (bpm && buf.duration <= AUTO_WARP_MAX && warpFactorOk(bpm, this.project.bpm)) {

@@ -43,7 +43,12 @@ export function popupMenu<T>(anchor: HTMLElement, items: MenuItem<T>[], title?: 
       b.onclick = () => done(it.value);
       box.append(b);
     }
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && done(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      // Escape schließt nur das Menü, nicht auch das Fenster darunter (Konsole, Rack)
+      e.stopPropagation();
+      done(null);
+    };
     back.addEventListener('pointerdown', (e) => e.target === back && done(null));
     document.addEventListener('keydown', onKey);
     back.append(box);

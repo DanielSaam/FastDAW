@@ -21,7 +21,7 @@ try {
 
 const url = process.argv[2] ?? 'http://localhost:5173/';
 const throttle = Number(process.argv[3] ?? 6);
-const COUNTS = [8, 16, 24, 32];
+const COUNTS = (process.env.COUNTS ?? "8,16,24,32").split(",").map(Number);
 const browser = await playwright.chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
 const page = await browser.newPage({ viewport: { width: 780, height: 360 }, hasTouch: true });
 await page.goto(url);

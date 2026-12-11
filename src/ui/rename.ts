@@ -68,7 +68,11 @@ export function renameDialog(title: string, current: string, arg: number | Renam
     const del = back.querySelector<HTMLButtonElement>('[data-delete]');
     if (del) del.onclick = () => done(DELETE);
     back.addEventListener('pointerdown', (e) => e.target === back && done(null));
-    input.addEventListener('keydown', (e) => e.key === 'Escape' && done(null));
+    input.addEventListener('keydown', (e) => {
+      if (e.key !== 'Escape') return;
+      e.stopPropagation();
+      done(null);
+    });
     document.body.append(back);
     // Mit Schnellauswahl nicht sofort die Tastatur öffnen, die würde die Auswahl verdecken
     if (!opts.presets?.length) {

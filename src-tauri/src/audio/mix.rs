@@ -179,6 +179,10 @@ pub struct TrackMix {
     send_cur: [f32; AUX_COUNT],
     /// Return-Kanal: liest diese AUX-Schiene statt Clips
     pub ret: Option<usize>,
+    /// Routing-Ordner (Bus): liest diese Bus-Schiene, auf der seine Spuren landen
+    pub bus_in: Option<usize>,
+    /// Ausgang: Bus-Schiene eines Routing-Ordners, None = Summe
+    pub out: Option<usize>,
     /// Ausklingen nach dem Stoppen: verbleibende und schon stille Samples
     ring: usize,
     quiet: usize,
@@ -209,6 +213,8 @@ impl TrackMix {
             cur,
             send_cur,
             ret: None,
+            bus_in: None,
+            out: None,
             ring: 0,
             quiet: 0,
             ring_max: (RING_MAX_S * sr) as usize,
@@ -223,6 +229,18 @@ impl TrackMix {
     /// Return-Kanal: Eingang ist die AUX-Schiene `index`
     pub fn into_return(mut self, index: usize) -> Self {
         self.ret = Some(index);
+        self
+    }
+
+    /// Routing-Ordner: Eingang ist die Bus-Schiene `index` (dort landen die Spuren des Ordners)
+    pub fn into_bus(mut self, index: usize) -> Self {
+        self.bus_in = Some(index);
+        self
+    }
+
+    /// Ausgang in die Bus-Schiene `index` statt auf die Summe (Spur in einem Routing-Ordner)
+    pub fn routed_to(mut self, index: Option<usize>) -> Self {
+        self.out = index;
         self
     }
 
@@ -260,20 +278,27 @@ pub fn side_gains(gain: f32, pan: f32, stereo: bool) -> [f32; 2] {
 
 /// Alles, was der Audio-Thread zum Abspielen braucht. Wird als Ganzes ausgetauscht.
 pub struct Mix {
-    /// Spuren, danach die Returns (lesen, was die Spuren davor auf die AUX-Schienen geschickt haben)
+    /// Spuren, dann die Routing-Ordner (innere vor äußeren), danach die Returns: jeder Kanal liest,
+    /// was die Kanäle vor ihm auf seine Bus- bzw. AUX-Schiene geschickt haben
     pub tracks: Vec<TrackMix>,
     scratch: [Vec<f32>; 2],
     aux: [[Vec<f32>; 2]; AUX_COUNT],
+    /// Bus-Schienen der Routing-Ordner und ob im Block etwas darauf gelandet ist
+    buses: Vec<[Vec<f32>; 2]>,
+    bus_fed: Vec<bool>,
     /// Längste Laufzeit aller Spuren (Samples): um so viel ist alles später zu hören
     pub latency: i64,
 }
 
 impl Mix {
     pub fn new(tracks: Vec<TrackMix>) -> Self {
+        let nb = tracks.iter().filter_map(|t| t.bus_in.max(t.out)).map(|j| j + 1).max().unwrap_or(0);
         Self {
             tracks,
             scratch: [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]],
             aux: std::array::from_fn(|_| [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]]),
+            buses: (0..nb).map(|_| [vec![0.0; MAX_BLOCK], vec![0.0; MAX_BLOCK]]).collect(),
+            bus_fed: vec![false; nb],
             latency: 0,
         }
     }
@@ -353,10 +378,11 @@ impl Mix {
         let [sl, sr] = &mut self.scratch;
         let sl = &mut sl[..n];
         let sr = &mut sr[..n];
-        for bus in &mut self.aux {
+        for bus in self.aux.iter_mut().chain(self.buses.iter_mut()) {
             bus[0][..n].fill(0.0);
             bus[1][..n].fill(0.0);
         }
+        self.bus_fed.fill(false);
         for t in &mut self.tracks {
             let p = &t.params;
             let g = p.gain.load();
@@ -369,8 +395,12 @@ impl Mix {
             t.send_cur = send_to;
             let silent = from[..2] == [0.0, 0.0] && target[..2] == [0.0, 0.0] && send_from.iter().chain(&send_to).all(|v| *v == 0.0);
             let has_rack = t.rack.as_ref().is_some_and(|r| !r.is_empty());
-            // Rechnet die Spur? Beim Abspielen ja (Returns nur mit Signal), sonst nur zum Ausklingen
-            let feeding = playing && t.ret.is_none_or(|_| p.active.load(Ordering::Relaxed));
+            // Rechnet die Spur? Beim Abspielen ja (Returns nur mit Signal), sonst nur zum Ausklingen.
+            // Routing-Ordner rechnen, sobald eine ihrer Spuren etwas schickt (auch deren Ausklang).
+            let feeding = match t.bus_in {
+                Some(j) => self.bus_fed[j],
+                None => playing && t.ret.is_none_or(|_| p.active.load(Ordering::Relaxed)),
+            };
             if feeding {
                 t.ring = if has_rack { t.ring_max } else { 0 };
                 t.quiet = 0;
@@ -388,12 +418,24 @@ impl Mix {
             sl.fill(0.0);
             sr.fill(0.0);
             if feeding {
-                match t.ret {
-                    Some(j) => {
+                match (t.ret, t.bus_in) {
+                    (Some(j), _) => {
                         sl.copy_from_slice(&self.aux[j][0][..n]);
                         sr.copy_from_slice(&self.aux[j][1][..n]);
                     }
-                    None => {
+                    (None, Some(j)) => {
+                        let [bl, br] = &self.buses[j];
+                        if t.stereo {
+                            sl.copy_from_slice(&bl[..n]);
+                            sr.copy_from_slice(&br[..n]);
+                        } else {
+                            // Mono-Eingang wie channelInput im Browser ("speakers"): Mitte
+                            for i in 0..n {
+                                sl[i] = 0.5 * (bl[i] + br[i]);
+                            }
+                        }
+                    }
+                    (None, None) => {
                         for c in &t.clips {
                             if c.start >= pos + n as i64 {
                                 break;
@@ -446,6 +488,15 @@ impl Mix {
             let sends_on = if t.ret.is_some() { 0 } else { AUX_COUNT };
             let [aux0, aux1] = &mut self.aux;
             let mut aux = [aux0, aux1];
+            // Ausgang: Bus-Schiene des Routing-Ordners oder die Summe
+            let (dst_l, dst_r): (&mut [f32], &mut [f32]) = match t.out {
+                Some(k) => {
+                    self.bus_fed[k] = true;
+                    let [bl, br] = &mut self.buses[k];
+                    (&mut bl[..n], &mut br[..n])
+                }
+                None => (&mut out_l[..n], &mut out_r[..n]),
+            };
             for i in 0..n {
                 let k = (i + 1) as f32 * inv;
                 let xl = sl[i];
@@ -463,8 +514,8 @@ impl Mix {
                     bus[1][i] += b * sg;
                 }
                 let bg = ramp(from[3], target[3], k);
-                out_l[i] += pl * bg;
-                out_r[i] += pr * bg;
+                dst_l[i] += pl * bg;
+                dst_r[i] += pr * bg;
                 // Meter hinter dem Fader, vor den Routing-Ordnern. Stereo: hinter der Balance;
                 // Mono: vor dem Pan (Pan-Gesetz herausgerechnet), stereo gewordene Mono-Spur: Mitte
                 if t.stereo {
@@ -675,6 +726,56 @@ mod tests {
             m.render(0, 512, false, &mut l, &mut r);
         }
         assert_eq!(m.tracks[0].ring, 0);
+    }
+
+    /// Routing-Ordner: Spuren spielen in den Bus, dessen Fader und Pan wirken danach; innerer
+    /// Ordner im äußeren; gestoppt bleibt alles still
+    #[test]
+    fn folder_bus_sums_its_tracks() {
+        let track = |key, out| {
+            let p = Arc::new(TrackParams::new(1.0, 0.0, key));
+            TrackMix::new(
+                p,
+                false,
+                vec![clip(buf(vec![1.0; 4096]), 0, 4096)],
+                48_000.0,
+                StripSettings::default(),
+                no_rack(),
+            )
+            .routed_to(out)
+        };
+        let bus = |key, gain, pan, j, out| {
+            let p = Arc::new(TrackParams::new(gain, pan, key));
+            let t = TrackMix::new(p.clone(), true, vec![], 48_000.0, StripSettings::default(), no_rack())
+                .into_bus(j)
+                .routed_to(out);
+            (p, t)
+        };
+        // Spur 1 im inneren Ordner (Bus 0), der im äußeren (Bus 1) steckt; Spur 2 direkt im äußeren
+        let (inner_p, inner) = bus(10, 0.5, 0.0, 0, Some(1));
+        let (outer_p, outer) = bus(11, 1.0, 0.0, 1, None);
+        let mut m = Mix::new(vec![track(1, Some(0)), track(2, Some(1)), inner, outer]);
+        let (mut l, mut r) = (vec![0.0; 64], vec![0.0; 64]);
+        m.render(0, 64, true, &mut l, &mut r);
+        let c = std::f32::consts::FRAC_1_SQRT_2;
+        // Mono-Spuren in der Mitte (-3 dB), innerer Bus halbiert Spur 1
+        assert!((l[63] - (0.5 * c + c)).abs() < 1e-5, "{}", l[63]);
+        assert!((r[63] - (0.5 * c + c)).abs() < 1e-5, "{}", r[63]);
+        assert!(inner_p.meter.l.take().0 > 0.0, "Meter des inneren Ordners");
+        // Äußerer Ordner ganz rechts (Balance): links nichts mehr
+        outer_p.pan.store(1.0);
+        for b in 1..3 {
+            l.fill(0.0);
+            r.fill(0.0);
+            m.render(b * 64, 64, true, &mut l, &mut r);
+        }
+        assert!(l[63].abs() < 1e-6, "{}", l[63]);
+        assert!((r[63] - (0.5 * c + c)).abs() < 1e-5, "{}", r[63]);
+        // Gestoppt: nichts auf den Bussen, Ausgang still
+        l.fill(0.0);
+        r.fill(0.0);
+        m.render(192, 64, false, &mut l, &mut r);
+        assert!(l.iter().chain(r.iter()).all(|v| *v == 0.0));
     }
 
     #[test]

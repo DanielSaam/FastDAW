@@ -10,48 +10,17 @@ import { AudioEngine, type LoopRecord, type RecordResult } from '../engine';
 import { type AutoParam, SEND_PARAMS, audibleStatic, audioValue, autoOn, staticValue, valueAt } from '../../automation';
 import { clipGainDb, trackFades } from '../../fades';
 import { replaceRange } from '../../clips';
-import { type Clip, type Project, type Track, busChain, dbToGain } from '../../model';
+import { type Clip, type Project, type Track, dbToGain, isBus, outputOf } from '../../model';
 import type { Range } from '../../timeline';
 import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type ParamSpec, type PollResult, type ReturnSpec, type MasterSpec, native, parseTake } from './bridge';
 import { returnActive } from '../../auxsend';
 import type { FxUnit } from '../../fx/types';
 import { nativeStrip } from './strip';
-
-/** Ersetzt einen AnalyserNode für die Meter der Oberfläche (readPeak, VU-RMS) */
-class NativeMeter {
-  readonly fftSize = 2048;
-  peak = 0;
-  rms = 0;
-  readonly context: { readonly currentTime: number; readonly sampleRate: number };
-
-  constructor(sampleRate: number) {
-    this.context = {
-      get currentTime() {
-        return performance.now() / 1000;
-      },
-      sampleRate,
-    };
-  }
-
-  set(peak: number, rms: number): void {
-    this.peak = peak;
-    this.rms = rms;
-  }
-
-  /** Ein Block, dessen Spitze und RMS den gemessenen Werten entsprechen */
-  getFloatTimeDomainData(a: Float32Array): void {
-    const n = a.length;
-    if (!n) return;
-    const { peak, rms } = this;
-    const rest = n > 1 ? Math.min(peak, Math.sqrt(Math.max(0, (n * rms * rms - peak * peak) / (n - 1)))) : peak;
-    a.fill(rest);
-    a[n - 1] = peak;
-  }
-}
+import { NativeMeter } from './meter';
 
 /** Hat sich an den Clips etwas geändert (dann neuer Mix), oder nur an Pegeln (dann Parameter)? */
 function clipKey(spec: MixSpec): string {
-  return spec.tracks.map((t) => `${t.id}:${t.stereo}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}`).join('|');
+  return spec.tracks.map((t) => `${t.id}:${t.stereo}:${t.out ?? ''}:${t.clips.map((c) => Object.values(c).join(',')).join(';')}`).join('|');
 }
 
 /** TAPE ECHO braucht das Tempo für SYNC (im Browser setTempo) */
@@ -201,14 +170,11 @@ export class NativeEngine extends AudioEngine {
 
   // ---------- Mix ----------
 
-  /** Pegel einer Spur (Fader, Mute/Solo, Automation, Routing-Ordner), Pan und Sends */
+  /** Pegel einer Spur (Fader, Mute/Solo, Automation), Pan und Sends */
   private levels(p: Project, t: Track, pos: number | null): Levels {
     const at = (tr: Track, param: AutoParam) => (pos !== null && autoOn(tr, param) ? valueAt(tr.auto[param], pos, param, staticValue(tr, param)) : staticValue(tr, param));
     const audible = (tr: Track) => audibleStatic(p, tr) && !(pos !== null && autoOn(tr, 'mute') && at(tr, 'mute') >= 0.5);
     const level = (tr: Track) => (audible(tr) ? audioValue('volume', at(tr, 'volume')) : 0);
-    // Routing-Ordner: ihr Fader wirkt auf alle Spuren darin (Pan des Ordners fehlt im Prototyp)
-    let bus = 1;
-    for (const b of busChain(p, t)) bus *= level(b);
     // Sends wie in auxbus.ts: PRE vor dem Fader, aber hinter Mute/Solo; POST hinter dem Pan
     const on = audible(t) ? 1 : 0;
     const send = (i: 0 | 1) => {
@@ -216,7 +182,8 @@ export class NativeEngine extends AudioEngine {
       const g = s ? audioValue(SEND_PARAMS[i], at(t, SEND_PARAMS[i])) : 0;
       return s?.pre ? g * on : g;
     };
-    return { gain: level(t), pan: at(t, 'pan'), bus, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false };
+    // Routing-Ordner sind eigene Kanäle in der Engine (wie im Browser): kein Faktor mehr hier
+    return { gain: level(t), pan: at(t, 'pan'), bus: 1, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false };
   }
 
   /** AUX-Returns: Rack, Fader, Mute; rechnen nur mit offenem Send (returnActive) */
@@ -243,14 +210,18 @@ export class NativeEngine extends AudioEngine {
 
   private buildSpec(p: Project): MixSpec {
     const pos = this._nplaying ? this.position() : null;
+    // Routing-Ordner kommen als eigene Kanäle mit (EQ, Kompressor, Rack, Pan, Sends, Meter),
+    // ihre Spuren spielen dort hinein; einfache Ordner haben keinen Kanal
     const tracks = p.tracks
-      .filter((t) => !t.hidden && t.kind !== 'folder')
+      .filter((t) => !t.hidden && (t.kind !== 'folder' || isBus(t)))
       .map((t) => {
         const clips = this.nativeClips(t).filter((c) => this.buffers.has(c.bufferId));
         const fades = trackFades(clips);
         return {
           id: t.id,
           stereo: t.stereo,
+          folder: isBus(t),
+          out: outputOf(p, t),
           ...this.levels(p, t, pos),
           strip: nativeStrip(t.eq, t.comp),
           fx: withTempo(t.fx, p.bpm),
@@ -351,8 +322,8 @@ export class NativeEngine extends AudioEngine {
 
   /** Master-Sektion: nur bei Änderung (Rack-Werte zerlegt die Engine selbst wie bei Spuren) */
   private pushMaster(p: Project): Promise<void> {
-    const { comp, width, limiter } = p.master;
-    const master: MasterSpec = { comp, width, limiter, fx: withTempo(p.master.fx, p.bpm), mono: this.mono };
+    const { input, eq, comp, width, limiter } = p.master;
+    const master: MasterSpec = { input, eq, comp, width, limiter, fx: withTempo(p.master.fx, p.bpm), mono: this.mono, compare: this.compareDb };
     const key = JSON.stringify(master);
     if (key === this.lastMaster) return Promise.resolve();
     this.lastMaster = key;
@@ -368,6 +339,32 @@ export class NativeEngine extends AudioEngine {
     super.mono = on;
     if (this.project_) void this.pushMix();
   }
+
+  private compareDb: number | null = null;
+
+  override setCompare(on: boolean, gainDb: number): void {
+    this.compareDb = on ? gainDb : null;
+    if (this.project_) void this.pushMix();
+  }
+
+  private scopeOn = false;
+  private scopeRing = new Float32Array(8192);
+  private scopePos = 0;
+
+  /** Spektrum: Samples kommen mit der Abfrage, solange jemand danach fragt */
+  override readScope(out: Float32Array): boolean {
+    if (!this.scopeOn) {
+      this.scopeOn = true;
+      void native.scope(true).catch(() => {});
+    }
+    this.scopeAsked = performance.now();
+    const ring = this.scopeRing;
+    const n = Math.min(out.length, ring.length);
+    for (let i = 0; i < n; i++) out[i] = ring[(this.scopePos - n + i + ring.length * 2) % ring.length];
+    return true;
+  }
+
+  private scopeAsked = 0;
 
   // ---------- Transport ----------
 
@@ -500,6 +497,23 @@ export class NativeEngine extends AudioEngine {
     this.bus.compGr = m?.comp.on ? r.masterGr[0] : 0;
     this.bus.limitGr = m?.limiter.on ? r.masterGr[1] : 0;
     set(this.inputFake, r.input);
+    // Lautheit und Spektrum der Mastering-Konsole
+    for (const [i, key] of [[0, 'out'], [1, 'in']] as const) {
+      const q = this.loud[key];
+      for (const v of r.loud?.[i] ?? []) q.push(v);
+      if (q.length > 600) q.splice(0, q.length - 600);
+    }
+    if (r.scope?.length) {
+      const ring = this.scopeRing;
+      for (const v of r.scope) {
+        ring[this.scopePos] = v;
+        this.scopePos = (this.scopePos + 1) % ring.length;
+      }
+    }
+    if (this.scopeOn && performance.now() - this.scopeAsked > 1000) {
+      this.scopeOn = false;
+      void native.scope(false).catch(() => {});
+    }
     if (this._nplaying && r.playing) {
       this.pollPos = r.pos;
       this.pollAt = performance.now();

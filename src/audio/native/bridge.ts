@@ -71,6 +71,10 @@ export interface PollResult {
   /** Pegelreduktion (dB) von Bus-Kompressor und Limiter seit der letzten Abfrage */
   masterGr: [number, number];
   input: MeterValues;
+  /** Lautheits-Messblöcke seit der letzten Abfrage: hinter dem Limiter, am Master-Eingang (je LOUD_FIELDS Werte) */
+  loud: [number[], number[]];
+  /** Letzte Samples hinter dem Limiter (Mitte), nur wenn engine_scope an ist */
+  scope: number[];
   xruns: number;
   recording: boolean;
   recSeconds: number;
@@ -106,6 +110,10 @@ export interface Levels {
 export interface TrackSpec extends Levels {
   id: string;
   stereo: boolean;
+  /** Routing-Ordner (Bus): eigener Kanalzug ohne Clips, Eingang = seine Spuren */
+  folder?: boolean;
+  /** Ausgang: id des Routing-Ordners, in dem die Spur steckt (null = Summe), wie outputOf */
+  out?: string | null;
   clips: ClipSpec[];
   /** EQ und Kompressor */
   strip: NativeStrip;
@@ -127,9 +135,11 @@ export interface ParamSpec extends Levels {
 }
 
 /** Master-Sektion (MasterBus) samt MONO-Abhörschalter */
-export interface MasterSpec extends Omit<MasterBus, 'fx'> {
+export interface MasterSpec extends Pick<MasterBus, 'input' | 'eq' | 'comp' | 'width' | 'limiter'> {
   fx: FxUnit[];
   mono: boolean;
+  /** VERGLEICH: Pegel (dB) des unbearbeiteten Signals, null = aus */
+  compare: number | null;
 }
 
 export const native = {
@@ -154,6 +164,8 @@ export const native = {
   stop: () => invoke<void>('engine_stop'),
   metronome: (on: boolean, bpm: number, beats: number, countInUntil: number | null) => invoke<void>('engine_metronome', { on, bpm, beats, countInUntil }),
   poll: () => invoke<PollResult>('engine_poll'),
+  /** Samples für die Spektrum-Anzeige mitschicken (nur solange die Konsole sie zeigt) */
+  scope: (on: boolean) => invoke<void>('engine_scope', { on }),
   openMic: (channels: 1 | 2) => invoke<number>('engine_open_mic', { channels }),
   closeMic: () => invoke<void>('engine_close_mic'),
   recStart: (from: number, loop: { start: number; end: number } | null) => invoke<void>('engine_rec_start', { from, loopStart: loop?.start ?? null, loopEnd: loop?.end ?? null }),
