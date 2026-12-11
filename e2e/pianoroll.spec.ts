@@ -10,6 +10,14 @@ const roll = (page: import('@playwright/test').Page) =>
     return { track: t.name, start: c.start, duration: c.duration, notes: c.midi!.notes.map((n) => ({ ...n })), buffer: window.fastdaw.engine.buffers.has(c.bufferId) };
   });
 
+/** Taste in der Leiste der Piano Roll antippen, bis ihr Menü offen ist (Chrome verwirft ein Tippen kurz nach einer Wischgeste) */
+async function openMenu(page: import('@playwright/test').Page, sel: string): Promise<void> {
+  await expect(async () => {
+    if (!(await page.locator('.popup-menu').isVisible())) await page.locator(sel).tap();
+    await expect(page.locator('.popup-menu')).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 10_000 });
+}
+
 test('Noten setzen, bearbeiten und hören', async ({ daw, page }) => {
   // Neue Instrument-Spur über "+ Neue Spur": bekommt gleich einen leeren MIDI-Clip am Cursor
   await page.locator('.add-track:not(.hidden-tracks)').tap();
@@ -61,13 +69,13 @@ test('Noten setzen, bearbeiten und hören', async ({ daw, page }) => {
   expect(vels[3]).toBeGreaterThan(90);
 
   // Werkzeug: alles wählen und eine Oktave hoch
-  await page.locator('.pr-menu').tap();
+  await openMenu(page, '.pr-menu');
   await daw.menuPick(/\+1 Oktave/);
   const up = await roll(page);
   expect(up.notes.map((n) => n.p)).toEqual(r.notes.map((n) => n.p + 12));
 
   // Akkord-Stempel Dur: ein Tipp setzt drei Noten
-  await page.locator('.pr-chord').tap();
+  await openMenu(page, '.pr-chord');
   await daw.menuPick(/^Dur$/);
   const c = at(0.4, 0.75);
   await page.touchscreen.tap(c.x, c.y);
