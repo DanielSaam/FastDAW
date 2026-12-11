@@ -52,6 +52,10 @@ export interface FxParamDef {
   ends?: [string, string];
   /** Großer Knopf (Hauptregler wie GAIN/PEAK REDUCTION) */
   big?: boolean;
+  /** Kein Bedienelement auf der Frontplatte (z. B. gelerntes Rauschbild des DENOISER) */
+  hidden?: boolean;
+  /** Wird beim Laden auf die Grundstellung gesetzt (Zustand wie "lernt gerade") */
+  transient?: boolean;
 }
 
 /** Laufende Audio-Kette eines Moduls (live und offline beim Export). */
@@ -64,6 +68,8 @@ export interface FxProcessor {
   setTempo?(bpm: number): void;
   /** Aktuelle Pegelreduktion in dB (Dynamik-Module), für das Meter auf der Frontplatte */
   readonly reduction?: number;
+  /** Frisch gelerntes Rauschbild (DENOISER), einmal abholbar */
+  takeLearned?(): number[] | null;
   /**
    * Modul fliegt raus (Rack, Spur gelöscht, Session gewechselt). Pflicht für alles, was von selbst
    * weiterläuft: gestartete Oszillatoren (LFOs) und Worklet-Knoten rechnen sonst ewig weiter,
@@ -102,9 +108,10 @@ export interface FxDef {
    * Meter auf der Frontplatte, gespeist aus FxProcessor.reduction:
    * 'vu' = Zeigerinstrument für die Pegelreduktion, 'leds' = GR-LED-Kette,
    * 'gate' = Lampen OPEN/SHUT plus LED-Kette, 'tune' = Notenanzeige plus Cent-Kette
-   * (reduction ist dann ein Wert aus audio/tunedsp.ts encodeTune).
+   * (reduction ist dann ein Wert aus audio/tunedsp.ts encodeTune), 'denoise' = Anzeige des
+   * Rauschbilds mit LEARN-Taste plus LED-Kette der Absenkung.
    */
-  meter?: 'vu' | 'leds' | 'gate' | 'tune';
+  meter?: 'vu' | 'leds' | 'gate' | 'tune' | 'denoise';
   /**
    * Eigene Frontplatten-Gestaltung: CSS-Klasse fx-skin-<skin>. Jeder Regler steckt in einem
    * Element mit Klasse fx-p-<param-id>, das Meter in .fx-meter; so kann das CSS die Anordnung

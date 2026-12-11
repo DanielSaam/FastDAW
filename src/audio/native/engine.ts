@@ -109,6 +109,8 @@ export class NativeEngine extends AudioEngine {
   private lastMaster = '';
   /** Pegelreduktion der Rack-Module aus der letzten Abfrage, Schlüssel "Spur-ID/Modul-ID" */
   private fxReductions: Record<string, number> = {};
+  /** Gelernte Rauschbilder aus der Engine, bis die Oberfläche sie abholt */
+  private learned = new Map<string, number[]>();
   private pluginErrors: Record<string, string> = {};
   /** Zuletzt abgeholte Plugin-Zustände ("Rack-ID/Modul-ID" → Base64), überleben Rückgängig */
   private pluginStates = new Map<string, string>();
@@ -592,6 +594,7 @@ export class NativeEngine extends AudioEngine {
     }
     this.reductions = new Map(Object.entries(r.gr));
     this.fxReductions = r.fx;
+    for (const [k, v] of Object.entries(r.learn ?? {})) this.learned.set(k, v);
     this.pluginErrors = r.pluginErrors ?? {};
     if (r.pluginsDirty) this.onPluginsDirty?.();
     set(this.masterFake, r.master);
@@ -773,6 +776,13 @@ export class NativeEngine extends AudioEngine {
   /** Pegelreduktion eines Rack-Moduls (dB), auch auf Returns ("aux:0") und Master ("master") */
   override fxReduction(host: string, unitId: string): number {
     return this.fxReductions[`${host}/${unitId}`] ?? 0;
+  }
+
+  override fxLearned(host: string, unitId: string): number[] | null {
+    const k = `${host}/${unitId}`;
+    const v = this.learned.get(k) ?? null;
+    this.learned.delete(k);
+    return v;
   }
 
   /** Letzte Änderung oder letztes Signal (performance.now), für die Abfragerate in Ruhe */

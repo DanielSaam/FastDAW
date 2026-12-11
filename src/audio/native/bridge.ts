@@ -68,6 +68,8 @@ export interface PollResult {
   gr: Record<string, number>;
   /** Pegelreduktion der Rack-Module (dB), Schlüssel "Spur-ID/Modul-ID" */
   fx: Record<string, number>;
+  /** Frisch gelernte Rauschbilder der DENOISER-Module (dB je Band), Schlüssel "Spur-ID/Modul-ID" */
+  learn?: Record<string, number[]>;
   master: MeterValues;
   /** Pegelreduktion (dB) von Bus-Kompressor und Limiter seit der letzten Abfrage */
   masterGr: [number, number];

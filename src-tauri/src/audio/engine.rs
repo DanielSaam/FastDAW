@@ -971,6 +971,9 @@ pub struct Poll {
     pub gr: HashMap<String, f32>,
     /// Pegelreduktion der Rack-Module (dB), Schlüssel "Spur-ID/Modul-ID", nur rechnende Module
     pub fx: HashMap<String, f32>,
+    /// Frisch gelernte Rauschbilder der DENOISER-Module (dB je Band), Schlüssel "Spur-ID/Modul-ID"
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub learn: HashMap<String, Vec<f32>>,
     pub master: [f32; 4],
     /// Pegelreduktion (dB) von Bus-Kompressor und Limiter seit dem letzten Abruf
     pub master_gr: [f32; 2],
@@ -1780,7 +1783,7 @@ impl Engine {
     /// Gleiche Module in gleicher Reihenfolge: nur Werte/IN schicken, sonst neues Rack
     fn update_rack(&mut self, key: u32, id: String, old: &[FxUnitSpec], units: Vec<FxUnitSpec>) {
         let sr = self.sr();
-        let same = old.len() == units.len() && old.iter().zip(&units).all(|(a, b)| a.id == b.id && a.kind == b.kind);
+        let same = old.len() == units.len() && old.iter().zip(&units).all(|(a, b)| a.id == b.id && a.kind == b.kind && a.same_extra(b));
         if same {
             for (u, o) in units.iter().zip(old) {
                 if let (Some(p), Some(q)) = (u.params(), o.params()) {
@@ -1921,6 +1924,23 @@ impl Engine {
             })
             .flat_map(|(id, fx, m)| fx.iter().filter_map(move |u| Some((format!("{id}/{}", u.id), m.get(&u.key())?.take()))))
             .collect();
+        // Gelernte Rauschbilder (DENOISER): Schlüssel wie oben, nur Module, die gerade fertig gelernt haben
+        let learn = self
+            .fx_meters
+            .iter()
+            .filter_map(|(id, m)| {
+                if id == MASTER_ID {
+                    return self.master.as_ref().map(|s| (id.as_str(), &s.fx, m));
+                }
+                let spec = self.last_mix.as_ref()?;
+                spec.tracks.iter().chain(&spec.returns).find(|t| &t.id == id).map(|t| (t.id.as_str(), &t.fx, m))
+            })
+            .flat_map(|(id, fx, m)| {
+                fx.iter()
+                    .filter(|u| u.kind == "denoise")
+                    .filter_map(move |u| Some((format!("{id}/{}", u.id), m.get(&u.key())?.take_learned()?)))
+            })
+            .collect();
         let mut loud: [Vec<f64>; 2] = [vec![], vec![]];
         let mut scope = vec![];
         if let Some(out) = &mut self.out {
@@ -1944,6 +1964,7 @@ impl Engine {
             .as_ref()
             .map_or(0.0, |i| i.take.lock().map(|t| t.len()).unwrap_or(0) as f64 / i.count.max(1) as f64 / sr);
         Poll {
+            learn,
             playing: s.playing.load(Ordering::Relaxed),
             pos: s.render_pos.load(Ordering::Relaxed) as f64 / sr - lat,
             meters,

@@ -44,6 +44,7 @@ import {
 } from './automation';
 import { MAX_REPEAT, clipAt, duplicateClip, duplicateStep, replaceRange, splitClip, trimTake } from './clips';
 import { type GridSpec, type GridValue, gridStep, snapToGrid } from './grid';
+import { finishAllLearning } from './fx/learn';
 import {
   type Marker,
   type Range,
@@ -635,6 +636,7 @@ export class App {
     this.finishAutomation();
     if (this.engine.recording) await this.finishRecording();
     else if (this.engine.playing) this.engine.stop();
+    finishAllLearning(this);
     // Wie in Pro Tools: nach Stop springt der Cursor zurück an den Startpunkt
     this.lockScreen(false);
     this.emit();

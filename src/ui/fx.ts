@@ -24,6 +24,8 @@ import { type PluginEntry, type PluginScan, native } from '../audio/native/bridg
 import type { NativeEngine } from '../audio/native/engine';
 import type { FxDef, FxParamDef, FxUnit } from '../fx/types';
 import { decodeTune, noteName } from '../audio/tunedsp';
+import { DN_BANDS, profileOf } from '../audio/denoisedsp';
+import { finishLearn, startLearn } from '../fx/learn';
 import { GrMeter } from './comp';
 import { confirmDialog } from './confirm';
 import { RotaryKnob } from './controls';
@@ -116,6 +118,8 @@ class UnitView {
       openEditor?: () => void;
       /** Nur Plugins: warum es nicht lädt */
       pluginError?: () => string | undefined;
+      /** Nur DENOISER: LEARN gedrückt */
+      learn?: () => void;
     },
   ) {
     this.el = document.createElement('div');
@@ -150,7 +154,9 @@ class UnitView {
     const ctrls = this.el.querySelector<HTMLElement>('.fx-ctrls')!;
     const switches = document.createElement('div');
     switches.className = 'fx-switches';
+    this.onLearn = actions.learn;
     for (const p of def.params) {
+      if (p.hidden) continue;
       const value = document.createElement('div');
       value.className = 'eq-value fx-value';
       const c: Control = { def: p, value };
@@ -204,6 +210,9 @@ class UnitView {
     this.update(unit, 0, 1);
   }
 
+  private onLearn?: () => void;
+  private dn: { svg: SVGSVGElement; curve: SVGPolylineElement; state: HTMLElement; learn: HTMLButtonElement; key: string } | null = null;
+
   private pluginError?: () => string | undefined;
   private plugNote: HTMLElement | null = null;
   private plugErr: string | undefined = undefined;
@@ -244,9 +253,29 @@ class UnitView {
     this.el.classList.toggle('fx-plug-off', !!err);
   }
 
-  private buildMeter(kind: 'vu' | 'leds' | 'gate' | 'tune'): HTMLElement {
+  private buildMeter(kind: 'vu' | 'leds' | 'gate' | 'tune' | 'denoise'): HTMLElement {
     const m = document.createElement('div');
     m.className = `fx-meter fx-meter-${kind}`;
+    if (kind === 'denoise') {
+      // Kleines Display mit dem gelernten Rauschbild (wird nur bei Änderung neu gezeichnet), LEARN-Taste
+      // und LED-Kette der Absenkung
+      m.innerHTML = `<div class="fx-dn-lcd"><svg viewBox="0 0 100 40" preserveAspectRatio="none" aria-hidden="true">
+          <path class="fx-dn-grid" d="M0 10H100M0 20H100M0 30H100M25 0V40M50 0V40M75 0V40"/>
+          <polyline class="fx-dn-curve" points=""/></svg><span class="fx-dn-state"></span></div>
+        <div class="fx-dn-row"><button class="hw-btn fx-dn-learn" aria-label="Rauschen lernen"><i class="led led-red"></i><span>LEARN</span></button></div>`;
+      this.leds = new GrMeter('fx-gr', true);
+      m.querySelector('.fx-dn-row')!.append(this.leds.el);
+      const learn = m.querySelector<HTMLButtonElement>('.fx-dn-learn')!;
+      learn.onclick = () => this.onLearn?.();
+      this.dn = {
+        svg: m.querySelector('svg')!,
+        curve: m.querySelector('.fx-dn-curve')!,
+        state: m.querySelector('.fx-dn-state')!,
+        learn,
+        key: '',
+      };
+      return m;
+    }
     if (kind === 'tune') {
       // Grüne Notenanzeige wie ein altes LCD, darunter die Korrektur als LED-Kette (♭ links, ♯ rechts)
       const lcd = document.createElement('div');
@@ -305,6 +334,31 @@ class UnitView {
     }
   }
 
+  /** Display des DENOISER: Rauschbild als Kurve, Zustand als Schrift, LEARN-Lampe */
+  private updateDenoise(u: FxUnit): void {
+    const d = this.dn!;
+    const prof = profileOf(u.params);
+    const learning = u.params.learn >= 0.5;
+    const auto = !(u.params.mode >= 0.5);
+    const state = learning ? 'LEARNING …' : auto ? 'AUTO' : prof ? 'PROFIL' : 'KEIN PROFIL · LEARN';
+    const key = `${state}|${prof?.join(',') ?? ''}`;
+    if (key === d.key) return;
+    d.key = key;
+    d.state.textContent = state;
+    d.learn.classList.toggle('on', learning);
+    d.learn.querySelector('.led')!.classList.toggle('on', learning);
+    d.svg.parentElement!.classList.toggle('learning', learning);
+    d.svg.parentElement!.classList.toggle('dim', auto || !prof);
+    if (!prof) {
+      d.curve.setAttribute('points', '');
+      return;
+    }
+    // Pegel relativ zum lautesten Band: 60 dB Fensterhöhe
+    const top = Math.max(...prof) + 10;
+    const pts = prof.map((v, k) => `${((k / (DN_BANDS - 1)) * 100).toFixed(1)},${Math.min(40, Math.max(0, ((top - v) / 60) * 40)).toFixed(1)}`);
+    d.curve.setAttribute('points', pts.join(' '));
+  }
+
   /** Notenanzeige und Cent-LED des PITCH TUNE (Wert aus encodeTune) */
   private tuneMeter(v: number): void {
     const t = this.tune!;
@@ -344,6 +398,7 @@ class UnitView {
     // Modulations-Lampe pulsiert im Takt von RATE
     this.lfo?.style.setProperty('--lfo', `${1 / Math.max(0.05, u.params.rate ?? 1)}s`);
     this.refreshPlugin();
+    if (this.dn) this.updateDenoise(u);
     this.el.querySelector<HTMLButtonElement>('[data-act="left"]')!.disabled = index === 0;
     this.el.querySelector<HTMLButtonElement>('[data-act="right"]')!.disabled = index === count - 1;
   }
@@ -565,7 +620,7 @@ export class FxPanel {
     const aux = this.auxIndex();
     if (aux !== null) {
       // Zwischen den beiden Returns blättern
-      this.trackId = auxRackId((aux + dir + AUX_COUNT) % AUX_COUNT);
+        this.trackId = auxRackId((aux + dir + AUX_COUNT) % AUX_COUNT);
       this.showPicker(false);
       this.render();
       return;
@@ -614,8 +669,16 @@ export class FxPanel {
         const u = find();
         const def = u && fxDef(u.type);
         if (!u || !def || u.plugin) return;
-        u.params = defaultParams(def);
+        // Versteckte Werte (gelerntes Rauschbild) bleiben, nur die Regler gehen in Grundstellung
+        const keep = Object.fromEntries(def.params.filter((p) => p.hidden && !p.transient).map((p) => [p.id, u.params[p.id]]));
+        u.params = { ...defaultParams(def), ...keep };
         this.app.changed();
+      },
+      learn: () => {
+        const u = find();
+        if (!u || !this.trackId) return;
+        if (u.params.learn >= 0.5) finishLearn(this.app, this.trackId, id);
+        else startLearn(this.app, u);
       },
       remove: async () => {
         const t = this.track();

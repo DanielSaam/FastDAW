@@ -1,5 +1,6 @@
 pub mod color;
 pub mod conv;
+pub mod denoise;
 pub mod engine;
 pub mod fxdsp;
 pub mod instr;

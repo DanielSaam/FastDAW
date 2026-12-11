@@ -72,6 +72,11 @@ class Slot {
     return this.connected ? (this.proc.reduction ?? 0) : 0;
   }
 
+  /** Frisch gelerntes Rauschbild (DENOISER), einmal abholbar */
+  takeLearned(): number[] | null {
+    return this.proc.takeLearned?.() ?? null;
+  }
+
   /** Rechnet der Effekt gerade (Eingang verbunden)? */
   get active(): boolean {
     return this.connected;
@@ -200,6 +205,11 @@ export class FxRack {
   /** Pegelreduktion (dB) eines Moduls, für Meter auf der Frontplatte */
   reduction(unitId: string): number {
     return this.slots.get(unitId)?.reduction ?? 0;
+  }
+
+  /** Frisch gelerntes Rauschbild eines DENOISER-Moduls (einmal abholbar) */
+  learned(unitId: string): number[] | null {
+    return this.slots.get(unitId)?.takeLearned() ?? null;
   }
 
   /** Anzahl der Module, die gerade rechnen */

@@ -67,10 +67,10 @@ Audio-Engine in Rust** statt Web Audio: kleinere Puffer und damit deutlich wenig
 
 Was der Prototyp nativ kann: Clips abspielen (mit Fades, Crossfades, Clip-Gain), Loop, eine Spur aufnehmen
 (auch Punch und Loop-Aufnahme), Metronom und Vorzähler, Fader/Pan/Mute/Solo samt Automation, Meter,
-Kanal-EQ (BRIT und NASH 32) und Kanal-Kompressor samt GR-Anzeige, das ganze FX-Rack (OPTO, FET, DE-ESSER, GATE, TUBE,
+Kanal-EQ (BRIT und NASH 32) und Kanal-Kompressor samt GR-Anzeige, das ganze FX-Rack (OPTO, FET, DE-ESSER, GATE, DENOISER, TUBE,
 TAPE, PROGRAM EQ, PITCH TUNE, CHORUS ENSEMBLE, TAPE ECHO, PLATE · SPRING; eine Mono-Spur wird hinter CHORUS oder Hall
 stereo), dazu der Laufzeitausgleich (TUBE und TAPE verzögern um 192 Samples, PITCH TUNE um
-576, wie im Browser).
+576, DENOISER um 1024, wie im Browser).
 Kanalzug und Rack-Module rechnen in Rust dieselben Formeln wie im Browser (Tests gegen Referenzen aus dem Web-Code,
 `scripts/strip-fixture.ts`, `scripts/fx-fixture.ts`, für die Web-Audio-Module aus Chromium `scripts/color-fixture.ts` und `scripts/space-fixture.ts`:
 Abweichung unter -69 dB). Der Hall faltet ohne Laufzeit (direkter Kopf plus zwei FFT-Stufen, die große über
@@ -231,6 +231,16 @@ Loopback-Test über JACK: `jackd -d dummy &` und `cargo test --manifest-path src
     ganze Signal; LISTEN gibt das Sidechain-Band aus, um die S-Laute zu finden
   - **NOISE GATE**: THRESH, RANGE (80 dB = ganz zu), ATTACK, HOLD, RELEASE und KEY HPF für den Schlüssel; 4 dB
     Hysterese gegen Flattern, Lampen OPEN/SHUT
+  - **DENOISER**: entfernt gleichmäßiges Hintergrundrauschen (Mikro, Vorverstärker, Lüfter, Raum), gedacht für
+    leise, nah gesungene Stimmen. **LEARN** drücken, eine Stelle mit nur Rauschen abspielen (Pause vor dem Einsatz),
+    dann LEARN noch einmal oder Stop drücken: Das Rauschbild (48 Bänder) wird mit dem Modul gespeichert und im
+    Display als Kurve gezeigt, NOISE springt auf PROFIL. Ohne gelerntes Bild schätzt NOISE AUTO das Rauschen
+    selbst (Minimum der letzten ~1,2 s je Frequenz). REDUCTION = wie weit das Rauschen höchstens abgesenkt wird
+    (10–20 dB klingen natürlicher als alles), THRESHOLD = ab wann etwas als Rauschen gilt, SMOOTH glättet gegen
+    zwitschernde Reste ("musical noise"), LISTEN NOISE spielt nur das Entfernte (dort darf keine Stimme sein).
+    Technik: STFT 1024/256 mit Wurzel-Hann, beide Kanäle in einer komplexen FFT, Ephraim/Malah-Verstärkung
+    ("decision directed") mit weicher Untergrenze. Laufzeit 1024 Samples (Laufzeitausgleich). Für die beste
+    Rechenzeit auf dem Handy: Bounce in Place rendert die Spur samt DENOISER offline.
   - **PITCH TUNE**: automatische Tonhöhenkorrektur für Gesang und Rap. KEY als kleine Klaviatur (C … H), SCALE
     CHROM (alle Töne, Tonart egal), DUR, MOLL, HARM (harmonisch Moll), PENTA (Moll-Pentatonik). RETUNE von 0 ms
     (harter Roboter-Effekt, die Stimme springt von Note zu Note) bis 400 ms (dezent, Vibrato bleibt). Grünes LCD
@@ -251,6 +261,8 @@ Loopback-Test über JACK: `jackd -d dummy &` und `cargo test --manifest-path src
   ![DE-ESSER, GATE](docs/fx-deess-gate-phone.png)
 
   ![PITCH TUNE](docs/fx-tune-phone.png)
+
+  ![DENOISER](docs/fx-denoise-phone.png)
 - **Master-Sektion** im Master-Kanalzug, Stufen in Signalfluss-Reihenfolge:
   Summe → **BUS COMP** → **FX-Rack** → **WIDTH** → Master-Fader → **LIMIT** → Meter/Export → MONO → Lautsprecher
   - **Bus-Kompressor** im Stil der klassischen Konsolen-Bus-Kompressoren: Ratio 2/4/10, Attack 0,1–30 ms,
@@ -489,6 +501,7 @@ src/
   audio/masterdsp.ts  Bus-Kompressor und Limiter (Sample für Sample, testbar)
   audio/fxdsp.ts      OPTO, FET, DE-ESSER, GATE (Sample für Sample, testbar)
   audio/tunedsp.ts    PITCH TUNE: Tonhöhenerkennung (YIN), Skalen, Verschiebung (testbar)
+  audio/denoisedsp.ts DENOISER: STFT-Rauschunterdrückung, LEARN, AUTO-Schätzung (testbar)
   audio/dspstate.ts   Merkt sich, wo der DSP-Worklet geladen ist; FX-Module warten darauf
   audio/dsp-worklet.ts   AudioWorklet um masterdsp.ts und fxdsp.ts (Vite bündelt ihn als eigenes Skript)
   auxsend.ts          AUX-Sends und Returns: Datenmodell, Knopfweg, wann ein Return rechnet, Ausklang
@@ -508,6 +521,8 @@ src/
   fx/gate.ts          NOISE GATE
   fx/chorus.ts        CHORUS ENSEMBLE
   fx/tune.ts          PITCH TUNE
+  fx/denoise.ts       DENOISER (Rauschbild in versteckten Reglern n0 … n47)
+  fx/learn.ts         LEARN des DENOISER beenden (Taste oder Stop), Rauschbild abholen und speichern
   fx/workletfx.ts     Audio-Kette für Effekte, die im DSP-Worklet rechnen (mit GR-Rückmeldung)
   fx/shaper.ts        Sättigungskennlinien
   eq.ts               EQ-Modelle, Regelbereiche, Frequenzgang-Berechnung
@@ -570,6 +585,7 @@ eines Desktop-Kerns (Chromium 158, Median aus 5 Läufen, leeres Rack abgezogen).
 | TAPE 24 / TUBE DRIVE | 0,8 % |
 | PROGRAM EQ | 0,3 % |
 | PITCH TUNE | 1,1 % |
+| DENOISER | 1,8 % |
 | TAPE ECHO | 0,4 % |
 | PLATE · SPRING | 2,7–2,9 % |
 

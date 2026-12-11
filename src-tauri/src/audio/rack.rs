@@ -14,13 +14,14 @@
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 
 use serde::Deserialize;
 
 use super::color::Delay;
 use super::conv::Convolver;
+use super::denoise::{profile_of, DN_BANDS};
 use super::fxdsp::{FxDsp, FxKind, FxParams};
 use super::mix::MAX_BLOCK;
 use crate::plugins::{Plugin, PluginRef};
@@ -59,6 +60,12 @@ impl FxUnitSpec {
         FxKind::parse(&self.kind).map(|k| FxParams::from_map(k, &self.params))
     }
 
+    /// Gleiche Werte außerhalb von FxParams (gelerntes Rauschbild des DENOISER)? Sonst muss das
+    /// Rack neu gebaut werden, Cmd::Unit trägt sie nicht.
+    pub fn same_extra(&self, o: &FxUnitSpec) -> bool {
+        self.kind != "denoise" || profile_of(&self.params) == profile_of(&o.params)
+    }
+
     /// Laufzeit in Samples, auch wenn das Modul aus ist (der trockene Weg wartet genauso lange)
     pub fn latency(&self) -> usize {
         if let Some(p) = &self.plug {
@@ -81,11 +88,24 @@ pub fn unit_key(id: &str) -> u64 {
 
 /// Pegelreduktion eines Moduls für das Meter auf der Frontplatte (dB als f32-Bits, größter Wert seit
 /// dem letzten Auslesen)
-#[derive(Default)]
 pub struct SlotMeter {
     bits: AtomicU32,
     /// Letzten Wert zeigen statt des größten (Notenanzeige von PITCH TUNE)
     last: bool,
+    /// DENOISER: frisch gelerntes Rauschbild (dB je Band als f32-Bits), gültig wenn learned_new
+    learned: [AtomicU32; DN_BANDS],
+    learned_new: AtomicBool,
+}
+
+impl Default for SlotMeter {
+    fn default() -> Self {
+        Self {
+            bits: AtomicU32::new(0),
+            last: false,
+            learned: std::array::from_fn(|_| AtomicU32::new(0)),
+            learned_new: AtomicBool::new(false),
+        }
+    }
 }
 
 impl SlotMeter {
@@ -103,6 +123,22 @@ impl SlotMeter {
         } else {
             self.bits.fetch_max(v, Ordering::Relaxed);
         }
+    }
+
+    /// Gelerntes Rauschbild melden (Audio-Thread, ohne Allokation)
+    fn publish(&self, db: &[f64; DN_BANDS]) {
+        for (a, v) in self.learned.iter().zip(db) {
+            a.store((*v as f32).to_bits(), Ordering::Relaxed);
+        }
+        self.learned_new.store(true, Ordering::Release);
+    }
+
+    /// Gelerntes Rauschbild abholen (Steuer-Thread), einmal
+    pub fn take_learned(&self) -> Option<Vec<f32>> {
+        if !self.learned_new.swap(false, Ordering::Acquire) {
+            return None;
+        }
+        Some(self.learned.iter().map(|a| f32::from_bits(a.load(Ordering::Relaxed))).collect())
     }
 
     /// Ganz aus: Anzeige leeren
@@ -193,6 +229,7 @@ impl Rack {
                 let dsp = params.map(|p| {
                     let mut d = Box::new(FxDsp::new(p.kind, sr));
                     d.set(&p);
+                    d.set_extra(&u.params);
                     d.prepare();
                     d.reset();
                     d
@@ -213,6 +250,7 @@ impl Rack {
                             Arc::new(SlotMeter {
                                 bits: AtomicU32::new(0),
                                 last: FxKind::parse(&u.kind).is_some_and(|k| k.meter_last()),
+                                ..Default::default()
                             })
                         })
                         .clone(),
@@ -310,6 +348,10 @@ impl Rack {
             if let (Some(d), Some(p)) = (&mut s.dsp, &params) {
                 d.set(p);
                 s.params = Some(*p);
+                // LEARN beendet: Rauschbild gleich melden (das Rack rechnet nach dem Stoppen evtl. nicht mehr)
+                if let Some(db) = d.take_learned() {
+                    s.meter.publish(&db);
+                }
             }
         }
     }
@@ -499,6 +541,46 @@ mod tests {
 
     fn signal(b: usize) -> Vec<f32> {
         (0..128).map(|i| (((b * 128 + i) as f32) * 0.05).sin() * 0.9).collect()
+    }
+
+    /// DENOISER: LEARN über das Rack, Rauschbild kommt über das Meter heraus; ein neues Rack mit
+    /// dem Bild in den Reglern übernimmt den laufenden Zustand samt Bild
+    #[test]
+    fn denoiser_learns_and_reports_profile() {
+        let sr = 48_000.0;
+        let mut on = unit("d", "denoise", true, &[("learn", 1.0)]);
+        let mut meters = HashMap::new();
+        let mut rack = Rack::new(std::slice::from_ref(&on), sr, &mut meters);
+        let mut seed = 7u32;
+        let mut hiss = || {
+            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            ((seed >> 8) as f32 / (1u32 << 24) as f32 - 0.5) * 0.01
+        };
+        for _ in 0..100 {
+            let mut x: Vec<f32> = (0..128).map(|_| hiss()).collect();
+            rack.process(&mut x, &mut [0.0; 128], false, 128);
+        }
+        let meter = meters[&unit_key("d")].clone();
+        assert!(meter.take_learned().is_none());
+        on.params.insert("learn".into(), 0.0);
+        on.params.insert("mode".into(), 1.0);
+        rack.set_unit(unit_key("d"), true, on.params());
+        let db = meter.take_learned().expect("Rauschbild gemeldet");
+        assert_eq!(db.len(), DN_BANDS);
+        // Gleichverteiltes Rauschen ±0,005: Leistung je Sample ≈ 8,3e-6 → ≈ -51 dB
+        assert!(db.iter().all(|v| (*v + 51.0).abs() < 4.0), "{db:?}");
+        assert!(meter.take_learned().is_none());
+        // Bild in die Regler (wie die Oberfläche es zurückschreibt): andere Werte → neues Rack nötig
+        let mut stored = on.clone();
+        stored.params.insert("prof".into(), 1.0);
+        for (k, v) in db.iter().enumerate() {
+            stored.params.insert(format!("n{k}"), *v as f64);
+        }
+        assert!(!stored.same_extra(&on));
+        let mut next = Rack::new(std::slice::from_ref(&stored), sr, &mut meters);
+        next.inherit(&mut rack);
+        let mut x: Vec<f32> = (0..128).map(|_| hiss()).collect();
+        next.process(&mut x, &mut [0.0; 128], false, 128);
     }
 
     #[test]
