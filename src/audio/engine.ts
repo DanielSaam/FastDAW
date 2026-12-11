@@ -482,12 +482,19 @@ export class AudioEngine {
   /** Ein Plugin wurde in seinem Editor verstellt (Speichern anstoßen) */
   onPluginsDirty: (() => void) | null = null;
 
+  private rackOf(host: string): FxRack | undefined {
+    if (host === 'master') return this.bus.rack;
+    if (host.startsWith('aux:')) return this.returns[Number(host.slice(4))]?.rack;
+    return this.channels.get(host)?.fx;
+  }
+
   fxReduction(host: string, unitId: string): number {
-    let rack: FxRack | undefined;
-    if (host === 'master') rack = this.bus.rack;
-    else if (host.startsWith('aux:')) rack = this.returns[Number(host.slice(4))]?.rack;
-    else rack = this.channels.get(host)?.fx;
-    return rack?.reduction(unitId) ?? 0;
+    return this.rackOf(host)?.reduction(unitId) ?? 0;
+  }
+
+  /** Frisch gelerntes Rauschbild eines DENOISER-Moduls (dB je Band), einmal abholbar */
+  fxLearned(host: string, unitId: string): number[] | null {
+    return this.rackOf(host)?.learned(unitId) ?? null;
   }
 
   returnMeter(index: number): AnalyserNode | undefined {

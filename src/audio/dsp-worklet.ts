@@ -1,5 +1,5 @@
 // AudioWorklet mit Bus-Kompressor und Limiter der Master-Sektion, den Dynamik-Modulen des
-// FX-Racks (OPTO, FET, DE-ESSER, GATE, PITCH TUNE) und dem Kanalzug der Spuren (EQ + Kompressor, stripdsp.ts).
+// FX-Racks (OPTO, FET, DE-ESSER, GATE, DENOISER, PITCH TUNE) und dem Kanalzug der Spuren (EQ + Kompressor, stripdsp.ts).
 // Vite bündelt diese Datei samt masterdsp.ts, fxdsp.ts und stripdsp.ts zu einem eigenen Skript
 // (siehe masterchain.ts, Import mit ?worker&url).
 //
@@ -10,6 +10,7 @@ import { BusCompDsp, LimiterDsp } from './masterdsp';
 import { ChannelStripDsp } from './stripdsp';
 import { DeEsserDsp, FetDsp, GateDsp, OptoDsp } from './fxdsp';
 import { PitchTuneDsp } from './tunedsp';
+import { DenoiseDsp } from './denoisedsp';
 import { LoudnessDsp, MasterEqDsp, StereoDsp } from './masteringdsp';
 
 declare const sampleRate: number;
@@ -27,6 +28,8 @@ interface Dsp<P> {
   set(p: P): void;
   reset(): void;
   process(l: Float32Array, r: Float32Array, n: number): number;
+  /** DENOISER: frisch gelerntes Rauschbild, geht als Array an die Oberfläche */
+  takeLearned?(): number[] | null;
 }
 
 function makeProcessor<P>(create: () => Dsp<P>) {
@@ -58,6 +61,10 @@ function makeProcessor<P>(create: () => Dsp<P>) {
 
     process(inputs: Float32Array[][], outputs: Float32Array[][]): boolean {
       if (!this.alive) return false;
+      if (this.report && this.dsp.takeLearned) {
+        const learned = this.dsp.takeLearned();
+        if (learned) this.port.postMessage(learned);
+      }
       const inp = inputs[0];
       const out = outputs[0];
       // Überbrückt: Eingang abgesteckt, nichts zu tun (kostet so gut wie keine Rechenzeit)
@@ -96,6 +103,7 @@ registerProcessor('fx-opto', makeProcessor(() => new OptoDsp(sampleRate)));
 registerProcessor('fx-fet', makeProcessor(() => new FetDsp(sampleRate)));
 registerProcessor('fx-deess', makeProcessor(() => new DeEsserDsp(sampleRate)));
 registerProcessor('fx-tune', makeProcessor(() => new PitchTuneDsp(sampleRate)));
+registerProcessor('fx-denoise', makeProcessor(() => new DenoiseDsp(sampleRate)));
 registerProcessor('fx-gate', makeProcessor(() => new GateDsp(sampleRate)));
 registerProcessor('ch-strip', makeProcessor(() => new ChannelStripDsp(sampleRate)));
 registerProcessor('master-eq', makeProcessor(() => new MasterEqDsp(sampleRate)));

@@ -13,6 +13,8 @@ export class WorkletFx implements FxProcessor {
   readonly output: GainNode;
   /** Zuletzt gemeldete Pegelreduktion in dB */
   reduction = 0;
+  /** DENOISER: gelerntes Rauschbild, bis die Oberfläche es abholt */
+  private learned: number[] | null = null;
   private node: AudioWorkletNode | null = null;
   private params: object = {};
   private key = '';
@@ -54,11 +56,21 @@ export class WorkletFx implements FxProcessor {
       channelInterpretation: 'speakers',
       processorOptions: { params: this.params, report: this.report, readout: this.readout },
     });
-    if (this.report) n.port.onmessage = (e: MessageEvent<number>) => (this.reduction = e.data);
+    if (this.report)
+      n.port.onmessage = (e: MessageEvent<number | number[]>) => {
+        if (typeof e.data === 'number') this.reduction = e.data;
+        else this.learned = e.data;
+      };
     this.key = JSON.stringify(this.params);
     this.input.disconnect();
     this.input.connect(n).connect(this.output);
     this.node = n;
+  }
+
+  takeLearned(): number[] | null {
+    const l = this.learned;
+    this.learned = null;
+    return l;
   }
 
   /** Prozessor beenden: Er meldet sonst "weiter rechnen" und liefe ohne Verbindung ewig mit. */

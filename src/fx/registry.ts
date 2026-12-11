@@ -14,11 +14,12 @@ import { DEESSER } from './deesser';
 import { CHORUS } from './chorus';
 import { GATE } from './gate';
 import { TUNE } from './tune';
+import { DENOISE } from './denoise';
 import { PLUGIN } from './plugin';
 
 export type { FxCategory, FxDef, FxParamDef, FxUnit, PluginRef } from './types';
 
-export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, TAPE, TUBE, PROGEQ, TUNE, CHORUS, REVERB, ECHO, PLUGIN];
+export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, DENOISE, TAPE, TUBE, PROGEQ, TUNE, CHORUS, REVERB, ECHO, PLUGIN];
 
 /** Spalten der Auswahlliste, in dieser Reihenfolge */
 export const FX_CATEGORIES: readonly { id: FxCategory; label: string }[] = [
@@ -105,7 +106,7 @@ export function normalizeRack(raw: unknown): FxUnit[] {
     const saved = (x.params ?? {}) as Record<string, unknown>;
     for (const p of def.params) {
       const v = saved[p.id];
-      params[p.id] = clampParam(p, typeof v === 'number' && Number.isFinite(v) ? v : p.def);
+      params[p.id] = p.transient ? p.def : clampParam(p, typeof v === 'number' && Number.isFinite(v) ? v : p.def);
     }
     if (def.type === 'plugin') {
       const plugin = normalizePlugin(x.plugin);

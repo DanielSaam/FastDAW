@@ -11,6 +11,7 @@ use std::collections::HashMap;
 
 use super::color::{ProgEqDsp, TapeDsp, TubeDsp, SHAPER_LATENCY};
 use super::conv::Convolver;
+use super::denoise::{DenoiseDsp, DENOISE_LATENCY, DN_BANDS};
 use super::space::{ChorusDsp, EchoDsp, ReverbDsp};
 use super::strip::knee_reduction;
 use super::tune::{TuneDsp, TUNE_LATENCY};
@@ -41,6 +42,7 @@ pub enum FxKind {
     Fet,
     DeEsser,
     Gate,
+    Denoise,
     Tube,
     Tape,
     ProgEq,
@@ -57,6 +59,7 @@ impl FxKind {
             "fet" => Self::Fet,
             "deesser" => Self::DeEsser,
             "gate" => Self::Gate,
+            "denoise" => Self::Denoise,
             "tube" => Self::Tube,
             "tape" => Self::Tape,
             "progeq" => Self::ProgEq,
@@ -88,6 +91,15 @@ impl FxKind {
                 ("attack", 1.0),
                 ("hold", 50.0),
                 ("release", 150.0),
+            ],
+            Self::Denoise => &[
+                ("reduce", 15.0),
+                ("thresh", 0.0),
+                ("smooth", 50.0),
+                ("mode", 0.0),
+                ("listen", 0.0),
+                ("learn", 0.0),
+                ("prof", 0.0),
             ],
             Self::Tube => &[("drive", 9.0), ("tone", 20000.0), ("mix", 100.0), ("output", 0.0)],
             Self::Tape => &[("drive", 6.0), ("output", 0.0), ("speed", 1.0)],
@@ -129,6 +141,7 @@ impl FxKind {
         match self {
             Self::Tube | Self::Tape => SHAPER_LATENCY,
             Self::Tune => TUNE_LATENCY,
+            Self::Denoise => DENOISE_LATENCY,
             _ => 0,
         }
     }
@@ -660,6 +673,7 @@ pub enum FxDsp {
     Fet(FetDsp),
     DeEsser(DeEsserDsp),
     Gate(GateDsp),
+    Denoise(Box<DenoiseDsp>),
     Tube(TubeDsp),
     Tape(TapeDsp),
     ProgEq(ProgEqDsp),
@@ -676,6 +690,7 @@ impl FxDsp {
             FxKind::Fet => Self::Fet(FetDsp::new(sr)),
             FxKind::DeEsser => Self::DeEsser(DeEsserDsp::new(sr)),
             FxKind::Gate => Self::Gate(GateDsp::new(sr)),
+            FxKind::Denoise => Self::Denoise(Box::new(DenoiseDsp::new(sr))),
             FxKind::Tube => Self::Tube(TubeDsp::new(sr)),
             FxKind::Tape => Self::Tape(TapeDsp::new(sr)),
             FxKind::ProgEq => Self::ProgEq(ProgEqDsp::new(sr)),
@@ -692,6 +707,7 @@ impl FxDsp {
             Self::Fet(_) => FxKind::Fet,
             Self::DeEsser(_) => FxKind::DeEsser,
             Self::Gate(_) => FxKind::Gate,
+            Self::Denoise(_) => FxKind::Denoise,
             Self::Tube(_) => FxKind::Tube,
             Self::Tape(_) => FxKind::Tape,
             Self::ProgEq(_) => FxKind::ProgEq,
@@ -713,6 +729,7 @@ impl FxDsp {
             Self::Fet(d) => d.set(v),
             Self::DeEsser(d) => d.set(v),
             Self::Gate(d) => d.set(v),
+            Self::Denoise(d) => d.set(v),
             Self::Tube(d) => d.set(v),
             Self::Tape(d) => d.set(v),
             Self::ProgEq(d) => d.set(v),
@@ -729,6 +746,7 @@ impl FxDsp {
             Self::Fet(d) => d.reset(),
             Self::DeEsser(d) => d.reset(),
             Self::Gate(d) => d.reset(),
+            Self::Denoise(d) => d.reset(),
             Self::Tube(d) => d.reset(),
             Self::Tape(d) => d.reset(),
             Self::ProgEq(d) => d.reset(),
@@ -749,8 +767,25 @@ impl FxDsp {
     /// Zustand aus dem Modul des alten Racks ist übernommen (swap); Vorarbeit des frischen Moduls
     /// (jetzt in `fresh`) holen, falls sie zu anderen Reglern gehört
     pub fn adopt(&mut self, fresh: &mut FxDsp) {
-        if let (Self::Reverb(a), Self::Reverb(b)) = (self, fresh) {
-            a.adopt_ir(b);
+        match (self, fresh) {
+            (Self::Reverb(a), Self::Reverb(b)) => a.adopt_ir(b),
+            (Self::Denoise(a), Self::Denoise(b)) => a.adopt_profile(b),
+            _ => {}
+        }
+    }
+
+    /// Werte, die nicht in FxParams passen (gelerntes Rauschbild des DENOISER), aus FxUnit.params
+    pub fn set_extra(&mut self, m: &HashMap<String, f64>) {
+        if let Self::Denoise(d) = self {
+            d.set_profile(super::denoise::profile_of(m).as_ref());
+        }
+    }
+
+    /// DENOISER: frisch gelerntes Rauschbild (dB je Band), einmal abholbar
+    pub fn take_learned(&mut self) -> Option<[f64; DN_BANDS]> {
+        match self {
+            Self::Denoise(d) => d.take_learned(),
+            _ => None,
         }
     }
 
@@ -777,6 +812,7 @@ impl FxDsp {
             Self::Fet(d) => d.process(l, r, n),
             Self::DeEsser(d) => d.process(l, r, n),
             Self::Gate(d) => d.process(l, r, n),
+            Self::Denoise(d) => d.process(l, r, n),
             Self::Tube(d) => {
                 d.process(l, r, n);
                 0.0
@@ -859,6 +895,7 @@ mod tests {
         for b in 0..blocks {
             if let Some(c) = run.settings.iter().find(|c| c.block == b) {
                 dsp.set(&FxParams::from_map(kind, &c.params));
+                dsp.set_extra(&c.params);
                 if b == 0 {
                     dsp.reset();
                 }
@@ -886,7 +923,7 @@ mod tests {
     fn matches_web_version() {
         let path = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/fx.json");
         let fx: Fixture = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
-        assert_eq!(fx.cases.len(), 5);
+        assert_eq!(fx.cases.len(), 6);
         for c in &fx.cases {
             let kind = FxKind::parse(&c.kind).unwrap();
             for (run, stereo) in [(&c.stereo, true), (&c.mono, false)] {
