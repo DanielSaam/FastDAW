@@ -701,6 +701,10 @@ pub struct Engine {
     metro: Metro,
     host_name: String,
     error: Option<String>,
+    /// ASIO-Geräteliste, gelesen in restart() während kein Treiber geladen ist. ASIO erlaubt nur
+    /// einen geladenen Treiber pro Prozess: läuft ein Stream, bricht cpals Aufzählung beim ersten
+    /// fremden Treiber ab und zeigt nur den aktiven (oder gar keinen) an.
+    asio_cache: Option<HostInfo>,
 }
 
 fn host_by_name(name: &str) -> Option<cpal::Host> {
@@ -754,25 +758,58 @@ fn device_info(d: &cpal::Device, input: bool) -> Option<DeviceInfo> {
     })
 }
 
-pub fn list_hosts() -> Vec<HostInfo> {
-    let mut out = vec![];
-    for id in cpal::available_hosts() {
-        let Ok(host) = cpal::host_from_id(id) else { continue };
-        let outputs = host
-            .output_devices()
-            .map(|ds| ds.filter_map(|d| device_info(&d, false)).collect())
-            .unwrap_or_default();
-        let inputs = host
-            .input_devices()
-            .map(|ds| ds.filter_map(|d| device_info(&d, true)).collect())
-            .unwrap_or_default();
-        out.push(HostInfo {
-            name: id.name().to_string(),
-            outputs,
-            inputs,
-        });
+fn host_info(host: &cpal::Host) -> HostInfo {
+    let outputs = host
+        .output_devices()
+        .map(|ds| ds.filter_map(|d| device_info(&d, false)).collect())
+        .unwrap_or_default();
+    let inputs = host
+        .input_devices()
+        .map(|ds| ds.filter_map(|d| device_info(&d, true)).collect())
+        .unwrap_or_default();
+    HostInfo {
+        name: host.id().name().to_string(),
+        outputs,
+        inputs,
     }
-    out
+}
+
+fn is_asio(host: &cpal::Host) -> bool {
+    host.id().name() == "ASIO"
+}
+
+/// ASIO-Treiber, die kein eigenes Interface sind, sondern andere Geräte durchreichen (FL Studio,
+/// ASIO4ALL, ...). Sie stehen oft alphabetisch vorne und dürfen nicht die Vorgabe werden.
+const ASIO_WRAPPERS: [&str; 9] = [
+    "fl studio asio",
+    "asio4all",
+    "generic low latency",
+    "asio2wasapi",
+    "flexasio",
+    "realtek asio",
+    "voicemeeter",
+    "magix low latency",
+    "steinberg built-in",
+];
+
+fn is_asio_wrapper(name: &str) -> bool {
+    let n = name.to_ascii_lowercase();
+    ASIO_WRAPPERS.iter().any(|w| n.contains(w))
+}
+
+/// Vorgabe-Gerät. ASIO kennt keine Vorgabe (cpal nimmt den ersten Treiber der Liste), daher
+/// das erste echte Interface vor Durchreich-Treibern
+fn default_device(host: &cpal::Host, input: bool) -> Option<cpal::Device> {
+    if !is_asio(host) {
+        return if input { host.default_input_device() } else { host.default_output_device() };
+    }
+    let devices: Vec<cpal::Device> = if input {
+        host.input_devices().ok()?.collect()
+    } else {
+        host.output_devices().ok()?.collect()
+    };
+    let pos = devices.iter().position(|d| !is_asio_wrapper(&d.to_string())).unwrap_or(0);
+    devices.into_iter().nth(pos)
 }
 
 fn find_device(host: &cpal::Host, id: Option<&str>, input: bool) -> Option<cpal::Device> {
@@ -783,11 +820,7 @@ fn find_device(host: &cpal::Host, id: Option<&str>, input: bool) -> Option<cpal:
             }
         }
     }
-    if input {
-        host.default_input_device()
-    } else {
-        host.default_output_device()
-    }
+    default_device(host, input)
 }
 
 /// Unterstützte Konfiguration mit Wunsch-Samplerate wählen; Formate nach Güte (f32 zuerst)
@@ -843,9 +876,32 @@ impl Engine {
             metro: Metro::default(),
             host_name: String::new(),
             error: None,
+            asio_cache: None,
         };
         e.restart();
         e
+    }
+
+    /// Alle Schnittstellen mit ihren Geräten. Für ASIO die Liste aus restart(), solange ein
+    /// ASIO-Stream läuft (siehe asio_cache)
+    pub fn list_hosts(&mut self) -> Vec<HostInfo> {
+        let asio_busy = self.out.is_some() && self.host_name == "ASIO";
+        let mut out = vec![];
+        for id in cpal::available_hosts() {
+            let Ok(host) = cpal::host_from_id(id) else { continue };
+            if is_asio(&host) && asio_busy {
+                if let Some(c) = &self.asio_cache {
+                    out.push(c.clone());
+                    continue;
+                }
+            }
+            let info = host_info(&host);
+            if is_asio(&host) && !asio_busy {
+                self.asio_cache = Some(info.clone());
+            }
+            out.push(info);
+        }
+        out
     }
 
     fn host(&self) -> cpal::Host {
@@ -859,6 +915,11 @@ impl Engine {
         self.out = None;
         self.shared = Arc::new(Shared::new());
         self.error = None;
+        // Jetzt ist kein ASIO-Treiber geladen: einzige Gelegenheit, alle Treiber aufzuzählen
+        let host = self.host();
+        if is_asio(&host) {
+            self.asio_cache = Some(host_info(&host));
+        }
         match self.open_output() {
             Ok(rig) => self.out = Some(rig),
             Err(e) => self.error = Some(e),
@@ -951,9 +1012,10 @@ impl Engine {
         let sr = out.sr;
         let host = self.host();
         // ASIO: Ein- und Ausgang sind dasselbe Gerät
+        // (ein zweiter Treiber lässt sich nicht laden, solange der Ausgang läuft)
         let device = match &self.cfg.input {
+            _ if is_asio(&host) => Some(out.device.clone()),
             Some(id) => find_device(&host, Some(id), true),
-            None if host.id().name() == "ASIO" => Some(out.device.clone()),
             None => host.default_input_device(),
         }
         .ok_or("Kein Eingangsgerät gefunden")?;
@@ -1488,6 +1550,15 @@ impl EngineHandle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn asio_default_skips_wrappers() {
+        assert!(is_asio_wrapper("FL Studio ASIO"));
+        assert!(is_asio_wrapper("ASIO4ALL v2"));
+        assert!(is_asio_wrapper("Realtek ASIO"));
+        assert!(!is_asio_wrapper("Universal Audio Volt"));
+        assert!(!is_asio_wrapper("Focusrite USB ASIO"));
+    }
 
     /// So schickt die Oberfläche eine Spur (NativeEngine.buildSpec): Rack und Kanalzug kommen an
     #[test]

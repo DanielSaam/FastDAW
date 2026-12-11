@@ -24,7 +24,7 @@ fn load_config(path: &Option<PathBuf>) -> AudioConfig {
 
 #[tauri::command(async)]
 fn audio_hosts(app: State<'_, App>) -> Result<Vec<HostInfo>, String> {
-    app.engine.call(|_| audio::engine::list_hosts())
+    app.engine.call(|e| e.list_hosts())
 }
 
 #[tauri::command(async)]
