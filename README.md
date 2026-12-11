@@ -380,6 +380,30 @@ Loopback-Test über JACK: `jackd -d dummy &` und `cargo test --manifest-path src
     Ergebnis liegt wie eine Aufnahme in IndexedDB (das Original bleibt daneben erhalten). Höchstens Faktor 4
 
   ![Warp-Dialog](docs/warp-dialog-phone.png)
+- **Instrument-Spuren und Piano Roll** („+ Neue Spur“ → „Instrument-Spur“): MIDI-Clips mit Noten, gespielt vom
+  eingebauten Synth (2 Oszillatoren, Sub, Rauschen, 24-dB-Filter mit Hüllkurve, Mono/Legato mit Glide, 10 Presets)
+  oder als **Sampler** mit einem Clip der Session (Grundton, One-Shot/Halten)
+  - Clip anlegen: Doppeltipp auf eine leere Stelle der Instrument-Spur (ein Takt) oder Spurmenü; öffnen: gewählten
+    MIDI-Clip noch einmal antippen oder **NOTEN** neben DUP/×N. Der Clip zeigt eine Notenvorschau
+  - Werkzeuge **STIFT** (tippen setzt, ziehen verschiebt, rechter Rand ändert die Länge, Doppeltipp löscht; neue
+    Noten übernehmen Länge und Anschlag der zuletzt angefassten), **PINSEL** (malt Noten), **AUSWAHL** (Rahmen),
+    **RADIER**, **SCHERE**. Zwei Finger scrollen und zoomen (waagerecht = Zeit, senkrecht = Tonhöhe), Klaviatur
+    und Lineal mit einem Finger ziehen scrollt, Klaviatur antippen spielt den Ton
+  - **RASTER** 1/1…1/32, Triolen, frei; **AKKORD**-Stempel (Dur, Moll, 7, maj7, m7, sus, add9 …); **SKALA**
+    markiert eine Tonleiter, wahlweise rasten Noten darauf ein; **GHOST** zeigt die Noten der anderen
+    Instrument-Spuren blass dahinter; **Velocity-Spur** unten (über viele Noten wischen)
+  - **Slide-Noten** (Pfeil): schlagen nicht an, sondern ziehen die klingende Note auf ihren Ton
+  - **EDIT**: Quantisieren (voll, 50 %, mit Länge, Swing), Legato, Strum, Arpeggio (↑ ↓ ↑↓ Zufall), Zerhacken,
+    Humanisieren, Umkehren, Spiegeln, Transponieren, Duplizieren, Stumm, Clip an Noten anpassen; langes Drücken
+    auf eine Note öffnet ihr Menü (Velocity, Slide, Stumm, Löschen)
+  - Tastatur: Entf, Strg+A/C/X/V, Strg+B Duplizieren, ↑/↓ Halbton (Umschalt: Oktave), ←/→ Raster, Q Quantisieren,
+    1–5 Werkzeuge, Esc schließt
+  - Noten liegen in Ticks: Bei einem Tempowechsel bleiben MIDI-Clips auf ihren Takten. Gerechnet wird im Web
+    Worker; das Ergebnis spielt wie ein Audio-Clip (auch in der Desktop-App, beim Export und Bounce in Place)
+    und wird beim Laden neu gerechnet, nicht gespeichert
+
+  ![Piano Roll](docs/pianoroll-phone.png)
+  ![Instrument](docs/instrument-phone.png)
 - **Metronom**, Tempo und Taktart
 - **Bounce to Disk**: Offline-Mixdown als 16-Bit-Stereo-WAV
 - **Speichern**: Session und Audiodaten automatisch in IndexedDB
@@ -424,6 +448,11 @@ src/
   fader.ts            Fader-Kennlinie (Position ↔ dB)
   fades.ts            Fade-Kurven, Crossfades, Clip-Gain (Hüllkurven für Wiedergabe, Export und Anzeige)
   warp.ts             Warp: Originaltempo aus Dateiname/Länge, Clip-Zeiten beim Tempowechsel umrechnen
+  midi/notes.ts       Noten in Ticks und die Piano-Roll-Werkzeuge (Quantisieren, Strum, Arpeggio, Akkorde, Skalen)
+  midi/instrument.ts  Instrument einer Spur: Synth-Parameter, Presets, Sampler
+  midi/synth.ts       Klangerzeugung (Stimmen, Slide/Legato, Synth und Sampler), reines TS
+  midi/renderer.ts    rechnet MIDI-Clips im Worker (render-worker.ts) zu Puffern für die Engine, Vorhören
+  ui/pianoroll.ts     Piano Roll; ui/instrument.ts Instrument-Fenster
   app.ts              Zustand und alle Aktionen
   audio/engine.ts     Kanalzüge, Wiedergabe, Metronom, Aufnahme, Latenzmessung
   audio/clipgain.ts   Fade- und Gain-Stufe pro Clip (geplante Kurven)
@@ -565,6 +594,9 @@ Chrome die lange Hallfahne auf einen Hintergrund-Thread. Wird es auf dem Handy e
 - Aufnahme immer auf eine scharfgeschaltete Spur; stereo nur, wenn Browser und Gerät zwei Eingangskanäle liefern
 - Stereo-Clips zeigen eine gemeinsame Wellenform (nicht L/R getrennt)
 - Ordner gehen höchstens drei Ebenen tief
+- Instrument-Spuren: noch keine MIDI-Aufnahme (Keyboard), kein MIDI-Import/Export, keine VST3/CLAP-Instrumente;
+  der Ausklang einer Note endet am Clip-Ende. In der Desktop-App klingt das Vorhören beim Setzen trocken über die
+  Standard-Ausgabe (Wiedergabe läuft normal über die native Engine)
 - Im Mixer haben einfache Ordner keinen Kanalzug: Wer einen Kanalzug vor den ersten Kanal eines Ordners zieht,
   legt ihn in diesen Ordner (wie im Edit-Fenster); die Statuszeile sagt, wo er gelandet ist
 - Android-Latenz hängt stark vom Gerät ab; für tightes Overdubbing einmal „Messen“ ausführen

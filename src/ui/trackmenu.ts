@@ -9,16 +9,18 @@ import { folderDialog, groupDialog } from './groups';
 import { colorDialog } from './color';
 import { canNest, insideFolder } from '../model';
 import { stepDrop } from '../order';
+import { instrumentSheet } from './instrument';
 
-type TrackAct = 'takes' | 'clearTakes' | 'up' | 'down' | 'rename' | 'color' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'into' | 'collapse';
+type TrackAct = 'inst' | 'midiClip' | 'takes' | 'clearTakes' | 'up' | 'down' | 'rename' | 'color' | 'mono' | 'stereo' | 'bounce' | 'hide' | 'delete' | 'group' | 'folder' | 'into' | 'collapse';
 
 /** Neue Spur: erst fragen, ob mono oder stereo (wie "New Track" in Pro Tools). */
 export async function chooseNewTrack(app: App, anchor: HTMLElement): Promise<boolean> {
-  const v = await popupMenu<'mono' | 'stereo' | 'folder' | 'bus' | 'group'>(
+  const v = await popupMenu<'mono' | 'stereo' | 'inst' | 'folder' | 'bus' | 'group'>(
     anchor,
     [
       { label: 'Mono-Spur', value: 'mono' },
       { label: 'Stereo-Spur', value: 'stereo' },
+      { label: 'Instrument-Spur (Piano Roll)', value: 'inst' },
       { label: 'Ordner…', value: 'folder', sep: true },
       { label: 'Routing-Ordner (Bus)…', value: 'bus' },
       { label: 'Gruppe…', value: 'group', sep: true },
@@ -31,6 +33,11 @@ export async function chooseNewTrack(app: App, anchor: HTMLElement): Promise<boo
   else if (v === 'group') {
     await groupDialog(app, null, app.ui.selectedTrackId ?? undefined);
     return false;
+  } else if (v === 'inst') {
+    const t = app.addInstrumentTrack();
+    // Gleich einen leeren Clip am Cursor, damit die Piano Roll sofort etwas zum Bearbeiten hat
+    if (t) app.createMidiClip(t.id, app.ui.cursor);
+    return t !== null;
   } else return app.addTrack(v === 'stereo') !== null;
   return app.project.tracks.length > before;
 }
@@ -61,7 +68,13 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
         { label: 'Ordner löschen…', value: 'delete' as const, sep: true, cls: 'danger', disabled: busy },
       ]
     : [
-        { label: 'Umbenennen…', value: 'rename' as const },
+        ...(t.instrument
+          ? [
+              { label: 'Instrument…', value: 'inst' as const },
+              { label: 'Neuer MIDI-Clip am Cursor', value: 'midiClip' as const, disabled: busy },
+            ]
+          : []),
+        { label: 'Umbenennen…', value: 'rename' as const, sep: !!t.instrument },
         { label: 'Farbe…', value: 'color' as const },
         { label: 'Mono', value: 'mono' as const, checked: !t.stereo, disabled: busy, sep: true },
         { label: 'Stereo', value: 'stereo' as const, checked: t.stereo, disabled: busy },
@@ -93,6 +106,8 @@ export async function trackMenu(app: App, anchor: HTMLElement, trackId: string):
   } else if (v === 'color') await colorDialog(app, trackId);
   else if (v === 'into') await chooseFolder(app, anchor, trackId);
   else if (v === 'takes') app.toggleTakes(trackId);
+  else if (v === 'inst') await instrumentSheet(app, trackId, () => app.emit(true));
+  else if (v === 'midiClip') app.createMidiClip(trackId, app.ui.cursor);
   else if (v === 'clearTakes') {
     const ok = await confirmDialog(`Alle ${t.takes.length} Takes von ${t.name} löschen?`, 'Der Comp auf der Spur bleibt erhalten. Rückgängig mit Undo.', { ok: 'Löschen', danger: true });
     if (ok) app.clearTakes(trackId);

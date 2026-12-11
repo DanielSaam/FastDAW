@@ -4,7 +4,7 @@ import type { AudioEngine } from './audio/engine';
 import { createEngine } from './audio/create';
 import { type WavBits, download, encodeWav } from './audio/export';
 import { type TrackDrop, dropProblem, moveTrack } from './order';
-import { type Clip, type Project, type Track, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, trackBufferIds, uid, visibleTracks } from './model';
+import { type Clip, type Project, type Track, isInstrument, midiBufferId, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, trackBufferIds, uid, visibleTracks } from './model';
 import { MAX_GROUPS, type TrackGroup, clipsInRange, groupLetter, linkedTracks, relativeDb } from './groups';
 import { bounceTarget, suffixName } from './bounce';
 import * as db from './storage/db';
@@ -16,6 +16,9 @@ import { resampleBuffer } from './audio/resample';
 import { stretchBuffer } from './audio/stretchclient';
 import { type ClipWarp, type WarpMode, bpmFromName, fmtBpm, guessMode, sameRender, scaleClipTimes, warpFactor, warpFactorOk } from './warp';
 import { History } from './history';
+import { MidiRenderer } from './midi/renderer';
+import { createInstrument } from './midi/instrument';
+import { type MidiData, PPQ, secToTicks } from './midi/notes';
 import { LoudnessStats } from './loudness';
 import { MIN_COMP, type Take, compTake, loopPasses, nextTakeNumber, segmentAt, takeName } from './takes';
 import { TakeSaver } from './recovery';
@@ -121,6 +124,20 @@ export class App {
   /** true, solange beim Start noch Aufnahmen aus IndexedDB geladen werden */
   loading = false;
 
+  /** Rechnet die Noten der MIDI-Clips mit dem Instrument ihrer Spur zu Audio (midi/renderer.ts) */
+  readonly midi: MidiRenderer = this.createMidiRenderer();
+
+  private createMidiRenderer(): MidiRenderer {
+    const r = new MidiRenderer(this.engine);
+    r.onReady = (added, replaced) => {
+      // Neue Puffer: die Engine plant die Clips erst, wenn es sie gibt; ersetzte tauscht sie live aus
+      if (added.length) this.engine.sync(this.project);
+      if (replaced.length) this.engine.refreshBuffers(replaced);
+      this.emit();
+    };
+    return r;
+  }
+
   /** Lädt nur die Session-Daten (schnell); die Aufnahmen folgen mit loadAudio(). */
   async init(): Promise<void> {
     this.watchAudio();
@@ -180,6 +197,7 @@ export class App {
    * Spur für Spur; Wiedergabe und Aufnahme warten, bis alles da ist.
    */
   async loadAudio(): Promise<void> {
+    this.midi.sync(this.project);
     const ids = [...referencedIds(this.project)].filter((id) => !this.engine.buffers.has(id));
     if (!ids.length) return this.applyLegacyStereo();
     this.loading = true;
@@ -203,6 +221,8 @@ export class App {
       this.emit(true);
     }
     this.loading = false;
+    // Sampler-Instrumente brauchen ihre Aufnahme, bevor sie Noten spielen können
+    this.midi.sync(this.project);
     this.setStatus(missing ? `${missing} Aufnahme(n) fehlen im Speicher` : '');
     this.applyLegacyStereo();
   }
@@ -246,6 +266,8 @@ export class App {
    * speichern. record=false nur für Undo/Redo selbst.
    */
   changed(structural = false, record = true): void {
+    // Vor dem Undo-Schritt: legt Puffer-ids neuer MIDI-Clips fest und entkoppelt kopierte Noten
+    this.midi.sync(this.project);
     if (record) {
       if (this.historyHolds > 0) this.historyDirty = true;
       else this.commitHistory();
@@ -406,6 +428,8 @@ export class App {
     const keep = this.history.bufferIds();
     for (const id of this.pendingAudio) keep.add(id);
     for (const t of this.project.tracks) for (const id of trackBufferIds(t)) keep.add(id);
+    // Gerechnete Noten der MIDI-Clips (liegen nur im Arbeitsspeicher)
+    for (const t of this.project.tracks) for (const c of t.clips) if (c.midi) keep.add(midiBufferId(c.id));
     return keep;
   }
 
@@ -779,6 +803,14 @@ export class App {
     this.changed();
   }
 
+  /** Loop-Bereich setzen und Loop Playback einschalten (null: Loop aus), z. B. "Clip loopen" in der Piano Roll */
+  loopRange(range: Range | null): void {
+    if (range) this.project.loop = normalizeRange(range.start, range.end);
+    this.project.loopOn = !!range;
+    this.replay();
+    this.changed();
+  }
+
   togglePunch(): void {
     if (this.engine.recording) return;
     this.project.punch = !this.project.punch;
@@ -1131,6 +1163,7 @@ export class App {
   toggleArm(trackId: string): void {
     if (this.engine.recording) return;
     if (this.track(trackId)?.kind === 'folder') return;
+    if (this.track(trackId)?.instrument) return this.setStatus('Instrument-Spur: Noten in der Piano Roll setzen (MIDI-Aufnahme folgt später)');
     // Mono-Aufnahme: immer nur eine Spur scharf
     for (const t of this.project.tracks) t.armed = t.id === trackId ? !t.armed : false;
     const armed = this.project.tracks.find((t) => t.armed);
@@ -1188,6 +1221,68 @@ export class App {
     }
     this.changed(true);
     return t;
+  }
+
+  /** MIDI-Clips bleiben bei einem Tempowechsel auf ihren Takten (Noten liegen in Ticks) */
+  private rescaleMidi(from: number, to: number): void {
+    const k = from / to;
+    for (const t of this.project.tracks) {
+      for (const c of t.clips) {
+        if (!c.midi) continue;
+        c.start *= k;
+        c.offset *= k;
+        c.duration *= k;
+      }
+    }
+  }
+
+  /** Neue Instrument-Spur mit dem eingebauten Synth (oder dem genannten Preset) */
+  addInstrumentTrack(preset?: string, after?: Track): Track | null {
+    if (this.project.tracks.length >= MAX_TRACKS) {
+      this.setStatus(`Maximal ${MAX_TRACKS} Spuren`);
+      return null;
+    }
+    const n = this.project.tracks.filter((t) => t.instrument).length + 1;
+    this.holdHistory();
+    const t = this.addTrack(false, after);
+    if (t) {
+      t.instrument = createInstrument(preset);
+      t.name = `Synth ${n}`;
+      this.changed(true);
+    }
+    this.releaseHistory();
+    return t;
+  }
+
+  /**
+   * Neuer, leerer MIDI-Clip auf einer Instrument-Spur, bars Takte lang ab start (s). Liefert den
+   * Clip (ausgewählt) oder null.
+   */
+  createMidiClip(trackId: string, start: number, bars = 1, midi?: MidiData): Clip | null {
+    const t = this.track(trackId);
+    if (!t || !isInstrument(t)) return null;
+    const p = this.project;
+    const bar = (60 / p.bpm) * p.beatsPerBar;
+    // Am Takt ausrichten, nicht über andere Clips legen
+    const at = Math.max(0, Math.floor(start / bar + 1e-6) * bar);
+    const len = bars * bar;
+    const id = uid();
+    const c: Clip = { id, bufferId: midiBufferId(id), name: `${t.name} ${t.clips.length + 1}`, start: at, offset: 0, duration: len, midi: midi ?? { notes: [] } };
+    t.clips.push(c);
+    this.ui.selectedClipId = c.id;
+    this.ui.selectedTrackId = t.id;
+    this.changed(true);
+    return c;
+  }
+
+  /** Länge eines MIDI-Clips in Ticks (Ende des sichtbaren Bereichs ab Pattern-Anfang) */
+  midiClipTicks(c: Clip): { from: number; to: number } {
+    return { from: secToTicks(c.offset, this.project.bpm), to: secToTicks(c.offset + c.duration, this.project.bpm) };
+  }
+
+  /** Ticks eines Takts */
+  get barTicks(): number {
+    return PPQ * this.project.beatsPerBar;
   }
 
   /** Spur samt Clips löschen. Während einer Aufnahme gesperrt. */
@@ -1292,6 +1387,7 @@ export class App {
     let bufferId: string | null = null;
     const gen = this.sessionGen;
     try {
+      await this.midi.idle();
       const res = await this.engine.renderTrack(this.project, t, { postFader: opts.postFader }, (f) => this.setStatus(`Bounce in Place: ${t.name}… ${Math.round(f * 100)} %`, true));
       if (!res || gen !== this.sessionGen) return null;
       bufferId = uid();
@@ -1923,6 +2019,7 @@ export class App {
     }
     const warped = this.project.tracks.flatMap((t) => t.clips.filter((c) => c.warp));
     if (!warped.length) {
+      this.rescaleMidi(old, bpm);
       this.project.bpm = bpm;
       this.changed(true);
       return true;
@@ -1959,6 +2056,7 @@ export class App {
       this.setStatus('Tempowechsel abgebrochen, bitte noch einmal');
       return false;
     }
+    this.rescaleMidi(old, bpm);
     this.project.bpm = bpm;
     for (const t of this.project.tracks) {
       for (const c of t.clips) {
@@ -2014,6 +2112,7 @@ export class App {
     this.setStatus('Bounce to Disk…', true);
     let mix: AudioBuffer;
     try {
+      await this.midi.idle();
       mix = await this.engine.renderMix(this.project, (f) => this.setStatus(`Bounce to Disk… ${Math.round(f * 100)} %`, true));
     } catch (e) {
       console.error(e);
@@ -2078,6 +2177,7 @@ export class App {
     }
     this.status = '';
     this.engine.sync(p);
+    this.midi.sync(p);
     this.emit(true);
     void this.loadAudio();
     // Aufnahmen, die nur noch Undo-Stände der alten Session brauchten, freigeben

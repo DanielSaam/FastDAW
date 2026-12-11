@@ -20,6 +20,8 @@ import { GRID_VALUES, type GridLine, formatBBT, gridLines } from '../grid';
 import { MAX_REPEAT } from '../clips';
 import { warpDialog } from './warp';
 import { fmtBpm } from '../warp';
+import { notesSig, ticksToSec } from '../midi/notes';
+import { instrumentSheet } from './instrument';
 import { type Take, compSegments } from '../takes';
 import { isPortrait } from './portrait';
 
@@ -69,6 +71,10 @@ export class EditWindow {
   onLocations: () => void = () => {};
   /** Öffnet das FX-Rack einer Spur */
   onFx: (trackId: string) => void = () => {};
+  /** MIDI-Clip in der Piano Roll öffnen */
+  onPianoRoll: (clipId: string) => void = () => {};
+  /** Letztes Antippen einer leeren Instrument-Spur (Doppeltipp legt einen MIDI-Clip an) */
+  private lastLaneTap = { time: 0, trackId: '' };
   private meters = new Map<string, LedMeter>();
   private trackH = 78;
   private scrollToEnd = false;
@@ -320,7 +326,11 @@ export class EditWindow {
           <button class="th-view ${view ? 'on' : ''}" data-act="view" title="Track View: Clips oder Automation">${VIEW_SHORT[view ?? 'clips']}</button>
         </div>
         <div class="th-btns">
-          <button class="mini rec ${t.armed ? 'on' : ''} ${t.armed && this.app.engine.monitorMode !== 'off' ? 'mon' : ''}" data-act="rec" title="${t.armed && this.app.engine.monitorMode !== 'off' ? 'Scharf, Mithören an (Alt+I)' : 'Aufnahme scharf schalten'}">R</button>
+          ${
+            t.instrument
+              ? `<button class="mini ins" data-act="ins" title="Instrument: ${escapeHtml(t.instrument.kind === 'sampler' ? 'Sampler' : t.instrument.preset || 'Synth')}">♪</button>`
+              : `<button class="mini rec ${t.armed ? 'on' : ''} ${t.armed && this.app.engine.monitorMode !== 'off' ? 'mon' : ''}" data-act="rec" title="${t.armed && this.app.engine.monitorMode !== 'off' ? 'Scharf, Mithören an (Alt+I)' : 'Aufnahme scharf schalten'}">R</button>`
+          }
           <button class="mini solo ${t.solo ? 'on' : ''}" data-act="solo">S</button>
           <button class="mini mute ${muted ? 'on' : ''}" data-act="mute">M</button>
           <button class="mini fx ${activeUnits(t.fx) ? 'on' : ''}" data-act="fx" title="FX-Rack">FX</button>
@@ -355,6 +365,7 @@ export class EditWindow {
       const btn = (e.target as HTMLElement).closest('button');
       const act = btn?.dataset.act;
       if (act === 'rec') this.app.toggleArm(t.id);
+      else if (act === 'ins') void instrumentSheet(this.app, t.id, () => this.app.emit(true));
       else if (act === 'solo') this.app.toggleSolo(t.id);
       else if (act === 'mute') this.app.toggleMute(t.id);
       else if (act === 'view') {
@@ -551,7 +562,11 @@ export class EditWindow {
     el.style.left = `${end * this.px}px`;
     el.innerHTML = `<button data-act="dup" title="Duplizieren (Strg+D): Kopie direkt dahinter">DUP</button>
       <button data-act="rep" title="Wiederholen (Alt+R): mehrere Kopien hintereinander">×N</button>
-      <button data-act="warp" class="${c.warp ? 'on' : ''}" title="Warp: an das Session-Tempo anpassen, ohne die Tonhöhe zu ändern">WARP</button>`;
+      ${
+        c.midi
+          ? `<button data-act="notes" class="on" title="Noten in der Piano Roll bearbeiten (oder Clip noch einmal antippen)">NOTEN</button>`
+          : `<button data-act="warp" class="${c.warp ? 'on' : ''}" title="Warp: an das Session-Tempo anpassen, ohne die Tonhöhe zu ändern">WARP</button>`
+      }`;
     // Eigene Tasten: nicht als Geste im Spurbereich behandeln
     el.addEventListener('pointerdown', (e) => e.stopPropagation());
     el.addEventListener('click', (e) => {
@@ -559,6 +574,7 @@ export class EditWindow {
       if (act === 'dup') this.app.duplicateSelected();
       else if (act === 'rep') void this.repeatDialog();
       else if (act === 'warp') void warpDialog(this.app, c.id);
+      else if (act === 'notes') this.onPianoRoll(c.id);
     });
     return el;
   }
@@ -738,13 +754,14 @@ export class EditWindow {
       const c = byId.get(el.dataset.clip!);
       const wave = el.querySelector<HTMLElement>('.wave');
       const buf = c && this.app.engine.buffers.get(c.bufferId);
-      if (!c || !wave || !buf) return;
+      // MIDI-Clips zeigen ihre Noten, nicht die gerechnete Wellenform
+      if (!c || !wave || (!buf && !c.midi)) return;
       // Take-Spuren sind niedriger als die Spur
       const h = el.dataset.h ? Number(el.dataset.h) : clipH;
       const left = c.start * this.px;
       const w = Math.max(1, Math.round(c.duration * this.px));
       // Mit Clip-id: Duplikate teilen sich sonst Kachel-Canvases, die nur in einem Clip hängen können
-      const base = `${c.id}|${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|${clipGainDb(c)}|`;
+      const base = `${c.id}|${c.bufferId}|${c.offset.toFixed(4)}|${c.duration.toFixed(4)}|${w}|${h}|${clipGainDb(c)}|${c.midi ? notesSig(c.midi.notes) + this.app.project.bpm : ''}|`;
       const tiles = Math.ceil(w / TILE);
       const present = new Map<number, HTMLElement>();
       for (const cv of wave.querySelectorAll<HTMLElement>('[data-tile]')) present.set(Number(cv.dataset.tile), cv);
@@ -764,7 +781,7 @@ export class EditWindow {
         if (x0 + tw < drawFrom || x0 > drawTo) continue;
         let cv = this.tileCache.get(key);
         if (!cv) {
-          cv = this.drawTile(c, buf, i * TILE, tw, w, h, dpr);
+          cv = c.midi ? this.drawNoteTile(c, i * TILE, tw, w, h, dpr) : this.drawTile(c, buf!, i * TILE, tw, w, h, dpr);
           cv.dataset.tile = String(i);
           // Prozentangaben, damit die Kacheln beim Pinch-Zoom mit dem Clip mitskalieren
           cv.style.left = `${((i * TILE) / w) * 100}%`;
@@ -805,6 +822,39 @@ export class EditWindow {
         () => URL.revokeObjectURL(url),
       );
     });
+  }
+
+  /** Notenvorschau eines MIDI-Clips (Tonhöhenbereich der Noten füllt die Höhe) */
+  private drawNoteTile(c: Clip, x0: number, tw: number, w: number, h: number, dpr: number): HTMLCanvasElement {
+    const cv = document.createElement('canvas');
+    const W = Math.max(1, Math.round(tw * dpr));
+    const H = Math.max(1, Math.round(h * dpr));
+    cv.width = W;
+    cv.height = H;
+    const g = cv.getContext('2d')!;
+    const notes = c.midi!.notes;
+    if (!notes.length) return cv;
+    let lo = 127, hi = 0;
+    for (const n of notes) {
+      lo = Math.min(lo, n.p);
+      hi = Math.max(hi, n.p);
+    }
+    // Mindestens eine Oktave Bereich, damit einzelne Noten nicht die ganze Höhe einnehmen
+    const span = Math.max(12, hi - lo + 1);
+    const top = (lo + hi) / 2 + span / 2;
+    const rowH = (H - 4 * dpr) / span;
+    const bpm = this.app.project.bpm;
+    const pps = (w * dpr) / c.duration;
+    g.fillStyle = 'rgba(10,20,10,0.85)';
+    for (const n of notes) {
+      if (n.m) continue;
+      const x = (ticksToSec(n.t, bpm) - c.offset) * pps - x0 * dpr;
+      const nw = Math.max(dpr, ticksToSec(n.d, bpm) * pps - dpr);
+      if (x > W || x + nw < 0) continue;
+      const y = 2 * dpr + (top - 0.5 - n.p) * rowH;
+      g.fillRect(x, y, nw, Math.max(dpr * 1.5, rowH - dpr));
+    }
+    return cv;
   }
 
   private drawTile(c: Clip, buf: AudioBuffer, x0: number, tw: number, w: number, h: number, dpr: number): HTMLCanvasElement {
@@ -1792,7 +1842,24 @@ export class EditWindow {
     const t = this.app.snap(this.timeAt(e.clientX));
     const track = this.trackAt(e.clientY);
     const clipEl = target.closest<HTMLElement>('.clip');
-    this.app.ui.selectedClipId = clipEl?.dataset.clip ?? null;
+    const id = clipEl?.dataset.clip ?? null;
+    // MIDI-Clip, der schon gewählt ist, noch einmal antippen: Piano Roll
+    if (id && id === this.app.ui.selectedClipId && this.app.findClip(id)?.clip.midi) {
+      this.onPianoRoll(id);
+      return;
+    }
+    // Doppeltipp auf eine leere Stelle einer Instrument-Spur: neuer MIDI-Clip (ein Takt)
+    if (!id && track?.instrument && !this.app.engine.recording && !this.app.ui.autoView[track.id]) {
+      const now = performance.now();
+      if (this.lastLaneTap.trackId === track.id && now - this.lastLaneTap.time < 400) {
+        this.lastLaneTap = { time: 0, trackId: '' };
+        const c = this.app.createMidiClip(track.id, this.timeAt(e.clientX));
+        if (c) this.onPianoRoll(c.id);
+        return;
+      }
+      this.lastLaneTap = { time: now, trackId: track.id };
+    }
+    this.app.ui.selectedClipId = id;
     if (track) this.app.ui.selectedTrackId = track.id;
     this.app.locate(t);
     this.app.emit(true);

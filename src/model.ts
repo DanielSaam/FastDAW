@@ -14,6 +14,8 @@ import { ancestors, folderOf, insideFolder, monitorAudible } from './monitor';
 export { type MonitorSource, ancestors, folderOf, insideFolder, monitorAudible, soloActive, soloed } from './monitor';
 import { type Marker, type Range, type Section, normalizeLoop, normalizeMarkers, normalizeSections } from './timeline';
 import { type Take, normalizeTakes } from './takes';
+import { type MidiData, normalizeMidi } from './midi/notes';
+import { type Instrument, normalizeInstrument } from './midi/instrument';
 
 export interface Clip {
   id: string;
@@ -35,10 +37,23 @@ export interface Clip {
   gainDb?: number;
   /** Warp: folgt dem Session-Tempo ohne Tonhöhenänderung (siehe warp.ts). Fehlt = nicht gewarpt */
   warp?: ClipWarp;
+  /**
+   * MIDI-Clip: Noten statt Aufnahme. Das Instrument der Spur rechnet sie zu Audio, das unter
+   * bufferId = midiBufferId(id) nur im Arbeitsspeicher liegt (nie in IndexedDB, siehe midi/renderer.ts).
+   * offset/duration wirken wie bei Audio-Clips auf das gerechnete Pattern ab Tick 0.
+   */
+  midi?: MidiData;
+}
+
+/** Puffer-id der gerechneten Noten eines MIDI-Clips */
+export function midiBufferId(clipId: string): string {
+  return `midi:${clipId}`;
 }
 
 /** Alle Aufnahmen, die ein Clip braucht: der gespielte Buffer und bei Warp das Original */
-export function clipBuffers(c: Pick<Clip, 'bufferId' | 'warp'>): string[] {
+export function clipBuffers(c: Pick<Clip, 'bufferId' | 'warp' | 'midi'>): string[] {
+  // Gerechnete Noten sind keine Aufnahme: entstehen beim Laden neu
+  if (c.midi) return [];
   return c.warp && c.warp.src !== c.bufferId ? [c.bufferId, c.warp.src] : [c.bufferId];
 }
 
@@ -92,6 +107,8 @@ export interface Track {
   collapsed: boolean;
   /** Nur Ordner: Routing-Ordner mit eigenem Kanalzug (Subgruppe), die Mitglieder laufen dort hinein */
   bus: boolean;
+  /** Instrument-Spur: Synth oder Sampler spielt die Noten ihrer MIDI-Clips. Fehlt = Audiospur */
+  instrument?: Instrument;
 }
 
 export interface Project {
@@ -251,8 +268,9 @@ export function shiftVolume(t: Track, db: number): void {
 }
 
 /** Alle Aufnahmen, auf die eine Spur verweist: Clips und Takes */
-export function trackBufferIds(t: Pick<Track, 'clips' | 'takes'>): string[] {
-  return [...(t.clips ?? []).flatMap(clipBuffers), ...(t.takes ?? []).map((c) => c.bufferId)];
+export function trackBufferIds(t: Pick<Track, 'clips' | 'takes' | 'instrument'>): string[] {
+  const sample = t.instrument?.sampler?.bufferId;
+  return [...(t.clips ?? []).flatMap(clipBuffers), ...(t.takes ?? []).map((c) => c.bufferId), ...(sample ? [sample] : [])];
 }
 
 export function dbToGain(db: number): number {
@@ -308,7 +326,7 @@ export function normalizeProject(saved: Project): Project {
   const p: Project = { ...createProject(), ...saved };
   p.tracks = p.tracks.map((t, i) => {
     const folder = t.kind === 'folder';
-    return {
+    const track: Track = {
       ...t,
       kind: folder ? 'folder' : 'audio',
       color: validColor(t.color) ?? (folder ? FOLDER_COLOR : TRACK_COLORS[i % TRACK_COLORS.length]),
@@ -320,14 +338,18 @@ export function normalizeProject(saved: Project): Project {
       fx: normalizeRack(t.fx),
       sends: normalizeSends(t.sends),
       auto: normalizeAuto(t.auto),
-      clips: folder ? [] : (t.clips ?? []).map((c) => normalizeClipWarp(normalizeClipFades(c))),
+      clips: folder ? [] : (t.clips ?? []).map((c) => normalizeClipMidi(normalizeClipWarp(normalizeClipFades(c)))),
       takes: folder ? [] : normalizeTakes(t.takes),
       folderId: typeof t.folderId === 'string' && t.folderId !== t.id ? t.folderId : null,
       groupId: typeof t.groupId === 'string' ? t.groupId : null,
       collapsed: folder && t.collapsed === true,
       bus: folder && t.bus === true,
-      armed: folder ? false : t.armed === true,
-    } satisfies Track;
+      armed: folder || t.instrument ? false : t.armed === true,
+    };
+    const inst = folder ? undefined : normalizeInstrument(t.instrument);
+    if (inst) track.instrument = inst;
+    else delete track.instrument;
+    return track;
   });
   p.groups = normalizeGroups(saved.groups);
   normalizeMembership(p);
@@ -468,4 +490,20 @@ function normalizeClipWarp(c: Clip): Clip {
   if (w) c.warp = w;
   else delete c.warp;
   return c;
+}
+
+function normalizeClipMidi(c: Clip): Clip {
+  if (c.midi === undefined) return c;
+  const m = normalizeMidi(c.midi);
+  if (m) {
+    c.midi = m;
+    c.bufferId = midiBufferId(c.id);
+    delete c.warp;
+  } else delete c.midi;
+  return c;
+}
+
+/** Instrument-Spur (spielt MIDI-Clips) */
+export function isInstrument(t: Pick<Track, 'kind' | 'instrument'>): boolean {
+  return t.kind !== 'folder' && !!t.instrument;
 }
