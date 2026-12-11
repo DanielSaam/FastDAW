@@ -98,10 +98,7 @@ export function renderFrames(voices: readonly Voice[], inst: Instrument, sr: num
 /** Alle Stimmen in einen Mono-Puffer der Länge frames rechnen */
 export function renderVoices(voices: readonly Voice[], inst: Instrument, sr: number, frames: number, sample?: SampleData | null): Float32Array {
   const out = new Float32Array(frames);
-  if (inst.kind === 'sampler' && inst.sampler) {
-    if (!sample) return out;
-    voices.forEach((v) => renderSampleVoice(v, inst.sampler!, sample, sr, out));
-  } else voices.forEach((v, i) => renderSynthVoice(v, inst.synth, sr, out, i + 1));
+  voices.forEach((v, i) => renderVoice(v, inst, sr, out, i + 1, sample));
   return out;
 }
 
@@ -143,110 +140,214 @@ const mtof = (p: number) => 440 * Math.pow(2, (p - 69) / 12);
 /** Zeitkonstante, die in t Sekunden auf -60 dB fällt */
 const expCoef = (t: number, sr: number) => Math.exp(-6.9 / Math.max(1, t * sr));
 
-function renderSynthVoice(v: Voice, s: SynthParams, sr: number, out: Float32Array, seed: number): void {
-  const i0 = Math.max(0, Math.round(v.start * sr));
-  const iOff = Math.max(i0 + 1, Math.round(v.end * sr));
-  const iEnd = Math.min(out.length, iOff + Math.ceil(s.release * 1.2 * sr) + 1);
-  const ratio2 = Math.pow(2, (s.semi2 + s.detune / 100) / 12);
-  const velGain = 1 - s.vel * (1 - v.vel);
-  const gain = 0.22 * velGain * Math.pow(10, s.level / 20);
-  const atkStep = 1 / Math.max(1, s.attack * sr);
-  const decC = expCoef(s.decay, sr);
-  const relC = expCoef(s.release, sr);
-  const fdecC = expCoef(s.fdecay, sr);
-  const nyq = sr * 0.45;
-  let ph1 = 0, ph2 = 0.25, phs = 0;
-  let env = 0, fenv = 0;
-  let stage: 0 | 1 | 2 = 0; // Attack, Decay/Sustain, Release
-  let ic1 = 0, ic2 = 0, ic3 = 0, ic4 = 0;
-  let rnd = (seed * 2654435761) >>> 0 || 1;
-  const k = 2 - 2 * s.reso;
-  let g: number, a1 = 0, a2 = 0, a3 = 0;
-  let f = 0;
-  for (let i = i0; i < iEnd; i++) {
-    const n = i - i0;
-    if (n % BLOCK === 0) {
-      const t = i / sr;
-      const p = pitchAt(v.pitch, t);
-      f = mtof(p);
-      const cutoff = Math.min(nyq, Math.max(20, s.cutoff * Math.pow(2, s.envAmt * fenv * (0.5 + 0.5 * v.vel) + (s.keytrack * (p - 60)) / 12)));
-      g = Math.tan((Math.PI * cutoff) / sr);
-      a1 = 1 / (1 + g * (g + k));
-      a2 = g * a1;
-      a3 = g * a2;
-    }
-    if (i === iOff && stage !== 2) stage = 2;
-    // Hüllkurven
-    if (stage === 0) {
-      env += atkStep;
-      fenv = Math.max(fenv, env);
-      if (env >= 1) {
-        env = 1;
-        stage = 1;
+/**
+ * Eine klingende Stimme, Sample für Sample gerechnet. Dieselbe Klasse spielt offline (Clip rechnen)
+ * und live im AudioWorklet (Keyboard), damit beides gleich klingt. Tonhöhenereignisse in s ab
+ * Anschlag; live kommen neue per glideTo dazu.
+ */
+export interface LiveVoice {
+  /** Samples seit dem Anschlag */
+  n: number;
+  done: boolean;
+  release(): void;
+  glideTo(p: number, glide: number): void;
+  /** Addiert die Stimme in out[from, to) */
+  render(out: Float32Array, from: number, to: number): void;
+}
+
+export class SynthVoice implements LiveVoice {
+  n = 0;
+  done = false;
+  private ratio2: number;
+  private gain: number;
+  private atkStep: number;
+  private decC: number;
+  private relC: number;
+  private fdecC: number;
+  private nyq: number;
+  private ph1 = 0;
+  private ph2 = 0.25;
+  private phs = 0;
+  private env = 0;
+  private fenv = 0;
+  private stage: 0 | 1 | 2 = 0;
+  private ic1 = 0;
+  private ic2 = 0;
+  private ic3 = 0;
+  private ic4 = 0;
+  private rnd: number;
+  private k: number;
+  private a1 = 0;
+  private a2 = 0;
+  private a3 = 0;
+  private f = 0;
+
+  constructor(
+    private s: SynthParams,
+    private sr: number,
+    private vel: number,
+    readonly pitch: PitchEvent[],
+    seed: number,
+  ) {
+    this.ratio2 = Math.pow(2, (s.semi2 + s.detune / 100) / 12);
+    this.gain = 0.22 * (1 - s.vel * (1 - vel)) * Math.pow(10, s.level / 20);
+    this.atkStep = 1 / Math.max(1, s.attack * sr);
+    this.decC = expCoef(s.decay, sr);
+    this.relC = expCoef(s.release, sr);
+    this.fdecC = expCoef(s.fdecay, sr);
+    this.nyq = sr * 0.45;
+    this.rnd = (seed * 2654435761) >>> 0 || 1;
+    this.k = 2 - 2 * s.reso;
+  }
+
+  release(): void {
+    this.stage = 2;
+  }
+
+  glideTo(p: number, glide: number): void {
+    this.pitch.push({ at: this.n / this.sr, to: p, glide });
+  }
+
+  render(out: Float32Array, from: number, to: number): void {
+    const s = this.s, sr = this.sr;
+    for (let i = from; i < to; i++) {
+      if (this.n % BLOCK === 0) {
+        const pt = pitchAt(this.pitch, this.n / sr);
+        this.f = mtof(pt);
+        const cutoff = Math.min(this.nyq, Math.max(20, s.cutoff * Math.pow(2, s.envAmt * this.fenv * (0.5 + 0.5 * this.vel) + (s.keytrack * (pt - 60)) / 12)));
+        const g = Math.tan((Math.PI * cutoff) / sr);
+        this.a1 = 1 / (1 + g * (g + this.k));
+        this.a2 = g * this.a1;
+        this.a3 = g * this.a2;
       }
-    } else if (stage === 1) {
-      env = s.sustain + (env - s.sustain) * decC;
-      fenv *= fdecC;
-    } else {
-      env *= relC;
-      fenv *= fdecC;
-      if (env < 1e-4) break;
+      this.n++;
+      // Hüllkurven
+      if (this.stage === 0) {
+        this.env += this.atkStep;
+        this.fenv = Math.max(this.fenv, this.env);
+        if (this.env >= 1) {
+          this.env = 1;
+          this.stage = 1;
+        }
+      } else if (this.stage === 1) {
+        this.env = s.sustain + (this.env - s.sustain) * this.decC;
+        this.fenv *= this.fdecC;
+      } else {
+        this.env *= this.relC;
+        this.fenv *= this.fdecC;
+        if (this.env < 1e-4) {
+          this.done = true;
+          return;
+        }
+      }
+      const dt1 = this.f / sr;
+      const dt2 = Math.min(0.5, dt1 * this.ratio2);
+      let x = osc(s.wave1, this.ph1, dt1) * (1 - s.mix) + osc(s.wave2, this.ph2, dt2) * s.mix;
+      if (s.sub > 0) x += Math.sin(2 * Math.PI * this.phs) * s.sub;
+      if (s.noise > 0) {
+        let r = this.rnd;
+        r ^= r << 13;
+        r ^= r >>> 17;
+        r ^= r << 5;
+        this.rnd = r;
+        x += ((r >>> 0) / 4294967296 - 0.5) * 2 * s.noise;
+      }
+      this.ph1 += dt1;
+      if (this.ph1 >= 1) this.ph1 -= 1;
+      this.ph2 += dt2;
+      if (this.ph2 >= 1) this.ph2 -= 1;
+      this.phs += dt1 * 0.5;
+      if (this.phs >= 1) this.phs -= 1;
+      // 24-dB-Tiefpass aus zwei SVF-Stufen (Trapez-Integration, stabil auch bei schnellen Änderungen)
+      const { a1, a2, a3 } = this;
+      let v3 = x - this.ic2;
+      let v1 = a1 * this.ic1 + a2 * v3;
+      let v2 = this.ic2 + a2 * this.ic1 + a3 * v3;
+      this.ic1 = 2 * v1 - this.ic1;
+      this.ic2 = 2 * v2 - this.ic2;
+      v3 = v2 - this.ic4;
+      v1 = a1 * this.ic3 + a2 * v3;
+      v2 = this.ic4 + a2 * this.ic3 + a3 * v3;
+      this.ic3 = 2 * v1 - this.ic3;
+      this.ic4 = 2 * v2 - this.ic4;
+      out[i] += v2 * this.env * this.gain;
     }
-    const dt1 = f / sr;
-    const dt2 = Math.min(0.5, dt1 * ratio2);
-    let x = osc(s.wave1, ph1, dt1) * (1 - s.mix) + osc(s.wave2, ph2, dt2) * s.mix;
-    if (s.sub > 0) x += Math.sin(2 * Math.PI * phs) * s.sub;
-    if (s.noise > 0) {
-      rnd ^= rnd << 13;
-      rnd ^= rnd >>> 17;
-      rnd ^= rnd << 5;
-      x += ((rnd >>> 0) / 4294967296 - 0.5) * 2 * s.noise;
-    }
-    ph1 += dt1;
-    if (ph1 >= 1) ph1 -= 1;
-    ph2 += dt2;
-    if (ph2 >= 1) ph2 -= 1;
-    phs += dt1 * 0.5;
-    if (phs >= 1) phs -= 1;
-    // 24-dB-Tiefpass aus zwei SVF-Stufen (Trapez-Integration, stabil auch bei schnellen Änderungen)
-    let v3 = x - ic2;
-    let v1 = a1 * ic1 + a2 * v3;
-    let v2 = ic2 + a2 * ic1 + a3 * v3;
-    ic1 = 2 * v1 - ic1;
-    ic2 = 2 * v2 - ic2;
-    const y1 = v2;
-    v3 = y1 - ic4;
-    v1 = a1 * ic3 + a2 * v3;
-    v2 = ic4 + a2 * ic3 + a3 * v3;
-    ic3 = 2 * v1 - ic3;
-    ic4 = 2 * v2 - ic4;
-    out[i] += v2 * env * gain;
   }
 }
 
-function renderSampleVoice(v: Voice, s: SamplerParams, sample: SampleData, sr: number, out: Float32Array): void {
-  const data = sample.data;
-  const i0 = Math.max(0, Math.round(v.start * sr));
-  const iOff = s.oneShot ? Infinity : Math.max(i0 + 1, Math.round(v.end * sr));
-  const velGain = 0.5 + 0.5 * v.vel;
-  const gain = velGain * Math.pow(10, s.level / 20);
-  const atkStep = 1 / Math.max(1, s.attack * sr);
-  const relC = expCoef(s.release, sr);
-  const srRatio = sample.sampleRate / sr;
-  let pos = 0;
-  let env = 0;
-  let rate = 1;
-  for (let i = i0; i < out.length; i++) {
-    const n = i - i0;
-    if (n % BLOCK === 0) rate = Math.pow(2, (pitchAt(v.pitch, i / sr) - s.root) / 12) * srRatio;
-    if (i >= iOff) {
-      env *= relC;
-      if (env < 1e-4) break;
-    } else if (env < 1) env = Math.min(1, env + atkStep);
-    const j = pos | 0;
-    if (j + 1 >= data.length) break;
-    const fr = pos - j;
-    out[i] += (data[j] + (data[j + 1] - data[j]) * fr) * env * gain;
-    pos += rate;
+export class SampleVoice implements LiveVoice {
+  n = 0;
+  done = false;
+  private released = false;
+  private gain: number;
+  private atkStep: number;
+  private relC: number;
+  private srRatio: number;
+  private pos = 0;
+  private env = 0;
+  private rate = 1;
+
+  constructor(
+    private s: SamplerParams,
+    private sample: SampleData,
+    private sr: number,
+    vel: number,
+    readonly pitch: PitchEvent[],
+  ) {
+    this.gain = (0.5 + 0.5 * vel) * Math.pow(10, s.level / 20);
+    this.atkStep = 1 / Math.max(1, s.attack * sr);
+    this.relC = expCoef(s.release, sr);
+    this.srRatio = sample.sampleRate / sr;
   }
+
+  release(): void {
+    // One-Shot spielt immer ganz aus
+    if (!this.s.oneShot) this.released = true;
+  }
+
+  glideTo(p: number, glide: number): void {
+    this.pitch.push({ at: this.n / this.sr, to: p, glide });
+  }
+
+  render(out: Float32Array, from: number, to: number): void {
+    const data = this.sample.data;
+    for (let i = from; i < to; i++) {
+      if (this.n % BLOCK === 0) this.rate = Math.pow(2, (pitchAt(this.pitch, this.n / this.sr) - this.s.root) / 12) * this.srRatio;
+      this.n++;
+      if (this.released) {
+        this.env *= this.relC;
+        if (this.env < 1e-4) {
+          this.done = true;
+          return;
+        }
+      } else if (this.env < 1) this.env = Math.min(1, this.env + this.atkStep);
+      const j = this.pos | 0;
+      if (j + 1 >= data.length) {
+        this.done = true;
+        return;
+      }
+      const fr = this.pos - j;
+      out[i] += (data[j] + (data[j + 1] - data[j]) * fr) * this.env * this.gain;
+      this.pos += this.rate;
+    }
+  }
+}
+
+/** Neue Stimme des Instruments (null: Sampler ohne Sample) */
+export function createVoice(inst: Instrument, sr: number, vel: number, pitch: PitchEvent[], seed: number, sample?: SampleData | null): LiveVoice | null {
+  if (inst.kind === 'sampler' && inst.sampler) return sample ? new SampleVoice(inst.sampler, sample, sr, vel, pitch) : null;
+  return new SynthVoice(inst.synth, sr, vel, pitch, seed);
+}
+
+/** Eine Stimme offline: anschlagen bei v.start, loslassen bei v.end, ausklingen lassen */
+function renderVoice(v: Voice, inst: Instrument, sr: number, out: Float32Array, seed: number, sample?: SampleData | null): void {
+  const rel = v.pitch.map((e) => ({ ...e, at: e.at - v.start }));
+  const voice = createVoice(inst, sr, v.vel, rel, seed, sample);
+  if (!voice) return;
+  const i0 = Math.max(0, Math.round(v.start * sr));
+  const iOff = Math.min(out.length, Math.max(i0 + 1, Math.round(v.end * sr)));
+  voice.render(out, i0, iOff);
+  if (voice.done) return;
+  voice.release();
+  voice.render(out, iOff, out.length);
 }

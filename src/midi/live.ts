@@ -1,0 +1,121 @@
+// Live spielen: Tasten (MIDI-Keyboard, Klaviatur auf dem Bildschirm) gehen sofort an das Instrument
+// der Spur. Je Instrument-Spur ein AudioWorklet (synth-worklet.ts) mit denselben Stimmen wie die
+// gerechneten Clips. Im Browser hängt er im Kanalzug der Spur (EQ, FX, Fader wirken), in der
+// Desktop-App an einer eigenen Web-Audio-Ausgabe (die native Engine kennt noch keine Live-Instrumente).
+
+import type { AudioEngine } from '../audio/engine';
+import type { Track } from '../model';
+import type { MidiRenderer } from './renderer';
+import workletUrl from './synth-worklet.ts?worker&url';
+
+interface Slot {
+  node: AudioWorkletNode;
+  dest: AudioNode;
+  /** Zuletzt geschicktes Instrument (JSON), nur Änderungen schicken */
+  sent: string;
+}
+
+export class LivePlayer {
+  private slots = new Map<string, Slot>();
+  private loaded = new WeakMap<BaseAudioContext, Promise<boolean>>();
+  private ownCtx: AudioContext | null = null;
+  /** Gerade gehaltene Tasten je Spur (für Panik und Spurwechsel) */
+  private down = new Map<string, Set<number>>();
+
+  constructor(
+    private engine: AudioEngine,
+    private renderer: MidiRenderer,
+  ) {}
+
+  private load(ctx: BaseAudioContext): Promise<boolean> {
+    let p = this.loaded.get(ctx);
+    if (!p) {
+      p = ctx.audioWorklet.addModule(workletUrl).then(
+        () => true,
+        (e) => {
+          console.warn('Live-Synth nicht verfügbar', e);
+          return false;
+        },
+      );
+      this.loaded.set(ctx, p);
+    }
+    return p;
+  }
+
+  /** Ausgang für die Spur: Kanalzug (Browser) oder eigene Ausgabe (Desktop) */
+  private target(t: Track): { ctx: BaseAudioContext; dest: AudioNode } {
+    const input = this.engine.previewInput(t.id);
+    if (input) return { ctx: input.context, dest: input };
+    this.ownCtx ??= new AudioContext({ latencyHint: 'interactive' });
+    return { ctx: this.ownCtx, dest: this.ownCtx.destination };
+  }
+
+  private async slot(t: Track): Promise<Slot | null> {
+    const { ctx, dest } = this.target(t);
+    let s = this.slots.get(t.id);
+    if (s && s.node.context !== ctx) {
+      s.node.disconnect();
+      this.slots.delete(t.id);
+      s = undefined;
+    }
+    if (!s) {
+      if (!(await this.load(ctx))) return null;
+      // Inzwischen von einem anderen Aufruf angelegt
+      s = this.slots.get(t.id);
+      if (!s) {
+        const node = new AudioWorkletNode(ctx, 'live-synth', { numberOfInputs: 0, numberOfOutputs: 1, outputChannelCount: [1] });
+        s = { node, dest, sent: '' };
+        node.connect(dest);
+        this.slots.set(t.id, s);
+      }
+    }
+    // Kanalzug neu aufgebaut (Mono/Stereo umgeschaltet): neu anstecken
+    if (s.dest !== dest) {
+      s.node.disconnect();
+      s.node.connect(dest);
+      s.dest = dest;
+    }
+    const json = JSON.stringify(t.instrument);
+    if (json !== s.sent) {
+      s.sent = json;
+      s.node.port.postMessage({ inst: t.instrument, sample: t.instrument ? this.renderer.sampleFor(t.instrument) : null });
+    }
+    if (ctx instanceof AudioContext && ctx.state !== 'running') {
+      if (ctx === this.ownCtx) void ctx.resume();
+      else void this.engine.resume();
+    }
+    return s;
+  }
+
+  noteOn(t: Track, p: number, v: number): void {
+    if (!t.instrument) return;
+    const held = this.down.get(t.id) ?? new Set();
+    held.add(p);
+    this.down.set(t.id, held);
+    void this.slot(t).then((s) => s?.node.port.postMessage({ on: p, v }));
+  }
+
+  noteOff(trackId: string, p: number): void {
+    this.down.get(trackId)?.delete(p);
+    const s = this.slots.get(trackId);
+    if (s) s.node.port.postMessage({ off: p });
+    else void Promise.resolve().then(() => this.slots.get(trackId)?.node.port.postMessage({ off: p }));
+  }
+
+  /** Alle Töne aus (Spurwechsel, Stop, Panik) */
+  allOff(trackId?: string): void {
+    for (const [id, s] of this.slots) if (!trackId || id === trackId) s.node.port.postMessage({ panic: true });
+    if (trackId) this.down.delete(trackId);
+    else this.down.clear();
+  }
+
+  /** Spuren, die es nicht mehr gibt, abbauen */
+  prune(alive: Set<string>): void {
+    for (const [id, s] of this.slots) {
+      if (alive.has(id)) continue;
+      s.node.port.postMessage({ panic: true });
+      s.node.disconnect();
+      this.slots.delete(id);
+    }
+  }
+}

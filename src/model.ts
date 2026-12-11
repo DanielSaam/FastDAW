@@ -344,7 +344,7 @@ export function normalizeProject(saved: Project): Project {
       groupId: typeof t.groupId === 'string' ? t.groupId : null,
       collapsed: folder && t.collapsed === true,
       bus: folder && t.bus === true,
-      armed: folder || t.instrument ? false : t.armed === true,
+      armed: folder ? false : t.armed === true,
     };
     const inst = folder ? undefined : normalizeInstrument(t.instrument);
     if (inst) track.instrument = inst;

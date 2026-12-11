@@ -291,14 +291,27 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
       const pos: Record<number, number> = { 1: 1, 3: 2, 6: 4, 8: 5, 10: 6 };
       for (let o = 0; o < 2; o++) for (const b of blacks) html += `<button class="ik-b" data-p="${base + o * 12 + b}" style="--k:${o * 7 + pos[b]}"></button>`;
       box.innerHTML = html;
+      // Gehaltene Tasten klingen, bis der Finger hochgeht (mehrere Finger = Akkord)
+      const held = new Map<number, number>();
       box.addEventListener('pointerdown', (e) => {
         const p = Number((e.target as HTMLElement).dataset.p);
         if (!Number.isFinite(p)) return;
         e.preventDefault();
         const t = app.track(trackId);
-        if (t) app.midi.preview(t, p, 100, 0.5);
+        if (!t) return;
+        held.set(e.pointerId, p);
+        app.noteOn(p, 100, performance.now(), t);
         say(noteName(p));
       });
+      const up = (e: PointerEvent): void => {
+        const p = held.get(e.pointerId);
+        if (p === undefined) return;
+        held.delete(e.pointerId);
+        app.noteOff(p);
+      };
+      box.addEventListener('pointerup', up);
+      box.addEventListener('pointercancel', up);
+      box.addEventListener('pointerleave', up);
     };
 
     panel.addEventListener('click', async (e) => {

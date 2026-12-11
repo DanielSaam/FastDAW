@@ -159,7 +159,7 @@ export class MidiRenderer {
   }
 
   /** Sample des Samplers als Mono-Daten (aus der Aufnahme der Session) */
-  private sampleFor(inst: Instrument): SampleData | null {
+  sampleFor(inst: Instrument): SampleData | null {
     const s = inst.sampler;
     if (inst.kind !== 'sampler' || !s) return null;
     const buf = this.engine.buffers.get(s.bufferId);

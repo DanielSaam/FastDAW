@@ -190,7 +190,8 @@ describe('Modell', () => {
     const back = normalizeProject(JSON.parse(JSON.stringify(p)));
     const bt = back.tracks[0];
     expect(bt.instrument?.preset).toBe('PLUCK');
-    expect(bt.armed).toBe(false);
+    // Instrument-Spuren dürfen jetzt scharf bleiben (Notenaufnahme)
+    expect(bt.armed).toBe(true);
     expect(bt.clips[0].bufferId).toBe(midiBufferId('c1'));
     expect(bt.clips[0].warp).toBeUndefined();
     // Gerechnete Noten sind keine Aufnahme: weder laden noch sichern

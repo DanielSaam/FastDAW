@@ -141,7 +141,13 @@ export class NativeEngine extends AudioEngine {
   }
 
   override get recording(): boolean {
-    return this._nrecording;
+    return this._nrecording || this.noteRec;
+  }
+
+  override startNoteRecording(p: Project, from: number, preRollBars: number, countIn: boolean, loop: Range | null): void {
+    this.noteRec = true;
+    const pre = (60 / p.bpm) * p.beatsPerBar * preRollBars;
+    void this.startNative(p, from - pre, loop, null, countIn && !p.metronome ? from : null);
   }
 
   override get looping(): boolean {
@@ -215,7 +221,7 @@ export class NativeEngine extends AudioEngine {
     };
     // Routing-Ordner sind eigene Kanäle in der Engine (wie im Browser): kein Faktor mehr hier
     // Mithören: nur die scharfe Spur; wann sie den Eingang hört (Auto Input), entscheidet die Engine
-    const monitor = t.armed ? MONITOR_CODE[this.monitorMode] : 0;
+    const monitor = t.armed && !t.instrument ? MONITOR_CODE[this.monitorMode] : 0;
     return { gain: level(t), pan: at(t, 'pan'), bus: 1, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false, monitor };
   }
 
@@ -445,7 +451,7 @@ export class NativeEngine extends AudioEngine {
     this.startNative(p, from, loop, null);
   }
 
-  private startNative(p: Project, from: number, loop: Range | null, record: { channels: 1 | 2; countInUntil: number | null; window: Range } | null): Promise<void> {
+  private startNative(p: Project, from: number, loop: Range | null, record: { channels: 1 | 2; countInUntil: number | null; window: Range } | null, countInUntil: number | null = null): Promise<void> {
     this.project_ = p;
     this.nloop = loop && from < loop.end ? loop : null;
     this.nstartPos = from;
@@ -456,7 +462,7 @@ export class NativeEngine extends AudioEngine {
     this.dropouts.start();
     this.wakePoll();
     void this.pushMix();
-    const metro = native.metronome.bind(null, p.metronome, p.bpm, p.beatsPerBar, record?.countInUntil ?? null);
+    const metro = native.metronome.bind(null, p.metronome, p.bpm, p.beatsPerBar, record?.countInUntil ?? countInUntil);
     return this.queue(async () => {
       await metro();
       if (record) await native.recStart(from, this.nloop, record.window);

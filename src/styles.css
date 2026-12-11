@@ -6923,6 +6923,24 @@ body.reordering * {
   background: linear-gradient(#7ad07a, #3f9a3f);
 }
 
+.pr-rec b {
+  font-size: 15px;
+  color: #8a1d16;
+}
+
+.pr-rec.armed b {
+  color: #e3261c;
+}
+
+.pr-rec.on {
+  background: linear-gradient(#f0675e, #b81e15);
+  box-shadow: inset 1px 1px 2px rgba(0, 0, 0, 0.35), 0 0 8px rgba(255, 60, 40, 0.6);
+}
+
+.pr-rec.on b {
+  color: #fff;
+}
+
 .pr-lcd {
   flex: 1 0 96px;
   min-width: 96px;

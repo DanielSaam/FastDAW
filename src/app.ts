@@ -17,6 +17,9 @@ import { stretchBuffer } from './audio/stretchclient';
 import { type ClipWarp, type WarpMode, bpmFromName, fmtBpm, guessMode, sameRender, scaleClipTimes, warpFactor, warpFactorOk } from './warp';
 import { History } from './history';
 import { MidiRenderer } from './midi/renderer';
+import { LivePlayer } from './midi/live';
+import { MidiInput } from './midi/input';
+import { NoteRecorder, type TimedNote, placeNotes } from './midi/record';
 import { createInstrument } from './midi/instrument';
 import { type MidiData, PPQ, secToTicks } from './midi/notes';
 import { LoudnessStats } from './loudness';
@@ -127,6 +130,87 @@ export class App {
   /** Rechnet die Noten der MIDI-Clips mit dem Instrument ihrer Spur zu Audio (midi/renderer.ts) */
   readonly midi: MidiRenderer = this.createMidiRenderer();
 
+  /** Live gespielte Instrumente (MIDI-Keyboard, Klaviatur) */
+  readonly live = new LivePlayer(this.engine, this.midi);
+  /** MIDI-Keyboards und -Controller */
+  readonly midiIn = new MidiInput({
+    noteOn: (p, v, at) => this.noteOn(p, v, at, null, true),
+    noteOff: (p, at) => this.noteOff(p, at),
+    devices: (names) => {
+      this.setStatus(names.length ? `MIDI: ${names.join(', ')}` : 'MIDI: kein Keyboard angeschlossen');
+      this.emit();
+    },
+  });
+  /** Welche Taste gerade auf welcher Spur klingt */
+  private noteTracks = new Map<number, string>();
+  /** Laufende Notenaufnahme */
+  private noteRec: NoteRecorder | null = null;
+  /** Noten der laufenden Aufnahme, schon in Clips gelegt (Loop-Durchläufe) */
+  private noteRecCount = 0;
+  private midiHint = false;
+
+  /** MIDI-Eingang öffnen, sobald es eine Instrument-Spur gibt (fragt im Browser einmal nach) */
+  private ensureMidi(): void {
+    if (this.midiIn.state !== 'off' || !this.project.tracks.some(isInstrument)) return;
+    void this.midiIn.start();
+  }
+
+  /** Spur, die das Keyboard spielt: die scharfe Instrument-Spur, sonst die ausgewählte */
+  get noteTarget(): Track | null {
+    const armed = this.project.tracks.find((t) => t.armed && !t.hidden && isInstrument(t));
+    if (armed) return armed;
+    const sel = this.ui.selectedTrackId ? this.track(this.ui.selectedTrackId) : undefined;
+    return sel && isInstrument(sel) && !sel.hidden ? sel : null;
+  }
+
+  /** Projektzeit einer Taste, die zur Zeit at (performance.now) gedrückt wurde */
+  private posAt(at: number): number {
+    const late = Math.min(0.1, Math.max(0, (performance.now() - at) / 1000));
+    return this.engine.position() - late;
+  }
+
+  /**
+   * Taste gedrückt (MIDI-Keyboard oder Klaviatur auf dem Bildschirm). track = feste Spur
+   * (Klaviatur der Piano Roll), sonst noteTarget. Nimmt auf, wenn die Spur scharf ist und läuft.
+   */
+  noteOn(p: number, v: number, at = performance.now(), track: Track | null = null, external = false): void {
+    const t = track ?? this.noteTarget;
+    if (!t?.instrument) {
+      if (external && !this.midiHint) {
+        this.midiHint = true;
+        this.setStatus('MIDI: erst eine Instrument-Spur auswählen oder scharf schalten');
+      }
+      return;
+    }
+    const prev = this.noteTracks.get(p);
+    if (prev) this.live.noteOff(prev, p);
+    this.noteTracks.set(p, t.id);
+    this.live.noteOn(t, p, v);
+    if (this.noteRec && t.armed) this.noteRec.noteOn(p, v, this.posAt(at));
+  }
+
+  noteOff(p: number, at = performance.now()): void {
+    const id = this.noteTracks.get(p);
+    if (!id) return;
+    this.noteTracks.delete(p);
+    this.live.noteOff(id, p);
+    if (this.noteRec && this.track(id)?.armed) this.noteRec.noteOff(p, this.posAt(at));
+  }
+
+  /** Gerade aufgenommene, noch nicht abgelegte Noten der Spur (Anzeige in der Piano Roll) */
+  recordingNotes(trackId: string): { notes: TimedNote[]; held: number } | null {
+    const rec = this.noteRec;
+    if (!rec || !this.track(trackId)?.armed) return null;
+    return { notes: rec.pending(this.engine.position()), held: rec.held };
+  }
+
+  /** Alle klingenden Tasten aus */
+  allNotesOff(): void {
+    this.midiIn.releaseAll();
+    for (const p of [...this.noteTracks.keys()]) this.noteOff(p);
+    this.live.allOff();
+  }
+
   private createMidiRenderer(): MidiRenderer {
     const r = new MidiRenderer(this.engine);
     r.onReady = (added, replaced) => {
@@ -199,7 +283,10 @@ export class App {
   async loadAudio(): Promise<void> {
     this.midi.sync(this.project);
     const ids = [...referencedIds(this.project)].filter((id) => !this.engine.buffers.has(id));
-    if (!ids.length) return this.applyLegacyStereo();
+    if (!ids.length) {
+      this.ensureMidi();
+      return this.applyLegacyStereo();
+    }
     this.loading = true;
     const gen = this.sessionGen;
     let missing = 0;
@@ -223,6 +310,7 @@ export class App {
     this.loading = false;
     // Sampler-Instrumente brauchen ihre Aufnahme, bevor sie Noten spielen können
     this.midi.sync(this.project);
+    this.ensureMidi();
     this.setStatus(missing ? `${missing} Aufnahme(n) fehlen im Speicher` : '');
     this.applyLegacyStereo();
   }
@@ -274,7 +362,9 @@ export class App {
     }
     this.engine.sync(this.project);
     // Keine scharfe Spur mehr (gelöscht, ausgeblendet, Session gewechselt): Mikrofon schließen
-    if (this.engine.micOpen && !this.engine.recording && !this.engine.measuring && !this.project.tracks.some((t) => t.armed && !t.hidden)) this.engine.closeMic();
+    if (this.engine.micOpen && !this.engine.recording && !this.engine.measuring && !this.project.tracks.some((t) => t.armed && !t.hidden && !t.instrument)) this.engine.closeMic();
+    this.ensureMidi();
+    this.live.prune(new Set(this.project.tracks.filter(isInstrument).map((t) => t.id)));
     this.emit(structural);
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => this.save(), 600);
@@ -888,6 +978,7 @@ export class App {
       this.setStatus('Erst eine Spur scharf schalten (REC am Kanalzug)');
       return;
     }
+    if (armed.instrument) return this.startNoteRecording(armed);
     const punch = this.punchRange;
     // Loop-Aufnahme: mit Loop Playback läuft der Loop-Bereich immer wieder durch, jeder Durchlauf wird ein Take
     const loop = this.activeLoop;
@@ -954,7 +1045,83 @@ export class App {
     return Math.abs(b - Math.round(b)) < 0.01 ? String(Math.round(b)) : b.toFixed(1);
   }
 
+  /**
+   * Noten aufnehmen (scharfe Instrument-Spur): wie bei Audio mit Vorlauf/Vorzähler, Punch und Loop.
+   * Bei der Loop-Aufnahme landet jeder Durchlauf sofort im Clip (Overdub): im nächsten Durchlauf
+   * hört man ihn schon.
+   */
+  private startNoteRecording(armed: Track): void {
+    const loop = this.activeLoop;
+    const punch = loop ? null : this.punchRange;
+    const range = loop ?? punch;
+    this.recordFrom = range ? range.start : this.ui.cursor;
+    this.recordTo = punch ? punch.end : Infinity;
+    this.recordLoop = loop ? { ...loop } : null;
+    this.noteRecCount = 0;
+    this.noteRec = new NoteRecorder({ from: this.recordFrom, to: this.recordTo, loop: this.recordLoop });
+    const preRoll = range || this.project.countIn ? 1 : 0;
+    this.engine.startNoteRecording(this.project, this.recordFrom, preRoll, this.project.countIn, this.recordLoop);
+    this.lockScreen(true);
+    const midiNote = this.midiIn.devices.length ? '' : ' (kein MIDI-Keyboard: Klaviatur der Piano Roll)';
+    if (loop) {
+      const label = `Noten-Loop auf ${armed.name}: Takt ${this.barAt(loop.start)}–${this.barAt(loop.end)}`;
+      this.setStatus(`${label}, Durchlauf 1…${midiNote}`, true);
+      let pass = 1;
+      let last = -Infinity;
+      this.punchTimer = window.setInterval(() => {
+        const pos = this.engine.position();
+        if (pos < last - (loop.end - loop.start) / 2) {
+          pass++;
+          this.noteRec?.wrap(pos);
+          this.commitNotes(armed);
+          this.setStatus(`${label}, Durchlauf ${pass}…`, true);
+        }
+        last = pos;
+      }, 30);
+    } else if (punch) {
+      this.setStatus(`Noten-Punch auf ${armed.name}: Takt ${this.barAt(punch.start)}–${this.barAt(punch.end)}${midiNote}`, true);
+      this.punchTimer = window.setInterval(() => {
+        if (this.engine.position() >= this.recordTo + 0.05) void this.stop();
+      }, 30);
+    } else this.setStatus(`Noten-Aufnahme auf ${armed.name}…${midiNote}`, true);
+  }
+
+  /** Bisher gespielte Noten in die Spur legen (Loop-Durchlauf fertig oder Stop). Anzahl der Noten. */
+  private commitNotes(t: Track): number {
+    const rec = this.noteRec;
+    if (!rec || !rec.notes.length) return 0;
+    const notes = rec.notes.splice(0);
+    const res = placeNotes(t.clips, notes, this.project.bpm, this.project.beatsPerBar, (start, duration) => {
+      const id = uid();
+      const c: Clip = { id, bufferId: midiBufferId(id), name: `${t.name} ${t.clips.length + 1}`, start, offset: 0, duration, midi: { notes: [] } };
+      t.clips.push(c);
+      return c;
+    }, this.recordLoop);
+    if (!res) return 0;
+    this.noteRecCount += notes.length;
+    this.ui.selectedClipId = res.clip.id;
+    this.ui.selectedTrackId = t.id;
+    this.changed(true);
+    return notes.length;
+  }
+
+  private finishNoteRecording(): void {
+    const rec = this.noteRec!;
+    const armed = this.project.tracks.find((t) => t.armed && t.instrument);
+    rec.finish(this.engine.position());
+    // Gehaltene Tasten klingen weiter, werden aber nicht mehr aufgenommen
+    if (armed) this.commitNotes(armed);
+    const n = this.noteRecCount;
+    this.noteRec = null;
+    this.recordLoop = null;
+    this.engine.stopNoteRecording();
+    const clip = this.ui.selectedClipId && armed ? armed.clips.find((c) => c.id === this.ui.selectedClipId) : undefined;
+    if (n && clip) this.setStatus(`Aufgenommen: ${n} Noten in ${clip.name}`);
+    else this.setStatus('Keine Noten gespielt');
+  }
+
   private async finishRecording(): Promise<void> {
+    if (this.noteRec) return this.finishNoteRecording();
     const armed = this.project.tracks.find((t) => t.armed);
     const res = await this.engine.stopRecording(this.latencyMs());
     this.takeSaver.flush();
@@ -1163,11 +1330,19 @@ export class App {
   toggleArm(trackId: string): void {
     if (this.engine.recording) return;
     if (this.track(trackId)?.kind === 'folder') return;
-    if (this.track(trackId)?.instrument) return this.setStatus('Instrument-Spur: Noten in der Piano Roll setzen (MIDI-Aufnahme folgt später)');
     // Mono-Aufnahme: immer nur eine Spur scharf
     for (const t of this.project.tracks) t.armed = t.id === trackId ? !t.armed : false;
     const armed = this.project.tracks.find((t) => t.armed);
-    if (armed) {
+    this.allNotesOff();
+    if (armed?.instrument) {
+      // Instrument-Spur: kein Mikrofon, das Keyboard spielt sie
+      void this.midiIn.start().then(() => {
+        const names = this.midiIn.devices;
+        if (this.midiIn.state === 'unsupported') this.setStatus(`${armed.name} scharf: dieser Browser kann kein MIDI, Klaviatur der Piano Roll nutzen`);
+        else if (this.midiIn.state === 'denied') this.setStatus(`${armed.name} scharf: MIDI-Zugriff abgelehnt, Klaviatur der Piano Roll nutzen`);
+        else this.setStatus(names.length ? `${armed.name} scharf: spielt mit ${names.join(', ')}` : `${armed.name} scharf: kein MIDI-Keyboard gefunden, Klaviatur der Piano Roll nutzen`);
+      });
+    } else if (armed) {
       this.engine.resume().then(() => this.engine.openMic(armed.stereo ? 2 : 1)).catch((e) => this.setStatus('Kein Mikrofonzugriff: ' + e.message));
     }
     // structural: Das Edit-Fenster zeichnet die Spurköpfe (R/S/M) nur bei strukturellen Änderungen neu
@@ -1314,7 +1489,7 @@ export class App {
     if (!t || t.stereo === stereo) return;
     if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
     t.stereo = stereo;
-    if (t.armed) void this.engine.openMic(stereo ? 2 : 1).catch(() => {});
+    if (t.armed && !t.instrument) void this.engine.openMic(stereo ? 2 : 1).catch(() => {});
     this.setStatus(`${t.name}: ${stereo ? 'Stereo-Spur, Pan wirkt als Balance' : 'Mono-Spur, Stereo-Clips werden zusammengemischt'}`);
     this.changed(true);
   }

@@ -2,6 +2,7 @@
 //! Die Oberfläche spricht die Engine über die Befehle unten an (src/audio/native/ im Web-Code).
 
 mod audio;
+mod midi;
 mod plugins;
 
 use std::path::PathBuf;
@@ -253,6 +254,8 @@ pub fn run() {
             engine_plugin_editor,
             engine_render,
             engine_render_progress,
+            midi::midi_ports,
+            midi::midi_open,
         ])
         // Hauptfenster zu: auch das Mastering-Fenster schließen und die App beenden
         .on_window_event(|window, event| {

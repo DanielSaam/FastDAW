@@ -120,7 +120,7 @@ export class RecView {
     this.trackBtn.textContent = armed ? `${armed.name} ▾` : 'Spur wählen ▾';
     this.trackBtn.classList.toggle('rv-none', !armed);
     this.el.style.setProperty('--c', armed?.color ?? '#888');
-    this.input.innerHTML = `<span>IN</span> ${armed?.stereo ? 'MIC 1-2' : 'MIC 1'}${armed ? monitorTag(engine.monitorMode) : ''}`;
+    this.input.innerHTML = `<span>IN</span> ${armed?.instrument ? 'MIDI' : armed?.stereo ? 'MIC 1-2' : 'MIC 1'}${armed && !armed.instrument ? monitorTag(engine.monitorMode) : ''}`;
     this.vu.setStereo(!!armed?.stereo);
     this.leds.setStereo(!!armed?.stereo);
     this.opts.loop.classList.toggle('on', project.loopOn && project.loop !== null);
