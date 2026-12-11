@@ -66,6 +66,9 @@ export class NativeEngine extends AudioEngine {
   private lastMaster = '';
   /** Pegelreduktion der Rack-Module aus der letzten Abfrage, Schlüssel "Spur-ID/Modul-ID" */
   private fxReductions: Record<string, number> = {};
+  private pluginErrors: Record<string, string> = {};
+  /** Zuletzt abgeholte Plugin-Zustände ("Rack-ID/Modul-ID" → Base64), überleben Rückgängig */
+  private pluginStates = new Map<string, string>();
   private spec: MixSpec | null = null;
   private syncQueued = false;
 
@@ -491,6 +494,8 @@ export class NativeEngine extends AudioEngine {
     }
     this.reductions = new Map(Object.entries(r.gr));
     this.fxReductions = r.fx;
+    this.pluginErrors = r.pluginErrors ?? {};
+    if (r.pluginsDirty) this.onPluginsDirty?.();
     set(this.masterFake, r.master);
     // GR-Zeiger des Bus-Kompressors und LED des Limiters in der Master-Sektion
     const m = this.project_?.master;
@@ -530,6 +535,39 @@ export class NativeEngine extends AudioEngine {
   override gainReduction(trackId: string): number {
     const t = this.project_?.tracks.find((x) => x.id === trackId);
     return t?.comp.on ? (this.reductions.get(trackId) ?? 0) : 0;
+  }
+
+  override pluginError(host: string, unitId: string): string | undefined {
+    return this.pluginErrors[`${host}/${unitId}`];
+  }
+
+  override get hostsPlugins(): boolean {
+    return true;
+  }
+
+  /**
+   * Zustände verstellter Plugins abholen und in die Module schreiben. Der Zwischenspeicher sorgt
+   * dafür, dass ein Rückgängig (älterer Projektstand) keinen alten Zustand speichert.
+   */
+  override async flushPluginStates(p: Project): Promise<void> {
+    const racks: [string, FxUnit[]][] = [...p.tracks.map((t) => [t.id, t.fx] as [string, FxUnit[]]), ...p.returns.map((r, i) => [`aux:${i}`, r.fx] as [string, FxUnit[]]), ['master', p.master.fx]];
+    if (!racks.some(([, fx]) => fx.some((u) => u.plugin))) return;
+    try {
+      for (const [k, v] of Object.entries(await this.queue(() => native.pluginStates(false)))) this.pluginStates.set(k, v);
+    } catch (e) {
+      console.warn('Plugin-Zustände nicht abgeholt', e);
+    }
+    for (const [host, fx] of racks) {
+      for (const u of fx) {
+        const s = u.plugin && this.pluginStates.get(`${host}/${u.id}`);
+        if (s) u.plugin!.state = s;
+      }
+    }
+  }
+
+  /** Oberfläche eines Plugins öffnen */
+  openPluginEditor(host: string, unitId: string, title: string): Promise<void> {
+    return native.pluginEditor(`${host}/${unitId}`, title);
   }
 
   /** Pegelreduktion eines Rack-Moduls (dB), auch auf Returns ("aux:0") und Master ("master") */

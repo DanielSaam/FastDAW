@@ -1,7 +1,7 @@
 // Mix-Fenster: Kanalzüge im Look einer analogen Studiokonsole.
 import type { App } from '../app';
 import { AUX_COLORS, AUX_COUNT, AUX_LETTERS, type AuxReturn, SEND_MIN, formatSend, returnActive, sendFromNorm, sendToNorm } from '../auxsend';
-import { activeUnits, fxDef } from '../fx/registry';
+import { activeUnits, unitShort } from '../fx/registry';
 import { type Track, outputOf, shownTracks, soloActive, soloed } from '../model';
 import { startReorder } from './reorder';
 import { groupMenu } from './groups';
@@ -802,7 +802,7 @@ export class MixWindow {
     s.key = key;
     // Die Lampe brennt, wenn der Return gerade Signal bekommt und rechnet
     s.module.querySelector('.led')!.classList.toggle('on', active && activeUnits(r.fx) > 0);
-    s.module.querySelector('span')!.textContent = r.fx.length ? r.fx.map((u) => fxDef(u.type)?.short ?? u.type).join(' › ') : 'LEER';
+    s.module.querySelector('span')!.textContent = r.fx.length ? r.fx.map(unitShort).join(' › ') : 'LEER';
     s.module.classList.toggle('ret-out', activeUnits(r.fx) === 0);
   }
 

@@ -82,6 +82,22 @@ Limiter sind bitgleich mit dem Browser (`scripts/master-fixture.ts`). Der WAV-Ex
 
 ![Desktop-App unter Linux: Aufnahme mit Metronom über JACK](docs/desktop-record-linux.png)
 
+**Fremde Plugins (VST3 und CLAP):** Im FX-Rack gibt es in der Desktop-App eine vierte Spalte *PLUGINS*. Die App
+sucht in den Standard-Ordnern (Windows: `C:\Program Files\Common Files\VST3` und `…\CLAP`, dazu
+`%LOCALAPPDATA%\Programs\Common\…`; Linux: `~/.vst3`, `/usr/lib/vst3`, `~/.clap`, `/usr/lib/clap`, `CLAP_PATH`).
+Jede Plugin-Datei wird dabei in einem eigenen Prozess geöffnet (die App startet sich selbst mit `--scan-plugin`),
+ein abstürzendes Plugin reißt also nichts mit; das Ergebnis liegt in `plugins.json` im Einstellungs-Ordner, *NEU SUCHEN*
+öffnet nur neue oder geänderte Dateien. Plugins gehen auf Spuren, AUX-Returns und den Master, ihr Editor öffnet in einem
+eigenen Fenster (Windows: HWND, Linux: X11). Der Zustand des Plugins wird mit dem Projekt gespeichert (Base64 in
+`FxUnit.plugin.state`), ihre Laufzeit geht in den Laufzeitausgleich ein. Im Browser bleibt ein Plugin-Modul samt Zustand
+im Projekt, ist dort aber überbrückt. Fehlt ein Plugin auf dem Rechner, zeigt das Modul *LÄDT NICHT* und reicht das Signal
+durch. Code: `src-tauri/src/plugins/` (`vst3.rs`, `clap.rs`, `scan.rs`, `editor.rs`). Test mit echten Plugins
+(`apt install lsp-plugins-vst3 lsp-plugins-clap dragonfly-reverb`):
+`cargo test --manifest-path src-tauri/Cargo.toml --lib -- --ignored real_plugins`.
+Noch nicht: der WAV-Export rechnet über Web Audio und lässt Plugins deshalb weg.
+
+![Desktop-App unter Linux: VST3-Hall und CLAP-Kompressor im FX-Rack, Editor im eigenen Fenster](docs/desktop-plugins-linux.png)
+
 **Installer:** Bei jedem GitHub-Release baut `.github/workflows/desktop.yml` `.msi`/`.exe` (Windows) und
 `.deb`/`.AppImage` (Linux) und hängt sie an das Release. Pull Requests, die Desktop-Teile ändern, legen die
 Installer als Artefakt am Workflow-Lauf ab.

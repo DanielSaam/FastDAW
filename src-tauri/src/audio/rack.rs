@@ -23,6 +23,7 @@ use super::color::Delay;
 use super::conv::Convolver;
 use super::fxdsp::{FxDsp, FxKind, FxParams};
 use super::mix::MAX_BLOCK;
+use crate::plugins::{Plugin, PluginRef};
 
 /// Zeitkonstante der IN-Umschaltung (s), wie in fxrack.ts
 const SLOT_TAU: f64 = 0.015;
@@ -40,6 +41,12 @@ pub struct FxUnitSpec {
     pub on: bool,
     #[serde(default)]
     pub params: HashMap<String, f64>,
+    /// Fremdes Plugin (type "plugin"): welches, und sein gespeicherter Zustand
+    #[serde(default)]
+    pub plugin: Option<PluginRef>,
+    /// Laufende Instanz, von der Engine angehängt (PluginHost::attach)
+    #[serde(skip)]
+    pub plug: Option<Arc<Plugin>>,
 }
 
 impl FxUnitSpec {
@@ -54,6 +61,9 @@ impl FxUnitSpec {
 
     /// Laufzeit in Samples, auch wenn das Modul aus ist (der trockene Weg wartet genauso lange)
     pub fn latency(&self) -> usize {
+        if let Some(p) = &self.plug {
+            return p.latency();
+        }
         FxKind::parse(&self.kind).map_or(0, |k| k.latency())
     }
 }
@@ -101,9 +111,52 @@ impl SlotMeter {
     }
 }
 
+/// Rechnendes Teil eines Platzes: eigene DSP oder fremdes Plugin
+enum Unit<'a> {
+    Fx(&'a mut FxDsp),
+    Plug(&'a Plugin),
+}
+
+impl Unit<'_> {
+    /// Macht aus Mono Stereo (Plugins rechnen immer stereo)
+    fn widens(&self) -> bool {
+        match self {
+            Unit::Fx(d) => d.kind().widens(),
+            Unit::Plug(_) => true,
+        }
+    }
+
+    fn process(&mut self, l: &mut [f32], r: Option<&mut [f32]>, n: usize) -> f64 {
+        match self {
+            Unit::Fx(d) => d.process(l, r, n),
+            Unit::Plug(p) => {
+                if let Some(r) = r {
+                    p.process(l, r, n);
+                }
+                0.0
+            }
+        }
+    }
+
+    fn reset(&mut self) {
+        if let Unit::Fx(d) = self {
+            d.reset();
+        }
+    }
+
+    /// Überbrücktes Plugin rechnet weiter auf Stille
+    fn idle(&self, n: usize) {
+        if let Unit::Plug(p) = self {
+            p.idle(n);
+        }
+    }
+}
+
 struct Slot {
     key: u64,
     dsp: Option<Box<FxDsp>>,
+    /// Fremdes Plugin statt eigener DSP
+    plug: Option<Arc<Plugin>>,
     params: Option<FxParams>,
     /// Trockener Weg eines Moduls mit Laufzeit: wartet genauso lange wie der Effekt
     align: Option<Box<Delay>>,
@@ -144,12 +197,14 @@ impl Rack {
                     d.reset();
                     d
                 });
+                let plug = if dsp.is_none() { u.plug.clone() } else { None };
                 Slot {
                     key,
                     on: u.on,
                     wet: if u.on { 1.0 } else { 0.0 },
-                    active: u.on && dsp.is_some(),
+                    active: u.on && (dsp.is_some() || plug.is_some()),
                     dsp,
+                    plug,
                     params,
                     align: Some(u.latency()).filter(|&l| l > 0).map(|l| Box::new(Delay::new(l))),
                     meter: meters
@@ -192,7 +247,11 @@ impl Rack {
             };
             let same = match (&s.dsp, &o.dsp) {
                 (Some(a), Some(b)) => a.kind() == b.kind(),
-                (None, None) => true,
+                (None, None) => match (&s.plug, &o.plug) {
+                    (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                    (None, None) => true,
+                    _ => false,
+                },
                 _ => false,
             };
             if !same {
@@ -275,8 +334,12 @@ impl Rack {
         let k_slot = (-1.0 / (SLOT_TAU * self.sr)).exp();
         let mut wide = stereo;
         for s in &mut self.slots {
-            let Some(dsp) = &mut s.dsp else { continue };
-            if !wide && dsp.kind().widens() && (s.on || s.active) {
+            let mut dsp = match (&mut s.dsp, &s.plug) {
+                (Some(d), _) => Unit::Fx(d),
+                (None, Some(p)) => Unit::Plug(p),
+                _ => continue,
+            };
+            if !wide && dsp.widens() && (s.on || s.active) {
                 r[..n].copy_from_slice(&l[..n]);
                 wide = true;
             }
@@ -296,11 +359,13 @@ impl Rack {
                     if let Some(r) = &mut r {
                         r[..n].copy_from_slice(&dr[..n]);
                     }
+                    dsp.idle(n);
                     continue;
                 }
             }
             if !s.active {
                 if !s.on {
+                    dsp.idle(n);
                     continue;
                 }
                 s.active = true;
@@ -341,6 +406,15 @@ impl Rack {
         }
         self.rewire(l, if wide { Some(r) } else { None }, n);
         wide
+    }
+
+    /// Spur ruht: Plugins bekommen trotzdem Stille (sie übernehmen so Regler aus ihrem Editor)
+    pub fn idle(&mut self, n: usize) {
+        for s in &self.slots {
+            if let Some(p) = &s.plug {
+                p.idle(n);
+            }
+        }
     }
 
     /// Ausgeklungen: alle Module vergessen ihren Zustand (keine alte Fahne beim nächsten Start)
@@ -418,6 +492,8 @@ mod tests {
             kind: kind.into(),
             on,
             params: params.iter().map(|(k, v)| (k.to_string(), *v)).collect(),
+            plugin: None,
+            plug: None,
         }
     }
 

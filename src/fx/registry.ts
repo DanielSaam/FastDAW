@@ -2,7 +2,7 @@
 //
 // Neuer Effekt: Datei mit einer FxDef anlegen (siehe tape.ts) und hier in FX_REGISTRY eintragen.
 // Die Reihenfolge hier ist die Reihenfolge in der Auswahlliste.
-import type { FxCategory, FxDef, FxParamDef, FxUnit } from './types';
+import type { FxCategory, FxDef, FxParamDef, FxUnit, PluginRef } from './types';
 import { TAPE } from './tape';
 import { TUBE } from './tube';
 import { PROGEQ } from './progeq';
@@ -14,10 +14,11 @@ import { DEESSER } from './deesser';
 import { CHORUS } from './chorus';
 import { GATE } from './gate';
 import { TUNE } from './tune';
+import { PLUGIN } from './plugin';
 
-export type { FxCategory, FxDef, FxParamDef, FxUnit } from './types';
+export type { FxCategory, FxDef, FxParamDef, FxUnit, PluginRef } from './types';
 
-export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, TAPE, TUBE, PROGEQ, TUNE, CHORUS, REVERB, ECHO];
+export const FX_REGISTRY: readonly FxDef[] = [OPTO, FET, DEESSER, GATE, TAPE, TUBE, PROGEQ, TUNE, CHORUS, REVERB, ECHO, PLUGIN];
 
 /** Spalten der Auswahlliste, in dieser Reihenfolge */
 export const FX_CATEGORIES: readonly { id: FxCategory; label: string }[] = [
@@ -53,6 +54,29 @@ export function createUnit(type: string, params: Record<string, number> = {}): F
   return { id: uid(), type, on: true, params: { ...defaultParams(def), ...params } };
 }
 
+/** Modul für ein fremdes Plugin (VST3/CLAP), eingeschaltet, ohne Zustand (Grundstellung des Plugins) */
+export function createPluginUnit(ref: Omit<PluginRef, 'state'>): FxUnit {
+  const { format, path, id, name, vendor } = ref;
+  return { id: uid(), type: 'plugin', on: true, params: {}, plugin: { format, path, id, name, vendor } };
+}
+
+/** Kurzname eines Moduls für Listen (Plugins: ihr eigener Name) */
+export function unitShort(u: FxUnit): string {
+  if (u.type === 'plugin') return u.plugin?.name ?? 'PLUGIN';
+  return fxDef(u.type)?.short ?? u.type;
+}
+
+/** Gespeicherten Plugin-Verweis prüfen; null, wenn unbrauchbar */
+function normalizePlugin(raw: unknown): PluginRef | null {
+  const x = (raw ?? {}) as Partial<PluginRef>;
+  if (x.format !== 'vst3' && x.format !== 'clap') return null;
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  if (!str(x.path) || !str(x.id)) return null;
+  const ref: PluginRef = { format: x.format, path: str(x.path), id: str(x.id), name: str(x.name) || 'Plugin', vendor: str(x.vendor) };
+  if (typeof x.state === 'string' && x.state) ref.state = x.state;
+  return ref;
+}
+
 /** Wert auf gültigen Bereich und Raster bringen */
 export function clampParam(p: FxParamDef, v: number): number {
   let x = Math.min(p.max, Math.max(p.min, v));
@@ -83,7 +107,11 @@ export function normalizeRack(raw: unknown): FxUnit[] {
       const v = saved[p.id];
       params[p.id] = clampParam(p, typeof v === 'number' && Number.isFinite(v) ? v : p.def);
     }
-    out.push({ id, type: def.type, on: x.on !== false, params });
+    if (def.type === 'plugin') {
+      const plugin = normalizePlugin(x.plugin);
+      if (!plugin) continue;
+      out.push({ id, type: def.type, on: x.on !== false, params, plugin });
+    } else out.push({ id, type: def.type, on: x.on !== false, params });
     if (out.length >= MAX_FX) break;
   }
   return out;

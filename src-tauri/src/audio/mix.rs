@@ -408,6 +408,7 @@ impl Mix {
             if silent || (!feeding && t.ring == 0) {
                 if let Some(r) = &mut t.rack {
                     r.settle();
+                    r.idle(n);
                 }
                 t.params.meter.l.add(&[0.0]);
                 if t.stereo {
@@ -706,6 +707,8 @@ mod tests {
                 .iter()
                 .map(|(k, v)| (k.to_string(), *v))
                 .collect(),
+            plugin: None,
+            plug: None,
         };
         let rack = Box::new(Rack::new(&[echo], 48_000.0, &mut HashMap::new()));
         let p = Arc::new(TrackParams::new(1.0, 0.0, 1));
@@ -901,6 +904,8 @@ mod tests {
             kind: "tube".into(),
             on: false,
             params: [("mix".to_string(), 0.0)].into_iter().collect(),
+            plugin: None,
+            plug: None,
         };
         let lat = rack_latency(std::slice::from_ref(&tube));
         assert_eq!(lat, 192);

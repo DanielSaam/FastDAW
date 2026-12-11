@@ -400,6 +400,26 @@ export class AudioEngine {
    * Pegelreduktion (dB) eines Dynamik-Moduls im FX-Rack. host = Spur-ID, 'master' oder 'aux:<i>'
    * (wie FxPanel.open).
    */
+  /** Warum ein Plugin-Modul nicht lädt (nur Desktop-App); undefined = alles gut */
+  pluginError(host: string, unitId: string): string | undefined {
+    void host;
+    void unitId;
+    return undefined;
+  }
+
+  /** Gerechnet werden Plugins nur in der Desktop-App */
+  get hostsPlugins(): boolean {
+    return false;
+  }
+
+  /** Vor dem Speichern: aktuelle Zustände der Plugins ins Projekt schreiben (nur Desktop-App) */
+  async flushPluginStates(p: Project): Promise<void> {
+    void p;
+  }
+
+  /** Ein Plugin wurde in seinem Editor verstellt (Speichern anstoßen) */
+  onPluginsDirty: (() => void) | null = null;
+
   fxReduction(host: string, unitId: string): number {
     let rack: FxRack | undefined;
     if (host === 'master') rack = this.bus.rack;

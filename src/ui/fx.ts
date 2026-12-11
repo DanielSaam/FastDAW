@@ -9,6 +9,7 @@ import {
   FX_CATEGORIES,
   MAX_FX,
   activeUnits,
+  createPluginUnit,
   createUnit,
   defaultParams,
   formatParam,
@@ -17,7 +18,10 @@ import {
   moveUnit,
   paramFromNorm,
   paramToNorm,
+  unitShort,
 } from '../fx/registry';
+import { type PluginEntry, type PluginScan, native } from '../audio/native/bridge';
+import type { NativeEngine } from '../audio/native/engine';
 import type { FxDef, FxParamDef, FxUnit } from '../fx/types';
 import { decodeTune, noteName } from '../audio/tunedsp';
 import { GrMeter } from './comp';
@@ -74,7 +78,7 @@ export class FxModule {
     this.key = key;
     this.led.classList.toggle('on', on > 0);
     this.count.textContent = rack.length ? String(rack.length) : '';
-    this.el.title = rack.length ? rack.map((u) => fxDef(u.type)?.short ?? u.type).join(' › ') : 'FX-Rack leer';
+    this.el.title = rack.length ? rack.map(unitShort).join(' › ') : 'FX-Rack leer';
   }
 }
 
@@ -108,6 +112,10 @@ class UnitView {
       move: (dir: number) => void;
       remove: () => void;
       reset: () => void;
+      /** Nur Plugins: Oberfläche öffnen; undefined = geht hier nicht (Browser) */
+      openEditor?: () => void;
+      /** Nur Plugins: warum es nicht lädt */
+      pluginError?: () => string | undefined;
     },
   ) {
     this.el = document.createElement('div');
@@ -126,6 +134,10 @@ class UnitView {
         <button class="fx-foot-btn" data-act="right" aria-label="Nach rechts">▶</button>
       </div>${screw()}${screw()}`;
     this.el.querySelector('.fx-unit-name')!.textContent = def.name;
+    if (def.type === 'plugin') {
+      this.pluginError = actions.pluginError;
+      this.buildPlugin(unit, actions.openEditor);
+    }
     this.inBtn = this.el.querySelector('.fx-in')!;
     this.inBtn.onclick = () => actions.edit((u) => (u.on = !u.on), true);
     this.el.querySelector('.fx-unit-foot')!.addEventListener('click', (e) => {
@@ -190,6 +202,46 @@ class UnitView {
       this.el.querySelector('.fx-unit-foot')!.before(this.reels);
     }
     this.update(unit, 0, 1);
+  }
+
+  private pluginError?: () => string | undefined;
+  private plugNote: HTMLElement | null = null;
+  private plugErr: string | undefined = undefined;
+
+  /** Frontplatte eines fremden Plugins: Name, Hersteller, Format und die Taste zum Editor */
+  private buildPlugin(u: FxUnit, open?: () => void): void {
+    this.el.classList.add('fx-plugin');
+    const ref = u.plugin;
+    this.el.querySelector('.fx-unit-name')!.textContent = ref?.format === 'clap' ? 'CLAP' : 'VST3';
+    const face = document.createElement('div');
+    face.className = 'fx-plug';
+    face.innerHTML = `<div class="fx-plug-name"></div><div class="fx-plug-vendor"></div>
+      <button class="hw-btn fx-plug-open"><span>EDITOR</span></button>
+      <div class="fx-plug-note"></div>`;
+    face.querySelector('.fx-plug-name')!.textContent = ref?.name ?? 'Plugin';
+    face.querySelector('.fx-plug-vendor')!.textContent = ref?.vendor ?? '';
+    const btn = face.querySelector<HTMLButtonElement>('.fx-plug-open')!;
+    this.plugNote = face.querySelector('.fx-plug-note');
+    if (open) btn.onclick = open;
+    else {
+      // Browser: Plugin bleibt drin (mit Zustand), klingt aber nicht
+      btn.disabled = true;
+      this.plugNote!.textContent = 'NUR IN DER DESKTOP-APP · ÜBERBRÜCKT';
+      this.el.classList.add('fx-plug-off');
+    }
+    this.el.querySelector('.fx-ctrls')!.append(face);
+    this.el.querySelector<HTMLButtonElement>('[data-act="reset"]')!.hidden = true;
+  }
+
+  /** Meldung der Engine, wenn das Plugin nicht lädt (kommt nach dem Einsetzen, daher laufend) */
+  refreshPlugin(): void {
+    if (!this.pluginError) return;
+    const err = this.pluginError();
+    if (err === this.plugErr) return;
+    this.plugErr = err;
+    this.plugNote!.textContent = err ? `LÄDT NICHT: ${err}` : '';
+    this.plugNote!.title = err ?? '';
+    this.el.classList.toggle('fx-plug-off', !!err);
   }
 
   private buildMeter(kind: 'vu' | 'leds' | 'gate' | 'tune'): HTMLElement {
@@ -291,6 +343,7 @@ class UnitView {
     this.reels?.style.setProperty('--spin', `${2.4 / Math.pow(2, Math.round(u.params.speed ?? 1))}s`);
     // Modulations-Lampe pulsiert im Takt von RATE
     this.lfo?.style.setProperty('--lfo', `${1 / Math.max(0.05, u.params.rate ?? 1)}s`);
+    this.refreshPlugin();
     this.el.querySelector<HTMLButtonElement>('[data-act="left"]')!.disabled = index === 0;
     this.el.querySelector<HTMLButtonElement>('[data-act="right"]')!.disabled = index === count - 1;
   }
@@ -373,6 +426,7 @@ export class FxPanel {
       }
       list.append(col);
     }
+    if (this.app.engine.hostsPlugins) list.append(this.buildPluginColumn());
     this.el.querySelector<HTMLButtonElement>('.fx-picker-cancel')!.onclick = () => this.showPicker(false);
     this.picker.addEventListener('pointerdown', (e) => {
       if (e.target === this.picker) this.showPicker(false);
@@ -381,6 +435,99 @@ export class FxPanel {
 
   get isOpen(): boolean {
     return this.trackId !== null;
+  }
+
+  // ---------- Fremde Plugins (Desktop-App) ----------
+
+  private plugList: HTMLElement | null = null;
+  private plugStatus: HTMLElement | null = null;
+  private plugSearch: HTMLInputElement | null = null;
+  private plugScan: PluginScan | null = null;
+  private plugBusy = false;
+
+  /** Spalte mit den gefundenen VST3/CLAP-Plugins: Suchfeld, Liste nach Hersteller, NEU SUCHEN */
+  private buildPluginColumn(): HTMLElement {
+    const col = document.createElement('div');
+    col.className = 'fx-picker-col fx-picker-plugins';
+    col.innerHTML = `<div class="fx-picker-cat">PLUGINS · VST3 & CLAP</div>
+      <input class="fx-plug-search" type="search" placeholder="Suchen …" aria-label="Plugins durchsuchen">
+      <div class="fx-plug-list"></div>
+      <div class="fx-plug-foot"><span class="fx-plug-status"></span><button class="hw-btn fx-plug-rescan"><span>NEU SUCHEN</span></button></div>`;
+    this.plugList = col.querySelector('.fx-plug-list');
+    this.plugStatus = col.querySelector('.fx-plug-status');
+    this.plugSearch = col.querySelector('.fx-plug-search');
+    this.plugSearch!.oninput = () => this.renderPlugins();
+    col.querySelector<HTMLButtonElement>('.fx-plug-rescan')!.onclick = () => void this.loadPlugins(true);
+    return col;
+  }
+
+  private async loadPlugins(rescan: boolean): Promise<void> {
+    if (this.plugBusy) return;
+    this.plugBusy = true;
+    this.plugStatus!.textContent = rescan || !this.plugScan ? 'Suche Plugins …' : '';
+    try {
+      this.plugScan = await native.plugins(rescan);
+      const n = this.plugScan.plugins.length;
+      const bad = this.plugScan.failed.length;
+      this.plugStatus!.textContent = `${n} Plugin${n === 1 ? '' : 's'}${bad ? ` · ${bad} ließen sich nicht öffnen` : ''}`;
+      this.plugStatus!.title = this.plugScan.failed.map((f) => `${f.path}: ${f.error}`).join('\n') || this.plugScan.dirs.join('\n');
+    } catch (e) {
+      this.plugStatus!.textContent = `Suche fehlgeschlagen: ${e}`;
+    }
+    this.plugBusy = false;
+    this.renderPlugins();
+  }
+
+  private renderPlugins(): void {
+    const list = this.plugList;
+    if (!list) return;
+    list.innerHTML = '';
+    const all = this.plugScan?.plugins ?? [];
+    const q = (this.plugSearch?.value ?? '').trim().toLowerCase();
+    const shown = all.filter((p) => !q || `${p.name} ${p.vendor} ${p.category}`.toLowerCase().includes(q));
+    if (!shown.length) {
+      const empty = document.createElement('div');
+      empty.className = 'fx-plug-empty';
+      empty.textContent = this.plugBusy ? '' : all.length ? 'Nichts gefunden.' : 'Keine Plugins gefunden. VST3 gehört nach „Common Files\\VST3“, CLAP nach „Common Files\\CLAP“.';
+      list.append(empty);
+      return;
+    }
+    let vendor = '';
+    for (const p of shown) {
+      if (p.vendor !== vendor) {
+        vendor = p.vendor;
+        const h = document.createElement('div');
+        h.className = 'fx-plug-vhead';
+        h.textContent = vendor || 'Unbekannt';
+        list.append(h);
+      }
+      const b = document.createElement('button');
+      b.className = 'fx-plug-item';
+      b.innerHTML = '<b></b><small></small>';
+      b.querySelector('b')!.textContent = p.name;
+      b.querySelector('small')!.textContent = [p.format.toUpperCase(), p.category].filter(Boolean).join(' · ');
+      b.onclick = () => this.insertPlugin(p);
+      list.append(b);
+    }
+  }
+
+  private insertPlugin(p: PluginEntry): void {
+    const t = this.track();
+    this.showPicker(false);
+    if (!t || t.fx.length >= MAX_FX) return;
+    const u = createPluginUnit(p);
+    t.fx.push(u);
+    this.app.changed(true);
+    // Gleich die Oberfläche zeigen, wie man es von anderen DAWs kennt
+    setTimeout(() => this.openEditor(t.id, u.id), 300);
+  }
+
+  private openEditor(host: string, unitId: string): void {
+    const t = this.track();
+    const u = t?.fx.find((x) => x.id === unitId);
+    if (!t || !u?.plugin) return;
+    const engine = this.app.engine as NativeEngine;
+    engine.openPluginEditor(host, unitId, `${u.plugin.name} · ${t.name}`).catch((e) => this.app.setStatus(`${u.plugin!.name}: ${e}`));
   }
 
   open(trackId: string): void {
@@ -432,6 +579,7 @@ export class FxPanel {
 
   private showPicker(on: boolean): void {
     this.picker.classList.toggle('hidden', !on);
+    if (on && this.plugList && !this.plugScan) void this.loadPlugins(false);
     const t = on ? this.track() : undefined;
     if (t) this.picker.querySelector('.fx-picker-where')!.textContent = `${t.name} · PLATZ ${t.fx.length + 1} VON ${MAX_FX}`;
   }
@@ -459,10 +607,12 @@ export class FxPanel {
         const t = this.track();
         if (t && moveUnit(t.fx, id, dir)) this.app.changed(true);
       },
+      openEditor: this.app.engine.hostsPlugins ? () => this.trackId && this.openEditor(this.trackId, id) : undefined,
+      pluginError: () => (this.trackId ? this.app.engine.pluginError(this.trackId, id) : undefined),
       reset: () => {
         const u = find();
         const def = u && fxDef(u.type);
-        if (!u || !def) return;
+        if (!u || !def || u.plugin) return;
         u.params = defaultParams(def);
         this.app.changed();
       },
@@ -470,7 +620,7 @@ export class FxPanel {
         const t = this.track();
         const u = find();
         if (!t || !u) return;
-        const name = fxDef(u.type)?.name ?? u.type;
+        const name = u.plugin ? u.plugin.name : (fxDef(u.type)?.name ?? u.type);
         if (!(await confirmDialog(`${name} entfernen?`, 'Das Modul und seine Einstellungen werden aus dem Rack genommen.', { ok: 'Entfernen', danger: true }))) return;
         const i = t.fx.findIndex((x) => x.id === id);
         if (i < 0) return;
@@ -509,6 +659,7 @@ export class FxPanel {
     if (!this.trackId) return;
     for (const v of this.views.values()) {
       if (v.hasMeter) v.meter(this.app.engine.fxReduction(this.trackId, v.unit.id), dt);
+      v.refreshPlugin();
     }
   }
 

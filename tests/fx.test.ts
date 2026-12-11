@@ -4,6 +4,7 @@ import {
   MAX_FX,
   activeUnits,
   clampParam,
+  createPluginUnit,
   createUnit,
   formatParam,
   fxDef,
@@ -11,6 +12,7 @@ import {
   normalizeRack,
   paramFromNorm,
   paramToNorm,
+  unitShort,
 } from '../src/fx/registry';
 import { CURVE_POINTS, HEADROOM, makeCurve, tapeShape, tubeShape } from '../src/fx/shaper';
 import { TAPE_SPEEDS } from '../src/fx/tape';
@@ -20,7 +22,8 @@ describe('FX-Auswahl nach Kategorien', () => {
   it('jeder Effekt steht in genau einer Spalte, keine Spalte ist leer', async () => {
     const { FX_CATEGORIES, fxByCategory } = await import('../src/fx/registry');
     const listed = FX_CATEGORIES.flatMap((c) => fxByCategory(c.id).map((d) => d.type));
-    expect(listed.sort()).toEqual(FX_REGISTRY.map((d) => d.type).sort());
+    // Fremde Plugins haben eine eigene Spalte (nur in der Desktop-App, aus der Plugin-Suche)
+    expect(listed.sort()).toEqual(FX_REGISTRY.filter((d) => d.category !== 'plugin').map((d) => d.type).sort());
     for (const c of FX_CATEGORIES) expect(fxByCategory(c.id).length).toBeGreaterThan(0);
   });
 });
@@ -101,6 +104,23 @@ describe('Rack einer Spur', () => {
     expect(rack[1].on).toBe(true);
     expect(normalizeRack(undefined)).toEqual([]);
     expect(normalizeRack('kaputt')).toEqual([]);
+  });
+
+  it('Plugin-Module: Verweis und Zustand bleiben erhalten, kaputte fallen weg', () => {
+    const ref = { format: 'vst3' as const, path: 'C:/VST3/Comp.vst3', id: '0123456789ABCDEF0123456789ABCDEF', name: 'Comp', vendor: 'ACME' };
+    const u = createPluginUnit(ref);
+    expect(u).toMatchObject({ type: 'plugin', on: true, params: {}, plugin: ref });
+    expect(unitShort(u)).toBe('Comp');
+    const rack = normalizeRack([
+      { ...u, plugin: { ...ref, state: 'QUJD' } },
+      { id: 'x', type: 'plugin', on: true, params: {}, plugin: { format: 'au', path: 'a', id: 'b' } },
+      { id: 'y', type: 'plugin', on: true, params: {} },
+      { id: 'z', type: 'plugin', on: false, params: {}, plugin: { format: 'clap', path: '/clap/a.clap', id: 'com.a' } },
+    ]);
+    expect(rack).toHaveLength(2);
+    expect(rack[0].plugin).toEqual({ ...ref, state: 'QUJD' });
+    expect(rack[1]).toMatchObject({ on: false, plugin: { format: 'clap', name: 'Plugin', vendor: '' } });
+    expect(rack[1].plugin!.state).toBeUndefined();
   });
 
   it('höchstens MAX_FX Module', () => {
