@@ -1083,9 +1083,16 @@ export class AudioEngine {
       this.monitorCh = ch;
     }
     const live = !!gate && !!ch && this.monitorLive();
+    // Nur bei Wechsel planen: läuft während der Aufnahme alle 25 ms, jeder Aufruf hängte sonst zwei
+    // weitere Ereignisse an die Automationsliste der Parameter
+    if (gate === this.monitorSet.gate && ch === this.monitorSet.ch && live === this.monitorSet.live) return;
+    this.monitorSet = { gate, ch, live };
     gate?.gain.setTargetAtTime(live ? 1 : 0, now, 0.005);
     ch?.play.gain.setTargetAtTime(live ? 0 : 1, now, 0.005);
   }
+
+  /** Zuletzt geplanter Mithör-Zustand (syncMonitor) */
+  private monitorSet: { gate: GainNode | null; ch: Channel | null; live: boolean } = { gate: null, ch: null, live: false };
 
   // ---------- Aufnahme ----------
 

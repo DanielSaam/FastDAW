@@ -55,6 +55,9 @@ function trimTail(buf: AudioBuffer, keep: number): AudioBuffer {
 
 /** Wie oft die Engine abgefragt wird (ms): Position, Meter, Aussetzer */
 const POLL_MS = 16;
+/** In Ruhe (nichts läuft, kein Eingang, kein Signal, keine Bedienung seit IDLE_AFTER_MS) seltener */
+const IDLE_POLL_MS = 200;
+const IDLE_AFTER_MS = 3000;
 /** Wie oft der Gerätezustand (Latenz, Blockgröße) aktualisiert wird (ms) */
 const STATUS_MS = 1000;
 /** Eigener Latenz-Feinabgleich in ms (localStorage), zusätzlich zur vom Treiber gemeldeten Latenz */
@@ -295,6 +298,7 @@ export class NativeEngine extends AudioEngine {
   override sync(p: Project): void {
     super.sync(p);
     this.project_ = p;
+    this.wakePoll();
     // Viele Änderungen in einem Zug (Fader ziehen) zu einem Auftrag bündeln
     if (this.syncQueued) return;
     this.syncQueued = true;
@@ -398,6 +402,7 @@ export class NativeEngine extends AudioEngine {
     if (!this.scopeOn) {
       this.scopeOn = true;
       void native.scope(true).catch(() => {});
+      this.wakePoll();
     }
     this.scopeAsked = performance.now();
     const ring = this.scopeRing;
@@ -434,6 +439,7 @@ export class NativeEngine extends AudioEngine {
     this.pollAt = performance.now();
     this.lastPos = -Infinity;
     this.dropouts.start();
+    this.wakePoll();
     void this.pushMix();
     const metro = native.metronome.bind(null, p.metronome, p.bpm, p.beatsPerBar, record?.countInUntil ?? null);
     return this.queue(async () => {
@@ -476,6 +482,7 @@ export class NativeEngine extends AudioEngine {
   override async openMic(channels: 1 | 2 = 1): Promise<void> {
     const n = await this.queue(() => native.openMic(channels));
     this.micCount = n === 2 ? 2 : 1;
+    this.wakePoll();
   }
 
   override closeMic(): void {
@@ -711,11 +718,21 @@ export class NativeEngine extends AudioEngine {
     return this.fxReductions[`${host}/${unitId}`] ?? 0;
   }
 
+  /** Letzte Änderung oder letztes Signal (performance.now), für die Abfragerate in Ruhe */
+  private activeAt = 0;
+
   private pollLoop(): void {
     let autoAt = 0;
     const tick = async () => {
+      let wait = POLL_MS;
       try {
-        this.apply(await native.poll());
+        const r = await native.poll();
+        this.apply(r);
+        // 60 Abfragen pro Sekunde (IPC + JSON in beiden Richtungen) nur, wenn sich etwas tut
+        const t = performance.now();
+        const signal = r.master[0] > 1e-4 || r.master[2] > 1e-4;
+        if (this._nplaying || this._nrecording || this.micCount > 0 || this.scopeOn || signal) this.activeAt = t;
+        if (t - this.activeAt > IDLE_AFTER_MS) wait = IDLE_POLL_MS;
         if (this._nrecording && this.recFirst === null) this.recFirst = await native.recPosition();
         // Automation während der Wiedergabe: Pegel laufend nachführen
         const p = this.project_;
@@ -727,9 +744,29 @@ export class NativeEngine extends AudioEngine {
       } catch (e) {
         console.warn('Native Engine: Abfrage fehlgeschlagen', e);
       }
-      setTimeout(() => void tick(), POLL_MS);
+      if (wait === POLL_MS) setTimeout(() => void tick(), wait);
+      else {
+        // Ruhig: lange warten, aber bei Bedienung oder Transport sofort weiter (kickPoll)
+        const h = setTimeout(() => {
+          this.kickPoll = null;
+          void tick();
+        }, wait);
+        this.kickPoll = () => {
+          clearTimeout(h);
+          this.kickPoll = null;
+          void tick();
+        };
+      }
     };
     void tick();
+  }
+
+  /** Wartet die Abfrage gerade lange (Ruhe): sofort abfragen */
+  private kickPoll: (() => void) | null = null;
+
+  private wakePoll(): void {
+    this.activeAt = performance.now();
+    this.kickPoll?.();
   }
 
   private statusLoop(): void {

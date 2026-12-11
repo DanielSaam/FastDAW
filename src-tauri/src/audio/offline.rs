@@ -205,7 +205,10 @@ impl OfflineJob {
         let lat = self.latency();
         let total = self.frames + lat;
         let frames = self.frames;
-        let mut out = vec![0f32; frames * 2];
+        // Gleich in die Antwort schreiben (kein zweiter Puffer: 5 min Stereo wären sonst 2 × 115 MB)
+        let mut bytes = vec![0u8; 8 + frames * 8];
+        bytes[..8].copy_from_slice(&self.sr.to_le_bytes());
+        let (left, right) = bytes[8..].split_at_mut(frames * 4);
         let mut l = vec![0f32; MAX_BLOCK];
         let mut r = vec![0f32; MAX_BLOCK];
         let gr = MasterGr::default();
@@ -226,8 +229,9 @@ impl OfflineJob {
             }
             for i in 0..n {
                 if let Some(o) = (done + i).checked_sub(lat) {
-                    out[o] = bl[i];
-                    out[frames + o] = br[i];
+                    let fin = |v: f32| if v.is_finite() { v } else { 0.0 };
+                    left[o * 4..o * 4 + 4].copy_from_slice(&fin(bl[i]).to_le_bytes());
+                    right[o * 4..o * 4 + 4].copy_from_slice(&fin(br[i]).to_le_bytes());
                 }
             }
             pos += n as i64;
@@ -235,11 +239,6 @@ impl OfflineJob {
             PROGRESS.store((done as u64 * 1000 / total as u64) as u32, Ordering::Relaxed);
         }
         crate::plugins::mainthread::mark_audio(false);
-        let mut bytes = Vec::with_capacity(8 + out.len() * 4);
-        bytes.extend_from_slice(&self.sr.to_le_bytes());
-        for v in out {
-            bytes.extend_from_slice(&(if v.is_finite() { v } else { 0.0 }).to_le_bytes());
-        }
         bytes
     }
 }
