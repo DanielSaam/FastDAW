@@ -105,6 +105,8 @@ for (const [w, h] of [
 
 // Ganz kurzer erster Anschlag: der Worklet lädt noch, das Loslassen darf trotzdem nicht verloren gehen
 test('Kurz angetippte Taste klingt nicht endlos weiter', async ({ daw, page }) => {
+  page.on('console', (m) => console.log('CONSOLE', m.type(), m.text()));
+  page.on('pageerror', (e) => console.log('PAGEERR', e.message));
   await daw.ready();
   await openSheet(page, daw);
   const level = () =>
@@ -120,6 +122,10 @@ test('Kurz angetippte Taste klingt nicht endlos weiter', async ({ daw, page }) =
   const key = page.locator('.inst-keys .ik-w').nth(3);
   await key.dispatchEvent('pointerdown', { pointerId: 9, bubbles: true });
   await key.dispatchEvent('pointerup', { pointerId: 9, bubbles: true });
+  for (let i = 0; i < 6; i++) {
+    await page.waitForTimeout(500);
+    console.log('DIAG', await level(), await page.evaluate(() => { const c = window.fastdaw.engine.masterMeters[0].context as AudioContext; return `${c.state} ${c.sampleRate} ${c.currentTime.toFixed(2)}`; }));
+  }
   await expect.poll(level, { timeout: 5000 }).toBeGreaterThan(0.001);
   // STRAHL: Release und Echo/Hall sind nach ein paar Sekunden durch
   await expect.poll(level, { timeout: 12000 }).toBeLessThan(1e-4);
