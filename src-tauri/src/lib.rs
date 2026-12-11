@@ -127,8 +127,18 @@ fn engine_close_mic(app: State<'_, App>) -> Result<(), String> {
 }
 
 #[tauri::command(async)]
-fn engine_rec_start(app: State<'_, App>, from: f64, loop_start: Option<f64>, loop_end: Option<f64>) -> Result<(), String> {
-    app.engine.call(move |e| e.start_recording(from, loop_start.zip(loop_end)))?
+#[allow(clippy::too_many_arguments)]
+fn engine_rec_start(
+    app: State<'_, App>,
+    from: f64,
+    loop_start: Option<f64>,
+    loop_end: Option<f64>,
+    punch_start: Option<f64>,
+    punch_end: Option<f64>,
+) -> Result<(), String> {
+    // Ohne Ende (normale Aufnahme): Auto Input bis zum Stopp
+    let punch = punch_start.map(|a| (a, punch_end.unwrap_or(f64::INFINITY)));
+    app.engine.call(move |e| e.start_recording(from, loop_start.zip(loop_end), punch))?
 }
 
 #[tauri::command(async)]

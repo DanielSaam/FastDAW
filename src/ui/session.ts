@@ -7,6 +7,9 @@ import { BUFFER_SIZES, type BufferSize, loadBufferSize, saveBufferSize } from '.
 import { SessionBrowser, askName } from './sessions';
 import { nativeEngine } from '../audio/create';
 import { NativeAudioSection } from '../audio/native/panel';
+import { MONITOR_MODES, type MonitorMode } from '../monitoring';
+
+const MONITOR_TEXT: Record<MonitorMode, string> = { off: 'Aus', auto: 'Auto (wie Pro Tools)', input: 'Immer den Eingang' };
 
 export class SessionPanel {
   readonly el: HTMLElement;
@@ -33,6 +36,10 @@ export class SessionPanel {
         <div class="panel-row">
           <label><input type="checkbox" name="countin"> Vorzähler (1 Takt) vor Aufnahme</label>
         </div>
+        <div class="panel-row">
+          <label>Mithören <select name="monitor">${MONITOR_MODES.map((m) => `<option value="${m}">${MONITOR_TEXT[m]}</option>`).join('')}</select></label>
+        </div>
+        <p class="hint">Die scharfe Spur hört ihren Eingang durch EQ, Kompressor, FX-Rack und Sends (Alt+I). Auto: im Stillstand und beim Aufnehmen, beim Abspielen die Aufnahme. Mit Kopfhörern hören; Direct Monitoring am Interface dann zudrehen.</p>
         <div class="panel-row">
           <button class="hw-flat" data-act="import">Audio importieren…</button>
           <button class="hw-flat" data-act="bounce">Bounce to Disk (WAV)</button>
@@ -125,6 +132,8 @@ export class SessionPanel {
       this.sync();
     };
     countIn.onchange = () => ((app.project.countIn = countIn.checked), app.changed());
+    const monitor = q<HTMLSelectElement>('[name=monitor]');
+    monitor.onchange = () => app.setMonitorMode(monitor.value as MonitorMode);
     name.onchange = () => ((app.project.name = name.value.trim() || 'Session'), app.changed());
     bpm.onchange = () => {
       const n = Number(bpm.value);
@@ -248,6 +257,7 @@ export class SessionPanel {
         (drops > 0 ? ` ⚠ ${drops} Aussetzer beim letzten Abspielen: größeren Puffer wählen.` : '') +
         ' Knackt es bei vielen Spuren, den Puffer größer stellen.';
     q<HTMLInputElement>('[name=countin]').checked = p.countIn;
+    q<HTMLSelectElement>('[name=monitor]').value = this.app.engine.monitorMode;
     q<HTMLInputElement>('[name=auto]').checked = p.latencyMs === null;
     const lat = q<HTMLInputElement>('[name=latency]');
     lat.value = String(this.app.latencyMs());

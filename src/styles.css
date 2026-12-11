@@ -1154,6 +1154,33 @@ button {
   margin-right: 2px;
 }
 
+/* Mithören an der scharfen Spur: grünes Etikett im Eingangsfeld */
+.io-armed {
+  position: relative;
+  cursor: pointer;
+}
+
+.io-mon {
+  position: absolute;
+  right: 2px;
+  top: 2px;
+  bottom: 2px;
+  display: flex;
+  align-items: center;
+  font-size: 8px;
+  padding: 0 3px;
+  border-radius: 2px;
+  color: #0b1a0d;
+  background: #5fd36a;
+  box-shadow: 0 0 4px rgba(95, 211, 106, 0.6);
+  font-weight: bold;
+}
+
+/* R im Edit-Fenster: grüner Rand, wenn die scharfe Spur ihren Eingang mithört */
+.mini.rec.on.mon {
+  box-shadow: 0 0 0 2px #5fd36a;
+}
+
 /* --- VU-Meter --- */
 
 .vu {
@@ -6567,4 +6594,12 @@ body.reordering * {
   .seg-views .seg-btn {
     flex: 1;
   }
+}
+
+/* Aufnahme-Ansicht (Hochformat): Mithör-Etikett steht hinter dem Eingang */
+.rv-input .io-mon {
+  position: static;
+  display: inline-flex;
+  margin-left: 6px;
+  padding: 1px 4px;
 }

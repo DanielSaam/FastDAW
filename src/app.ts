@@ -1,4 +1,5 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
+import { type MonitorMode, toggledMode } from './monitoring';
 import type { AudioEngine } from './audio/engine';
 import { createEngine } from './audio/create';
 import { type WavBits, download, encodeWav, renderMix, renderTrack } from './audio/export';
@@ -1132,6 +1133,21 @@ export class App {
     }
     // structural: Das Edit-Fenster zeichnet die Spurköpfe (R/S/M) nur bei strukturellen Änderungen neu
     this.changed(true);
+  }
+
+  /** Mithören über den Kanalzug der scharfen Spur (gilt für dieses Gerät) */
+  setMonitorMode(mode: MonitorMode): void {
+    this.engine.monitorMode = mode;
+    const armed = this.project.tracks.find((t) => t.armed);
+    const where = armed ? ` auf ${armed.name}` : ': erst eine Spur scharf schalten';
+    if (mode === 'off') this.setStatus('Mithören aus');
+    else this.setStatus(`Mithören ${mode === 'auto' ? 'Auto' : 'immer'}${where} (Kopfhörer!)`);
+    this.emit(true);
+  }
+
+  /** Schnellschalter (IN am Kanalzug, Alt+I): aus ↔ zuletzt benutzter Modus */
+  toggleMonitor(): void {
+    this.setMonitorMode(toggledMode(this.engine.monitorMode));
   }
 
   private lockScreen(on: boolean): void {

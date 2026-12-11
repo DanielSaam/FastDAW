@@ -214,6 +214,10 @@ async function boot(): Promise<void> {
       // Duplicate wie Cmd/Strg+D in Pro Tools
       e.preventDefault();
       app.duplicateSelected();
+    } else if (e.altKey && !mod && e.code === 'KeyI') {
+      // Mithören über den Kanalzug an/aus (Input Monitoring)
+      e.preventDefault();
+      app.toggleMonitor();
     } else if (e.altKey && e.code === 'KeyR') {
       // Repeat wie Alt+R in Pro Tools
       e.preventDefault();

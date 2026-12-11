@@ -3,7 +3,7 @@
 //
 // NativeEngine erbt von der Web-Audio-Engine, damit die ganze Oberfläche unverändert bleibt:
 // Dekodieren, Export (OfflineAudioContext), Wellenformen und alles, was die native Engine noch
-// nicht kann (Export, Eingangs-Abhöre), laufen weiter über Web Audio bzw.
+// nicht kann (Export), laufen weiter über Web Audio bzw.
 // sind im Desktop-Prototyp nur nicht zu hören. Der Web-Audio-Kontext bleibt angehalten und gibt
 // nichts aus. Überschrieben wird, was die native Engine selbst macht.
 import { AudioEngine, type LoopRecord, type RecordResult } from '../engine';
@@ -16,6 +16,7 @@ import { type AudioStatus, type Levels, type MeterValues, type MixSpec, type Par
 import { returnActive } from '../../auxsend';
 import type { FxUnit } from '../../fx/types';
 import { nativeStrip } from './strip';
+import { MONITOR_CODE, recordWindow } from '../../monitoring';
 import { NativeMeter } from './meter';
 
 /** Hat sich an den Clips etwas geändert (dann neuer Mix), oder nur an Pegeln (dann Parameter)? */
@@ -183,7 +184,9 @@ export class NativeEngine extends AudioEngine {
       return s?.pre ? g * on : g;
     };
     // Routing-Ordner sind eigene Kanäle in der Engine (wie im Browser): kein Faktor mehr hier
-    return { gain: level(t), pan: at(t, 'pan'), bus: 1, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false };
+    // Mithören: nur die scharfe Spur; wann sie den Eingang hört (Auto Input), entscheidet die Engine
+    const monitor = t.armed ? MONITOR_CODE[this.monitorMode] : 0;
+    return { gain: level(t), pan: at(t, 'pan'), bus: 1, sends: [send(0), send(1)], pre: [!!t.sends[0]?.pre, !!t.sends[1]?.pre], active: false, monitor };
   }
 
   /** AUX-Returns: Rack, Fader, Mute; rechnen nur mit offenem Send (returnActive) */
@@ -199,6 +202,7 @@ export class NativeEngine extends AudioEngine {
       sends: [0, 0],
       pre: [false, false],
       active: returnActive(p.tracks, p.returns, i),
+      monitor: 0,
     }));
   }
 
@@ -274,6 +278,16 @@ export class NativeEngine extends AudioEngine {
 
   private project_: Project | null = null;
 
+  /** Mithören: die Engine bekommt den Modus mit den Pegeln der scharfen Spur */
+  protected override syncMonitor(): void {
+    if (!this.project_ || this.syncQueued) return;
+    this.syncQueued = true;
+    queueMicrotask(() => {
+      this.syncQueued = false;
+      void this.pushMix();
+    });
+  }
+
   /** Mix an die Engine: neue Clips → ganzer Mix, sonst nur Pegel */
   private pushMix(): Promise<void> {
     const p = this.project_;
@@ -282,7 +296,7 @@ export class NativeEngine extends AudioEngine {
     this.spec = spec;
     const key = clipKey(spec);
     const all = [...spec.tracks, ...spec.returns];
-    const params: ParamSpec[] = all.map((t) => ({ id: t.id, gain: t.gain, pan: t.pan, bus: t.bus, sends: t.sends, pre: t.pre, active: t.active }));
+    const params: ParamSpec[] = all.map((t) => ({ id: t.id, gain: t.gain, pan: t.pan, bus: t.bus, sends: t.sends, pre: t.pre, active: t.active, monitor: t.monitor }));
     const paramKey = JSON.stringify([params, spec.masterGain]);
     const strips = new Map(spec.tracks.map((t) => [t.id, JSON.stringify(t.strip)]));
     const racks = new Map(all.map((t) => [t.id, JSON.stringify(t.fx)]));
@@ -383,7 +397,7 @@ export class NativeEngine extends AudioEngine {
     this.startNative(p, from, loop, null);
   }
 
-  private startNative(p: Project, from: number, loop: Range | null, record: { channels: 1 | 2; countInUntil: number | null } | null): Promise<void> {
+  private startNative(p: Project, from: number, loop: Range | null, record: { channels: 1 | 2; countInUntil: number | null; window: Range } | null): Promise<void> {
     this.project_ = p;
     this.nloop = loop && from < loop.end ? loop : null;
     this.nstartPos = from;
@@ -396,7 +410,7 @@ export class NativeEngine extends AudioEngine {
     const metro = native.metronome.bind(null, p.metronome, p.bpm, p.beatsPerBar, record?.countInUntil ?? null);
     return this.queue(async () => {
       await metro();
-      if (record) await native.recStart(from, this.nloop);
+      if (record) await native.recStart(from, this.nloop, record.window);
       else await native.play(from, this.nloop);
     });
   }
@@ -447,14 +461,16 @@ export class NativeEngine extends AudioEngine {
     this.silence = loop;
     this.recFirst = null;
     this._nrecording = true;
+    this.recWindow = recordWindow(p, from, loop?.range ?? null);
     const pre = (60 / p.bpm) * p.beatsPerBar * preRollBars;
-    await this.startNative(p, from - pre, loop?.range ?? null, { channels, countInUntil: countIn && !p.metronome ? from : null });
+    await this.startNative(p, from - pre, loop?.range ?? null, { channels, countInUntil: countIn && !p.metronome ? from : null, window: this.recWindow });
   }
 
   override async stopRecording(): Promise<RecordResult | null> {
     this.nstartPos = this._nplaying ? Math.max(0, this.position()) : this.nstartPos;
     this._nplaying = false;
     this._nrecording = false;
+    this.recWindow = null;
     this.nloop = null;
     const raw = await this.queue(() => native.recStop());
     this.silence = null;

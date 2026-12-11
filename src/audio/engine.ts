@@ -16,6 +16,7 @@ import { TrackPanner, channelInput } from './panner';
 import { masterLatency, planPdc } from './pdc';
 import { calibrateShaperLatency } from '../fx/shaper';
 import { Ticker } from './ticker';
+import { type MonitorMode, inputLive, loadMonitorMode, recordWindow, saveMonitorMode } from '../monitoring';
 import { METER_FFT, hasSignal } from './meter';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
@@ -43,6 +44,8 @@ const REC_STOP_TIMEOUT = 1500;
 
 interface Channel {
   input: GainNode;
+  /** Clips der Spur: steckt im Eingang; beim Mithören (Auto Input) zu */
+  play: GainNode;
   /** EQ und Kompressor in einem Worklet */
   strip: ChannelStrip;
   /** Insert-Effekte hinter EQ/Kompressor, vor dem Fader */
@@ -192,6 +195,15 @@ export class AudioEngine {
   private recFirstTime = 0;
   private recDone: (() => void) | null = null;
   private _recording = false;
+
+  // Mithören über den Kanalzug der scharfen Spur
+  private _monitorMode: MonitorMode = loadMonitorMode();
+  /** Eingang → Kanalzug der scharfen Spur (auf, wenn die Spur den Eingang hört) */
+  private monitorGate: GainNode | null = null;
+  /** Kanalzug, an dem das Mithören gerade steckt */
+  private monitorCh: Channel | null = null;
+  /** Aufnahmebereich für Auto Input (null ohne Aufnahme) */
+  protected recWindow: Range | null = null;
 
   /**
    * opts (nur für die native Desktop-Engine, audio/native/): sampleRate = Rate des Audiogeräts,
@@ -456,6 +468,7 @@ export class AudioEngine {
       if (this._playing && clipSignature(t, (id) => this.buffers.has(id)) !== ch.clipSig) this.replanClips(t, ch);
     }
     this.syncPdc(p, [...live.values()]);
+    this.syncMonitor();
     // Clip-Gain live nachziehen
     const t0 = this.ctx.currentTime;
     const gains = new Map<string, number>();
@@ -605,6 +618,8 @@ export class AudioEngine {
   private createChannel(t: Track): Channel {
     const stereo = t.stereo;
     const input = channelInput(this.ctx, stereo);
+    const play = this.ctx.createGain();
+    play.connect(input);
     const strip = new ChannelStrip(this.ctx, t.eq, t.comp, stereo ? 2 : 1);
     const fader = this.ctx.createGain();
     const mute = this.ctx.createGain();
@@ -632,13 +647,14 @@ export class AudioEngine {
     amute.connect(preTap);
     const sends = new ChannelSends(this.ctx, preTap, pan.output, this.returns.map((r) => r.input));
     const auto: AutoTargets = { volume: fader.gain, pan: pan.param, mute: amute.gain, sendA: sends.param(0), sendB: sends.param(1) };
-    const ch: Channel = { input, strip, fx, pdc: null, pdcFrames: 0, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
+    const ch: Channel = { input, play, strip, fx, pdc: null, pdcFrames: 0, amute, fader, mute, pan, stereo, meters, preTap, sends, auto, held: new Set(), sig: {}, clipSig: '', out: null, outNode: this.bus.input };
     this.channels.set(t.id, ch);
     return ch;
   }
 
   private disposeChannel(ch: Channel): void {
     ch.input.disconnect();
+    ch.play.disconnect();
     ch.pdc?.disconnect();
     ch.pan.dispose();
     ch.mute.disconnect();
@@ -709,6 +725,7 @@ export class AudioEngine {
       for (const param of AUTO_PARAMS) this.syncParam(ch, t, param, now);
     }
     this.pump();
+    this.syncMonitor();
     this.ticker.start(TICK_MS, () => this.pump());
   }
 
@@ -735,6 +752,7 @@ export class AudioEngine {
       }
     }
     this.planClips(now + CLIP_LOOKAHEAD);
+    if (this.recWindow) this.syncMonitor();
     // Verklungene Quellen vergessen (sie trennen sich beim Ende selbst nicht von der Kette)
     if (this.sources.some((v) => v.end < now - 1)) {
       const keep: Voice[] = [];
@@ -817,7 +835,7 @@ export class AudioEngine {
       }
       const src = this.ctx.createBufferSource();
       src.buffer = buf;
-      const voice = clipVoice(this.ctx, ch.input, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, dur);
+      const voice = clipVoice(this.ctx, ch.play, fades.get(c.id)!, c.duration, clipGainDb(c), when, skip, dur);
       // Mitten im Clip neu angesetzt: kurz einblenden, die alte Quelle blendet gleichzeitig aus
       let blend: GainNode | null = null;
       if ((from !== undefined || late > 0) && skip > 0) {
@@ -987,6 +1005,52 @@ export class AudioEngine {
     return osc;
   }
 
+  // ---------- Mithören ----------
+
+  get monitorMode(): MonitorMode {
+    return this._monitorMode;
+  }
+
+  /** Mithören umstellen (gilt für dieses Gerät, wird gespeichert) */
+  set monitorMode(m: MonitorMode) {
+    this._monitorMode = m;
+    saveMonitorMode(m);
+    this.syncMonitor();
+  }
+
+  /** Hört die scharfe Spur gerade ihren Eingang (Modus, Transport, Punch-Bereich)? */
+  monitorLive(): boolean {
+    const armed = this.project?.tracks.find((t) => t.armed && !t.hidden);
+    return !!armed && this.micOpen && !this.measuring && inputLive(this._monitorMode, this.playing, this.position(), this.recording ? this.recWindow : null);
+  }
+
+  /**
+   * Browser: Eingang in den Kanalzug der scharfen Spur stecken (vor EQ/Kompressor), Clips der Spur
+   * zu, solange sie den Eingang hört. Umgeschaltet wird über 5 ms; beim Abspielen im Takt des
+   * Schedulers (25 ms), genauer braucht es das hier nicht: die Browser-Latenz ist viel größer.
+   */
+  protected syncMonitor(): void {
+    const gate = this.monitorGate;
+    const armed = this.project?.tracks.find((t) => t.armed && !t.hidden);
+    const ch = armed ? (this.channels.get(armed.id) ?? null) : null;
+    const now = this.ctx.currentTime;
+    if (gate && ch !== this.monitorCh) {
+      if (this.monitorCh) {
+        try {
+          gate.disconnect(this.monitorCh.input);
+        } catch {
+          /* war nicht verbunden */
+        }
+        this.monitorCh.play.gain.setTargetAtTime(1, now, 0.005);
+      }
+      if (ch) gate.connect(ch.input);
+      this.monitorCh = ch;
+    }
+    const live = !!gate && !!ch && this.monitorLive();
+    gate?.gain.setTargetAtTime(live ? 1 : 0, now, 0.005);
+    ch?.play.gain.setTargetAtTime(live ? 0 : 1, now, 0.005);
+  }
+
   // ---------- Aufnahme ----------
 
   /**
@@ -1041,6 +1105,11 @@ export class AudioEngine {
     };
     this.micSource.connect(this.recorder);
     this.micSource.connect(this.inputMeter);
+    this.monitorGate = this.ctx.createGain();
+    this.monitorGate.gain.value = 0;
+    this.micSource.connect(this.monitorGate);
+    this.monitorCh = null;
+    this.syncMonitor();
     if (this.recChannels === 2) {
       this.inputSplit = this.ctx.createChannelSplitter(2);
       this.micSource.connect(this.inputSplit);
@@ -1068,6 +1137,10 @@ export class AudioEngine {
     }
     this.inputSplit?.disconnect();
     this.inputSplit = null;
+    this.monitorGate?.disconnect();
+    this.monitorGate = null;
+    if (this.monitorCh) this.monitorCh.play.gain.value = 1;
+    this.monitorCh = null;
     this.micStream = null;
     this.micSource = null;
     this.recorder = null;
@@ -1084,6 +1157,7 @@ export class AudioEngine {
     this.recFirstTime = 0;
     this._recording = true;
     this.recorder!.port.postMessage({ cmd: 'start', channels: this.recChannels });
+    this.recWindow = recordWindow(p, from, loop?.range ?? null);
     const beat = 60 / p.bpm;
     const pre = beat * p.beatsPerBar * preRollBars;
     this.play(p, from - pre, loop?.range ?? null);
@@ -1106,6 +1180,7 @@ export class AudioEngine {
     }
     this._recording = false;
     this.recSilence = null;
+    this.recWindow = null;
     this.stop();
     const chans = this.recChunks.map(concatChunks);
     this.recChunks = [];
