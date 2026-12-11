@@ -7271,6 +7271,365 @@ body.reordering * {
   }
 }
 
+/* ---------- KOLOSS: großer Synth (ui/koloss.ts) ---------- */
+
+.inst-panel.inst-koloss {
+  width: min(1000px, calc(100vw - 8px));
+}
+
+.inst-step {
+  min-width: 30px;
+  font-size: 12px;
+}
+
+.kl-body {
+  display: flex;
+  flex-wrap: nowrap;
+  align-items: stretch;
+  gap: 6px;
+}
+
+/* Makros: vier große helle Knöpfe links, wie die Performance-Sektion eines Hardware-Synths */
+.kl-macros {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  padding: 2px 6px 4px;
+  border: 1px solid #0c0d0f;
+  border-radius: 3px;
+  background: linear-gradient(#3b3326, #2a241b);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.kl-macros h4,
+.kl-sec h4 {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  margin: 0 0 2px;
+  font: bold 8px var(--font-ui);
+  letter-spacing: 1.5px;
+  color: var(--kc, #e8a33d);
+}
+
+.kl-macros h4 {
+  color: #f0e6c8;
+}
+
+.kl-macro-grid {
+  display: grid;
+  grid-template-columns: repeat(2, auto);
+  gap: 2px 4px;
+  align-content: start;
+}
+
+.kl-macro .rotary-legend b {
+  max-width: 54px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kl-main {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.kl-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.kl-tab {
+  flex: 1 0 auto;
+  min-width: 46px;
+  height: 26px;
+  padding: 0 5px;
+  font-size: 10px;
+  letter-spacing: 0.5px;
+}
+
+.kl-tab-presets {
+  background: linear-gradient(#f3d9a0, #c9a35a);
+}
+
+.kl-page {
+  display: flex;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: 4px;
+  height: 176px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.kl-sec {
+  flex: 1 1 auto;
+}
+
+.kl-sec.kl-off .inst-row {
+  opacity: 0.45;
+}
+
+.kl-body .inst-row {
+  flex-wrap: wrap;
+  gap: 2px 3px;
+}
+
+/* Lämpchen als Ein/Aus-Schalter in der Sektionsüberschrift */
+.kl-led {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  padding: 0;
+  border: 1px solid #000;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #5a2a26, #240c0b);
+}
+
+.kl-led::after {
+  /* Größere Trefferfläche für den Finger */
+  content: '';
+  position: absolute;
+  inset: -9px;
+}
+
+.kl-led.on {
+  background: radial-gradient(circle at 35% 35%, #ffd9d4, #ff4a3a 55%, #a01a10);
+  box-shadow: 0 0 6px #ff4a3a;
+}
+
+.kl-pick {
+  min-width: 58px;
+  max-width: 96px;
+  height: 40px;
+}
+
+.kl-pick b {
+  max-width: 88px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kl-dim {
+  opacity: 0.35;
+}
+
+/* Kleiner Oszilloskop-Schirm mit der Wellenform an der aktuellen Position */
+.kl-scope {
+  position: relative;
+  flex: 0 0 76px;
+  height: 44px;
+  border: 1px solid #000;
+  border-radius: 3px;
+  background: linear-gradient(#0b1a14, #10261d);
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8);
+}
+
+.kl-scope svg {
+  position: absolute;
+  inset: 3px 3px 11px;
+  width: calc(100% - 6px);
+  height: calc(100% - 14px);
+  overflow: visible;
+}
+
+.kl-scope line {
+  stroke: #1f4a36;
+  stroke-width: 0.6;
+  vector-effect: non-scaling-stroke;
+}
+
+.kl-scope polyline {
+  fill: none;
+  stroke: #7cf2b5;
+  stroke-width: 1.4;
+  vector-effect: non-scaling-stroke;
+}
+
+.kl-scope span {
+  position: absolute;
+  left: 4px;
+  bottom: 1px;
+  color: #4fb184;
+  font: bold 7px var(--font-mono);
+  letter-spacing: 0.5px;
+}
+
+.kl-matrix {
+  display: grid;
+  flex: 1 1 100%;
+  grid-template-columns: repeat(auto-fill, minmax(196px, 1fr));
+  gap: 4px;
+}
+
+.kl-slot {
+  display: flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 4px;
+  border: 1px solid #0c0d0f;
+  border-radius: 3px;
+  background: rgba(0, 0, 0, 0.18);
+}
+
+.kl-slot > i {
+  width: 12px;
+  color: #d965a8;
+  font: bold 10px var(--font-mono);
+}
+
+.kl-slot .kl-pick {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+}
+
+.kl-hint {
+  flex: 1 1 100%;
+  margin: 2px 4px;
+  color: #b9bec4;
+  font-size: 11px;
+  line-height: 1.35;
+}
+
+/* Preset-Browser: Kategorien als Tastenreihe, Klänge als Liste in Spalten */
+.kl-cats {
+  display: flex;
+  flex: 1 1 100%;
+  flex-wrap: wrap;
+  gap: 2px;
+}
+
+.kl-cat {
+  flex: 1 0 auto;
+  height: 26px;
+  font-size: 10px;
+}
+
+.kl-list {
+  display: grid;
+  flex: 1 1 100%;
+  grid-template-columns: repeat(auto-fill, minmax(132px, 1fr));
+  gap: 3px;
+}
+
+.kl-item {
+  height: 30px;
+  padding: 0 8px;
+  overflow: hidden;
+  border: 1px solid #000;
+  border-radius: 2px;
+  background: linear-gradient(#0b1a14, #10261d);
+  color: #7cf2b5;
+  font: bold 11px var(--font-mono);
+  text-align: left;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.kl-item.on {
+  background: linear-gradient(#2a6a4c, #1b4a34);
+  color: #eafff4;
+  box-shadow: 0 0 6px rgba(124, 242, 181, 0.5);
+}
+
+.kl-item.kl-save {
+  grid-column: 1 / -1;
+  background: linear-gradient(#3b3326, #2a241b);
+  color: #f0e6c8;
+}
+
+.kl-item.kl-del {
+  color: #ff9c92;
+}
+
+/* Kleine Handyhöhe (780×360): etwas kleinere Knöpfe, damit zwei Reihen passen */
+@media (max-height: 380px) {
+  .kl-body .rotary-sm .rotary-body {
+    width: 42px;
+    height: 42px;
+  }
+  .kl-body .rotary-legend {
+    min-width: 42px;
+    font-size: 7px;
+  }
+  .kl-page {
+    height: 150px;
+  }
+  .kl-pick {
+    height: 34px;
+  }
+  .kl-tab,
+  .kl-cat {
+    height: 24px;
+  }
+}
+
+/* Hochformat: Makros als Reihe oben, Seitentasten zweizeilig, Seite scrollt */
+@media (orientation: portrait) and (max-width: 700px) {
+  .inst-panel.inst-koloss {
+    width: 100vw;
+    height: 72dvh;
+    max-height: 72dvh;
+  }
+  .inst-koloss .inst-step {
+    order: 2;
+  }
+  .inst-koloss .inst-preset {
+    min-width: 64px;
+  }
+  .inst-koloss .inst-kind .pr-btn {
+    min-width: 50px;
+    padding: 0 4px;
+  }
+  .inst-koloss .inst-step {
+    min-width: 28px;
+    padding: 0;
+  }
+  .kl-body {
+    flex-direction: column;
+    overflow: hidden !important;
+  }
+  .kl-macros {
+    padding: 2px 4px 2px;
+  }
+  .kl-macro-grid {
+    grid-template-columns: repeat(4, 1fr);
+    justify-items: center;
+  }
+  .kl-main {
+    flex: 1 1 auto;
+    min-height: 0;
+  }
+  .kl-tab {
+    flex: 1 0 18%;
+    min-width: 0;
+    padding: 0 2px;
+  }
+  .kl-page {
+    flex: 1 1 auto;
+    height: auto;
+    min-height: 0;
+  }
+  .kl-body .inst-row {
+    justify-content: flex-start;
+  }
+  .kl-scope {
+    flex-basis: 70px;
+  }
+  .kl-matrix {
+    grid-template-columns: 1fr;
+  }
+  .kl-list {
+    grid-template-columns: repeat(2, 1fr);
+  }
+}
+
 /* Hochformat: Piano-Roll-Leiste zweizeilig (oben Spur, Anzeige, Transport; unten Werkzeuge),
    Instrument-Fenster als Bottom-Sheet über der unteren Hälfte, die Noten oben bleiben sichtbar */
 .pr-break {

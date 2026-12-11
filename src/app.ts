@@ -20,7 +20,8 @@ import { MidiRenderer } from './midi/renderer';
 import { LivePlayer } from './midi/live';
 import { MidiInput } from './midi/input';
 import { NoteRecorder, type TimedNote, placeNotes } from './midi/record';
-import { createInstrument } from './midi/instrument';
+import { SYNTH_PRESETS, createInstrument } from './midi/instrument';
+import { createKoloss } from './midi/koloss/presets';
 import { type MidiData, PPQ, secToTicks } from './midi/notes';
 import { LoudnessStats } from './loudness';
 import { MIN_COMP, type Take, compTake, loopPasses, nextTakeNumber, segmentAt, takeName } from './takes';
@@ -1419,9 +1420,11 @@ export class App {
     }
     const n = this.project.tracks.filter((t) => t.instrument).length + 1;
     this.holdHistory();
-    const t = this.addTrack(false, after);
+    // Ohne Angabe oder mit einem KOLOSS-Preset: der große Synth (klingt stereo)
+    const simple = !!preset && SYNTH_PRESETS.some((p) => p.name === preset);
+    const t = this.addTrack(!simple, after);
     if (t) {
-      t.instrument = createInstrument(preset);
+      t.instrument = simple ? createInstrument(preset) : createKoloss(preset);
       t.name = `Synth ${n}`;
       this.changed(true);
     }

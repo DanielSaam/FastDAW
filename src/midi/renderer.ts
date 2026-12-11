@@ -7,7 +7,8 @@
 
 import type { AudioEngine } from '../audio/engine';
 import { type Clip, type Project, type Track, midiBufferId } from '../model';
-import { type Instrument, isPluginInstrument } from './instrument';
+import { type Instrument, isKoloss, isPluginInstrument } from './instrument';
+import { renderKoloss } from './koloss/engine';
 import type { Note } from './notes';
 import { type SampleData, type Voice, renderNotes, renderVoices, tailOf } from './synth';
 
@@ -23,7 +24,7 @@ interface Job {
 
 /** Was das Klangergebnis bestimmt (ohne Lage des Clips auf der Timeline) */
 function renderKey(c: Clip, inst: Instrument, bpm: number, sr: number): string {
-  const i = inst.kind === 'sampler' && inst.sampler ? { k: 's', s: inst.sampler, g: inst.synth.glide, m: inst.synth.mono } : { k: 'y', s: inst.synth };
+  const i = isKoloss(inst) ? { k: 'k', s: inst.koloss } : inst.kind === 'sampler' && inst.sampler ? { k: 's', s: inst.sampler, g: inst.synth.glide, m: inst.synth.mono } : { k: 'y', s: inst.synth };
   return hash(JSON.stringify([c.midi!.notes, i, bpm, sr]));
 }
 
@@ -108,6 +109,11 @@ export class MidiRenderer {
     this.pump();
   }
 
+  /** Tempo der Session (Arpeggiator, LFO- und Delay-Sync beim Live-Spielen) */
+  get bpm(): number {
+    return this.lastProject?.bpm ?? 120;
+  }
+
   /** Rechnet noch etwas? (Tests, Export wartet) */
   get pending(): boolean {
     return !!this.busy || this.queue.size > 0;
@@ -133,12 +139,12 @@ export class MidiRenderer {
     );
   }
 
-  private run(job: Job): Promise<Float32Array> {
+  private run(job: Job): Promise<Float32Array[]> {
     const w = getWorker();
-    if (!w) return Promise.resolve(renderNotes(job.notes, job.inst, job.bpm, job.sr, job.sample));
+    if (!w) return Promise.resolve(isKoloss(job.inst) ? renderKoloss(job.notes, job.inst.koloss, job.bpm, job.sr) : [renderNotes(job.notes, job.inst, job.bpm, job.sr, job.sample)]);
     return new Promise((resolve, reject) => {
       const id = this.nextId++;
-      const onMsg = (e: MessageEvent<{ id: number; data?: Float32Array; error?: string }>) => {
+      const onMsg = (e: MessageEvent<{ id: number; data?: Float32Array[]; error?: string }>) => {
         if (e.data.id !== id) return;
         w.removeEventListener('message', onMsg);
         if (e.data.data) resolve(e.data.data);
@@ -149,14 +155,15 @@ export class MidiRenderer {
     });
   }
 
-  private finish(job: Job, data: Float32Array): void {
+  private finish(job: Job, data: Float32Array[]): void {
     this.busy = null;
     const id = midiBufferId(job.clipId);
     // Inzwischen gelöscht: nichts ablegen
     const still = this.lastProject?.tracks.some((t) => t.clips.some((c) => c.id === job.clipId));
     if (still) {
-      const buf = new AudioBuffer({ numberOfChannels: 1, length: Math.max(1, data.length), sampleRate: job.sr });
-      if (data.length) buf.copyToChannel(data as Float32Array<ArrayBuffer>, 0);
+      const len = data[0]?.length ?? 0;
+      const buf = new AudioBuffer({ numberOfChannels: data.length || 1, length: Math.max(1, len), sampleRate: job.sr });
+      if (len) data.forEach((ch, c) => buf.copyToChannel(ch as Float32Array<ArrayBuffer>, c));
       const had = this.engine.buffers.has(id);
       this.engine.buffers.set(id, buf);
       this.done.set(job.clipId, job.key);
@@ -217,6 +224,21 @@ export class MidiRenderer {
       void this.previewCtx.resume();
     }
     const sr = ctx.sampleRate;
+    if (isKoloss(inst)) {
+      // Taste mit dem großen Synth: kurz offline rechnen (stereo, mit Effekten, höchstens 4 s)
+      const ticks = Math.round((len * (this.bpm / 60)) * 960);
+      const [l, r] = renderKoloss([{ p: pitch, t: 0, d: Math.max(1, ticks), v: vel }], { ...inst.koloss, arp: { ...inst.koloss.arp, on: false } }, this.bpm, sr);
+      const n = Math.max(1, Math.min(l.length, 4 * sr));
+      const buf = new AudioBuffer({ numberOfChannels: 2, length: n, sampleRate: sr });
+      buf.copyToChannel(l.subarray(0, n) as Float32Array<ArrayBuffer>, 0);
+      buf.copyToChannel(r.subarray(0, n) as Float32Array<ArrayBuffer>, 1);
+      const src = ctx.createBufferSource();
+      src.buffer = buf;
+      src.connect(dest);
+      src.start();
+      src.onended = () => src.disconnect();
+      return;
+    }
     const voice: Voice = { start: 0, end: len, vel: vel / 127, pitch: [{ at: 0, to: pitch, glide: 0 }] };
     const frames = Math.ceil(Math.min(4, len + tailOf(inst)) * sr);
     const data = renderVoices([voice], inst, sr, frames, sample);

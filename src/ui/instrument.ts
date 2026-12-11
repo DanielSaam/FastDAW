@@ -9,6 +9,9 @@ import { type Instrument, type SynthParams, SYNTH_PRESETS, SYNTH_RANGES, WAVES, 
 import { noteName } from '../midi/notes';
 import type { NativeEngine } from '../audio/native/engine';
 import { type PluginEntry, native } from '../audio/native/bridge';
+import { buildKoloss, showKolossPresets, stepKolossPreset } from './koloss';
+import { fromSimple } from '../midi/koloss/params';
+import { KOLOSS_PRESETS, kolossPreset } from '../midi/koloss/presets';
 
 type NumKey = keyof typeof SYNTH_RANGES;
 
@@ -98,6 +101,8 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
     };
     const changed = () => {
       app.changed();
+      const t = app.track(trackId);
+      if (t) app.live.refresh(t);
       onChange();
     };
     const close = () => {
@@ -118,13 +123,16 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
       const t = app.track(trackId)!;
       panel.innerHTML = `
         <div class="inst-head">
-          <div class="inst-name" style="--c:${t.color}"><b></b><small>${i.kind === 'sampler' ? 'SAMPLER' : i.kind === 'plugin' ? 'VST3 / CLAP' : 'SYNTH · 2 OSZ · 24 dB'}</small></div>
+          <div class="inst-name" style="--c:${t.color}"><b></b><small>${i.kind === 'sampler' ? 'SAMPLER' : i.kind === 'plugin' ? 'VST3 / CLAP' : i.kind === 'koloss' ? 'KOLOSS · WAVETABLE-SYNTH' : 'SYNTH · 2 OSZ · 24 dB'}</small></div>
           <div class="inst-kind">
-            <button class="pr-btn ${i.kind === 'synth' ? 'on' : ''}" data-act="synth">SYNTH</button>
+            <button class="pr-btn ${i.kind === 'koloss' ? 'on' : ''}" data-act="koloss" title="Großer Synth: Wavetables, Unisono, 2 Filter, Modulationsmatrix, Arpeggiator, Effekte">KOLOSS</button>
+            <button class="pr-btn ${i.kind === 'synth' ? 'on' : ''}" data-act="synth" title="Kleiner Synth: 2 Oszillatoren, ein Filter">SYNTH</button>
             <button class="pr-btn ${i.kind === 'sampler' ? 'on' : ''}" data-act="sampler">SAMPLER</button>
             ${pluginsHere || i.kind === 'plugin' ? `<button class="pr-btn ${i.kind === 'plugin' ? 'on' : ''}" data-act="plugin" title="VST3- oder CLAP-Instrument (Desktop-App)">PLUGIN</button>` : ''}
           </div>
+          ${i.kind === 'koloss' ? '<button class="pr-btn inst-step" data-act="prev" title="Voriges Preset">◀</button>' : ''}
           <button class="pr-btn inst-preset" data-act="preset"><small>PRESET</small><b></b></button>
+          ${i.kind === 'koloss' ? '<button class="pr-btn inst-step" data-act="next" title="Nächstes Preset">▶</button>' : ''}
           <div class="pr-lcd inst-lcd"></div>
           <button class="pr-btn pr-close" data-act="close" title="Schließen (Esc)">✕</button>
         </div>
@@ -135,7 +143,9 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
       readout = panel.querySelector('.inst-lcd')!;
       readout.textContent = i.kind === 'sampler' ? 'Sample aus einem Clip der Session' : i.kind === 'plugin' ? 'Klang im Editor des Plugins einstellen' : 'Regler ziehen · Doppeltipp = Preset-Wert';
       const body = panel.querySelector<HTMLElement>('.inst-body')!;
-      if (i.kind === 'synth') buildSynth(body, i);
+      panel.classList.toggle('inst-koloss', i.kind === 'koloss');
+      if (i.kind === 'koloss') buildKoloss({ app, trackId, body, say, changed, rebuild: build });
+      else if (i.kind === 'synth') buildSynth(body, i);
       else if (i.kind === 'plugin') buildPlugin(body, i);
       else buildSampler(body, i);
       buildKeys(panel.querySelector<HTMLElement>('.inst-keys')!);
@@ -417,7 +427,28 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
         } else await choosePlugin(b);
       } else if (act === 'choose-plugin') await choosePlugin(b);
       else if (act === 'editor') editor();
-      else if (act === 'synth' && i.kind !== 'synth') {
+      else if (act === 'koloss' && i.kind !== 'koloss') {
+        app.allNotesOff();
+        // Erstes Mal: den bisherigen Klang des kleinen Synths übernehmen
+        if (!i.koloss) {
+          const known = KOLOSS_PRESETS.find((p) => p.name === i.preset);
+          i.koloss = known ? kolossPreset(i.preset) : fromSimple(i.synth);
+        }
+        i.kind = 'koloss';
+        // Unisono-Breite und Effekte klingen stereo
+        const t = app.track(trackId);
+        if (t) t.stereo = true;
+        app.changed(true);
+        onChange();
+        build();
+      } else if ((act === 'prev' || act === 'next') && i.kind === 'koloss') {
+        const pr = stepKolossPreset(i.preset, act === 'next' ? 1 : -1);
+        i.koloss = structuredClone(pr.p);
+        i.preset = pr.name;
+        changed();
+        build();
+        say(`${pr.name} · ${pr.cat}`);
+      } else if (act === 'synth' && i.kind !== 'synth') {
         app.allNotesOff();
         i.kind = 'synth';
         changed();
@@ -431,6 +462,7 @@ export function instrumentSheet(app: App, trackId: string, onChange: () => void 
       } else if (act === 'preset') {
         if (i.kind === 'sampler') return void chooseSample(b);
         if (i.kind === 'plugin') return void choosePlugin(b);
+        if (i.kind === 'koloss') return void showKolossPresets(panel.querySelector<HTMLElement>('.inst-body')!);
         const v = await popupMenu(b, SYNTH_PRESETS.map((p) => ({ label: p.name, value: p.name, checked: p.name === i.preset })), 'Synth-Presets');
         if (!v) return;
         i.synth = synthPreset(v) as SynthParams;
