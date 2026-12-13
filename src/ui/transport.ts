@@ -143,6 +143,11 @@ export class TransportBar {
     this.refs = { vEdit, vMix, vRec, vMst, tGrab, tSel, tGrid, play, rec, click, countIn, stop, undo, redo };
   }
 
+  /** Nur die Statuszeile setzen (Fehlermeldung, ohne die Leiste neu aufzubauen) */
+  showStatus(text: string): void {
+    this.status.textContent = text;
+  }
+
   private setView(v: View): void {
     this.app.ui.view = v;
     this.app.emit(true);

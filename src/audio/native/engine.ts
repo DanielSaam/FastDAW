@@ -550,7 +550,19 @@ export class NativeEngine extends AudioEngine {
     this._nrecording = true;
     this.recWindow = recordWindow(p, from, loop?.range ?? null);
     const pre = (60 / p.bpm) * p.beatsPerBar * preRollBars;
-    await this.startNative(p, from - pre, loop?.range ?? null, { channels, countInUntil: countIn && !p.metronome ? from : null, window: this.recWindow });
+    try {
+      await this.startNative(p, from - pre, loop?.range ?? null, { channels, countInUntil: countIn && !p.metronome ? from : null, window: this.recWindow });
+    } catch (e) {
+      // Engine hat die Aufnahme nicht gestartet: nicht weiter so tun, als liefe sie (sonst sperrt
+      // "Aufnahme läuft" das R der Spuren und der nächste Druck auf Aufnahme stoppt nur)
+      this._nplaying = false;
+      this._nrecording = false;
+      this.recWindow = null;
+      this.silence = null;
+      this.nloop = null;
+      void this.queue(() => native.stop());
+      throw e;
+    }
   }
 
   override async stopRecording(): Promise<RecordResult | null> {
