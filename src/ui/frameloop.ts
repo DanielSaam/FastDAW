@@ -41,11 +41,22 @@ export class FrameLoop {
   private step = (t: number): void => {
     const dt = Math.min(0.1, Math.max(0, (t - this.last) / 1000));
     this.last = t;
-    this.frame(dt);
+    let busy = true;
+    try {
+      this.frame(dt);
+      busy = this.busy();
+    } catch (e) {
+      // Ein Fehler beim Zeichnen darf die Schleife nicht still beenden: running bliebe true und
+      // wake() plante nie wieder ein Bild (alles stünde bis zum Neuladen)
+      this.onError?.(e);
+    }
     const now = this.now();
     // Ruhezeit zählt ab dem letzten Bild, in dem noch etwas lief (Stop am Songende ohne Bedienung)
-    if (this.busy()) this.lastActive = now;
+    if (busy) this.lastActive = now;
     if (now - this.lastActive < QUIET_MS) this.raf(this.step);
     else this.running = false;
   };
+
+  /** Fehler beim Zeichnen eines Bildes (die Schleife läuft weiter) */
+  onError: ((e: unknown) => void) | null = null;
 }

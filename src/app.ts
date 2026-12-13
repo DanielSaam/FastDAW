@@ -1,7 +1,7 @@
 // App-Zustand und alle Aktionen (Transport, Bearbeitung, Import/Export, Speichern).
 import { type MonitorMode, toggledMode } from './monitoring';
 import type { AudioEngine } from './audio/engine';
-import { createEngine } from './audio/create';
+import { createEngine, nativeEngine } from './audio/create';
 import { type WavBits, download, encodeWav } from './audio/export';
 import { type TrackDrop, dropProblem, moveTrack } from './order';
 import { type Clip, type Project, type Track, isInstrument, midiBufferId, MAX_NEST, MAX_TRACKS, TRACK_WARN, canNest, createFolder, createProject, createTrack, folderContents, folderMembers, inferStereo, insideFolder, legacyStereoIds, nextTrackIndex, normalizeMembership, normalizeProject, trackBufferIds, uid, visibleTracks } from './model';
@@ -350,30 +350,75 @@ export class App {
 
   /** Benachrichtigt die Oberfläche. structural = Spuren/Clips haben sich geändert. */
   emit(structural = false): void {
-    for (const l of this.listeners) l(structural);
+    // Jeder Teil der Oberfläche für sich: wirft einer (z. B. ein Fenster mit unerwarteten Daten),
+    // kommen die übrigen trotzdem auf Stand und die Animationsschleife wird geweckt. Sonst bliebe
+    // alles stehen, bis ein Klick die Schleife weckt.
+    for (const l of this.listeners) {
+      try {
+        l(structural);
+      } catch (e) {
+        this.reportError(e);
+      }
+    }
   }
+
+  /** Letzte gemeldete Fehlermeldung (gleiche nicht dauernd wiederholen) */
+  private lastError = '';
+
+  /**
+   * Unerwarteter Fehler: in die Konsole und sichtbar in die Statuszeile. In der Desktop-App gibt
+   * es keine Konsole; so kann man den Fehler wenigstens ablesen und melden.
+   */
+  reportError(e: unknown): void {
+    console.error(e);
+    const msg = e instanceof Error ? e.message : String(e);
+    if (msg === this.lastError) return;
+    this.lastError = msg;
+    window.setTimeout(() => {
+      if (this.lastError === msg) this.lastError = '';
+    }, 10_000);
+    this.status = `⚠ Interner Fehler: ${msg}`;
+    // Nicht über setStatus/emit: der Fehler kam womöglich aus emit selbst
+    this.onError?.(this.status);
+  }
+
+  /** Statuszeile direkt setzen, ohne die ganze Oberfläche neu zu zeichnen (siehe reportError) */
+  onError: ((status: string) => void) | null = null;
 
   /**
    * Projekt geändert: Undo-Schritt festhalten, Engine nachziehen, UI aktualisieren, verzögert
    * speichern. record=false nur für Undo/Redo selbst.
    */
   changed(structural = false, record = true): void {
+    // Jeder Schritt für sich abgesichert: ein Fehler in einem (MIDI, Engine, Instrument) darf
+    // weder die übrigen noch das Neuzeichnen verhindern. Sonst wird z. B. das R einer Spur erst
+    // beim nächsten Umschalten der Ansicht rot und Zähler und Meter stehen bis zum nächsten Klick.
+    const step = (f: () => void) => {
+      try {
+        f();
+      } catch (e) {
+        this.reportError(e);
+      }
+    };
     // Vor dem Undo-Schritt: legt Puffer-ids neuer MIDI-Clips fest und entkoppelt kopierte Noten
-    this.midi.sync(this.project);
+    step(() => this.midi.sync(this.project));
     if (record) {
       if (this.historyHolds > 0) this.historyDirty = true;
-      else this.commitHistory();
+      else step(() => this.commitHistory());
     }
-    this.engine.sync(this.project);
+    step(() => this.engine.sync(this.project));
     // Keine scharfe Spur mehr (gelöscht, ausgeblendet, Session gewechselt): Mikrofon schließen
-    if (this.engine.micOpen && !this.engine.recording && !this.engine.measuring && !this.project.tracks.some((t) => t.armed && !t.hidden && !t.instrument)) this.engine.closeMic();
-    this.ensureMidi();
-    this.live.prune(new Set(this.project.tracks.filter(isInstrument).map((t) => t.id)));
+    step(() => {
+      if (this.engine.micOpen && !this.engine.recording && !this.engine.measuring && !this.project.tracks.some((t) => t.armed && !t.hidden && !t.instrument)) this.engine.closeMic();
+    });
+    step(() => this.ensureMidi());
+    step(() => this.live.prune(new Set(this.project.tracks.filter(isInstrument).map((t) => t.id))));
     // Keyboard angeschlossen: Instrument der Zielspur schon laden, damit der erste Anschlag klingt
-    if (this.midiIn.devices.length) {
+    step(() => {
+      if (!this.midiIn.devices.length) return;
       const t = this.noteTarget;
       if (t) this.live.warm(t);
-    }
+    });
     this.emit(structural);
     if (this.saveTimer !== null) clearTimeout(this.saveTimer);
     this.saveTimer = window.setTimeout(() => this.save(), 600);
@@ -999,6 +1044,8 @@ export class App {
       this.recordLoop = loop ? { ...loop } : null;
       // Punch-In und Loop-Aufnahme laufen immer mit einem Takt Vorlauf, den man schon hört
       const preRoll = range || this.project.countIn ? 1 : 0;
+      // Sofort zeigen, dass etwas passiert (das Öffnen des Eingangs kann am Treiber dauern)
+      this.setStatus(`Aufnahme startet auf ${armed.name}…`, true);
       await this.engine.startRecording(this.project, this.recordFrom, preRoll, this.project.countIn, armed.stereo ? 2 : 1, loop ? { trackId: armed.id, range: { ...loop } } : null);
       this.takeSaver.begin({
         sessionId: this.project.id,
@@ -1040,7 +1087,8 @@ export class App {
     } catch (e) {
       console.error(e);
       this.recordLoop = null;
-      this.setStatus('Kein Mikrofonzugriff: ' + (e as Error).message);
+      const msg = e instanceof Error ? e.message : String(e);
+      this.setStatus(nativeEngine(this.engine) ? `Aufnahme ließ sich nicht starten: ${msg}` : 'Kein Mikrofonzugriff: ' + msg);
     }
   }
 

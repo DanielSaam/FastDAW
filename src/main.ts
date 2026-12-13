@@ -122,6 +122,18 @@ async function boot(): Promise<void> {
       hasSignal(e.masterMeters[1]),
   );
   app.subscribe(() => frames.wake());
+  frames.onError = (e) => app.reportError(e);
+  // Fehler sichtbar machen (die Desktop-App hat keine Konsole) und weiterzeichnen
+  app.onError = (status) => {
+    transport.showStatus(status);
+    frames.wake();
+  };
+  window.addEventListener('error', (ev) => {
+    // Harmlose Browser-Meldung (Layout im selben Bild nachgeholt), kein Fehler der App
+    if (/ResizeObserver loop/.test(ev.message)) return;
+    app.reportError(ev.error ?? ev.message);
+  });
+  window.addEventListener('unhandledrejection', (ev) => app.reportError(ev.reason));
   const wake = () => frames.wake();
   for (const type of ['pointerdown', 'pointermove', 'wheel', 'keydown', 'resize', 'visibilitychange']) window.addEventListener(type, wake, { passive: true, capture: true });
   // Scrollen (Mixer-Bank, Edit-Fenster) und Drehen des Geräts: Meter der neu sichtbaren Spuren zeichnen

@@ -77,4 +77,33 @@ describe('hasSignal', () => {
     d[4000] = 0.001;
     expect(hasSignal(src(d))).toBe(true);
   });
+
+  it('läuft weiter, wenn ein Bild einen Fehler wirft (sonst stünde alles bis zum Neuladen)', () => {
+    let now = 0;
+    let pending: ((t: number) => void) | null = null;
+    let frames = 0;
+    const errors: unknown[] = [];
+    const loop = new FrameLoop(
+      () => {
+        frames++;
+        if (frames === 2) throw new Error('kaputt');
+      },
+      () => true,
+      () => now,
+      (cb) => {
+        pending = cb;
+      },
+    );
+    loop.onError = (e) => errors.push(e);
+    loop.wake();
+    for (let i = 0; i < 5 && pending; i++) {
+      now += 16;
+      const cb: (t: number) => void = pending;
+      pending = null;
+      cb(now);
+    }
+    expect(frames).toBe(5);
+    expect(errors).toHaveLength(1);
+    expect(loop.isRunning).toBe(true);
+  });
 });
