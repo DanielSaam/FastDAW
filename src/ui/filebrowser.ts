@@ -22,6 +22,9 @@ import {
   nativePlaces,
   saveFavorites,
 } from '../browser/sources';
+import { type LoopInfo, SyncPreview, loopInfo } from '../browser/syncpreview';
+import { stretchBuffer } from '../audio/stretchclient';
+import { warpFactor } from '../warp';
 import { popupMenu } from './menu';
 import { confirmDialog } from './confirm';
 import { isPortrait } from './portrait';
@@ -71,6 +74,8 @@ const LIFT_MS = 380;
 
 interface Prefs {
   auto: boolean;
+  /** Vorhören im Takt zum Playback, Loops im Session-Tempo */
+  sync: boolean;
   volume: number;
   width: number;
   height: number;
@@ -78,7 +83,7 @@ interface Prefs {
 }
 
 function loadPrefs(): Prefs {
-  const d: Prefs = { auto: true, volume: 0.8, width: 250, height: 0.42, open: false };
+  const d: Prefs = { auto: true, sync: true, volume: 0.8, width: 250, height: 0.42, open: false };
   try {
     return { ...d, ...JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') };
   } catch {
@@ -105,6 +110,14 @@ export class FileBrowser {
   private info: HTMLElement;
   private playBtn: HTMLButtonElement;
   private autoBtn: HTMLButtonElement;
+  private syncBtn: HTMLButtonElement;
+  private sync: SyncPreview;
+  /** Eigener AudioContext fürs Vorhören in der Desktop-App (dort ruht der Web-Audio-Kontext) */
+  private desktopCtx: AudioContext | null = null;
+  /** Zuletzt dekodierte Dateien (für SYNC und schnelles erneutes Abspielen) */
+  private bufs = new Map<string, AudioBuffer>();
+  /** Im Session-Tempo gedehnte Loops, Schlüssel Datei@Tempo */
+  private stretched = new Map<string, Promise<AudioBuffer>>();
   private vol: HTMLInputElement;
   private audio = new Audio();
   private url: string | null = null;
@@ -134,10 +147,11 @@ export class FileBrowser {
       </div>
       <div class="files-list" tabindex="0" role="listbox" aria-label="Dateien"></div>
       <div class="files-preview">
-        <div class="files-screen"><canvas class="files-wave"></canvas><div class="files-info"></div></div>
+        <div class="files-screen"><canvas class="files-wave"></canvas><div class="files-info"></div><div class="files-tempo" hidden></div></div>
         <div class="files-ctl">
           <button class="files-play" aria-label="Vorhören" title="Vorhören (Leertaste im Browser)">${ICON.play}</button>
           <button class="files-auto" title="Beim Antippen gleich abspielen">AUTO</button>
+          <button class="files-sync" title="Im Takt zum Playback vorhören, Loops im Session-Tempo">SYNC</button>
           <input class="files-vol" type="range" min="0" max="1" step="0.01" aria-label="Lautstärke Vorhören" title="Lautstärke Vorhören">
           <button class="files-insert" title="Auf die gewählte Spur am Edit-Cursor (Doppeltipp)">+ SPUR</button>
         </div>
@@ -152,6 +166,26 @@ export class FileBrowser {
     this.info = q('.files-info');
     this.playBtn = q('.files-play');
     this.autoBtn = q('.files-auto');
+    this.syncBtn = q('.files-sync');
+    const engine = app.engine;
+    this.sync = new SyncPreview(
+      () => {
+        if (!isDesktop()) return engine.ctx;
+        this.desktopCtx ??= new AudioContext({ latencyHint: 'interactive' });
+        return this.desktopCtx;
+      },
+      {
+        get playing() {
+          return engine.playing;
+        },
+        position: () => engine.position(),
+        get bpm() {
+          return app.project.bpm;
+        },
+      },
+    );
+    this.sync.volume = this.prefs.volume;
+    this.sync.onEnded = () => this.syncCtl();
     this.vol = q('.files-vol');
     q<HTMLButtonElement>('.files-close').onclick = () => this.close();
     q<HTMLButtonElement>('.files-back').onclick = () => this.back();
@@ -165,10 +199,20 @@ export class FileBrowser {
       this.savePrefs();
       this.syncCtl();
     };
+    this.syncBtn.onclick = () => {
+      this.prefs.sync = !this.prefs.sync;
+      this.savePrefs();
+      const was = this.previewing;
+      this.stopPreview();
+      this.syncCtl();
+      this.syncInfo();
+      if (was) this.togglePlay();
+    };
     this.vol.value = String(this.prefs.volume);
     this.vol.oninput = () => {
       this.prefs.volume = Number(this.vol.value);
       this.audio.volume = this.prefs.volume;
+      this.sync.volume = this.prefs.volume;
       this.savePrefs();
     };
     q<HTMLButtonElement>('.files-insert').onclick = () => void this.insertSelected();
@@ -618,6 +662,7 @@ export class FileBrowser {
     this.audio.removeAttribute('src');
     this.drawWave();
     this.info.textContent = '';
+    this.el.querySelector<HTMLElement>('.files-tempo')!.hidden = true;
   }
 
   private async select(item: FileItem, play: boolean): Promise<void> {
@@ -641,10 +686,12 @@ export class FileBrowser {
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = URL.createObjectURL(file);
     this.audio.src = this.url;
-    if (play) void this.audio.play().catch(() => {});
-    if (!this.meta.has(item.key) && file.size <= DECODE_MAX) {
+    // SYNC braucht den dekodierten Klang (Web Audio); ohne SYNC spielt das <audio>-Element sofort
+    if (play && !this.prefs.sync) void this.audio.play().catch(() => {});
+    if (file.size <= DECODE_MAX && !this.bufs.has(item.key)) {
       try {
         const buf = await this.app.engine.ctx.decodeAudioData(await file.arrayBuffer());
+        this.keepBuf(item.key, buf);
         this.meta.set(item.key, { duration: buf.duration, channels: buf.numberOfChannels, rate: buf.sampleRate, peaks: overview(buf) });
         const small = row?.querySelector('small');
         if (small) small.textContent = formatDuration(buf.duration);
@@ -655,19 +702,83 @@ export class FileBrowser {
     if (gen !== this.selGen) return;
     this.syncInfo();
     this.drawWave();
+    if (play && this.prefs.sync) await this.playSynced(item);
+  }
+
+  private keepBuf(key: string, buf: AudioBuffer): void {
+    this.bufs.delete(key);
+    this.bufs.set(key, buf);
+    // Nur die letzten paar im Speicher (ein Ordner voller Loops wäre sonst schnell einige 100 MB)
+    while (this.bufs.size > 8) this.bufs.delete(this.bufs.keys().next().value!);
+  }
+
+  private loopOf(item: FileItem): LoopInfo | null {
+    const buf = this.bufs.get(item.key);
+    const p = this.app.project;
+    return buf ? loopInfo(item.name, buf.duration, p.beatsPerBar, p.bpm) : null;
+  }
+
+  /** Im Takt vorhören; Loops vorher aufs Session-Tempo dehnen. from: Startpunkt (0 … 1) ohne Playback */
+  private async playSynced(item: FileItem, from = 0): Promise<void> {
+    const buf = this.bufs.get(item.key);
+    if (!buf) {
+      // Zu groß zum Dekodieren: normal abspielen
+      void this.audio.play().catch(() => {});
+      return;
+    }
+    const gen = this.selGen;
+    const bpm = this.app.project.bpm;
+    const loop = this.loopOf(item);
+    if (!loop) {
+      this.sync.play(buf, null, from * buf.duration);
+    } else {
+      const f = warpFactor(loop.bpm, bpm);
+      const key = `${item.key}@${bpm}`;
+      let job = this.stretched.get(key);
+      if (!job) {
+        job = Math.abs(f - 1) < 1e-4 ? Promise.resolve(buf) : stretchBuffer(buf, f, loop.mode);
+        this.stretched.set(key, job);
+        while (this.stretched.size > 8) this.stretched.delete(this.stretched.keys().next().value!);
+      }
+      let st: AudioBuffer;
+      try {
+        st = await job;
+      } catch (e) {
+        this.stretched.delete(key);
+        this.app.setStatus(`${item.name}: ${(e as Error).message}`);
+        return;
+      }
+      // Inzwischen eine andere Datei gewählt oder gestoppt: nichts starten
+      if (gen !== this.selGen || this.selected !== item) return;
+      const len = (loop.beats * 60) / bpm;
+      this.sync.play(st, len, from * len);
+    }
+    this.syncCtl();
+    this.animate();
+  }
+
+  private get previewing(): boolean {
+    return !this.audio.paused || this.sync.active;
   }
 
   private syncInfo(): void {
     const it = this.selected;
     if (!it) return;
     const m = this.meta.get(it.key);
+    const loop = this.prefs.sync ? this.loopOf(it) : null;
+    const bpm = this.app.project.bpm;
+    // Loop: Originaltempo → Session-Tempo als eigenes Schild rechts (bleibt auch bei langen Namen lesbar)
+    const tempo = this.el.querySelector<HTMLElement>('.files-tempo')!;
+    tempo.hidden = !loop;
+    tempo.textContent = loop ? `LOOP ${Math.round(loop.bpm)}${Math.abs(loop.bpm - bpm) > 0.01 ? ` → ${Math.round(bpm)}` : ''} BPM` : '';
     this.info.textContent = m ? `${it.name} · ${formatDuration(m.duration)} · ${m.channels === 1 ? 'MONO' : 'STEREO'}` : it.name;
     this.info.title = this.info.textContent;
   }
 
   private togglePlay(): void {
     if (!this.selected) return;
-    if (!this.audio.paused) this.stopPreview();
+    if (this.previewing) this.stopPreview();
+    else if (this.prefs.sync) void this.playSynced(this.selected);
     else {
       this.audio.currentTime = 0;
       void this.audio.play().catch(() => {});
@@ -676,6 +787,7 @@ export class FileBrowser {
 
   stopPreview(): void {
     this.audio.pause();
+    this.sync.stop();
     if (this.raf !== null) cancelAnimationFrame(this.raf);
     this.raf = null;
     // Kein Layout lesen, solange der Browser nicht zu sehen ist (wird aus dem Rendern gerufen)
@@ -686,15 +798,23 @@ export class FileBrowser {
     const m = this.selected && this.meta.get(this.selected.key);
     if (!m || !this.audio.src) return;
     const r = this.wave.getBoundingClientRect();
-    this.audio.currentTime = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width)) * m.duration;
+    const frac = Math.max(0, Math.min(1, (e.clientX - r.left) / r.width));
+    if (this.prefs.sync && this.bufs.has(this.selected!.key)) {
+      // Im Takt: läuft das Playback, bestimmt es die Stelle; sonst ab dem angetippten Punkt
+      this.stopPreview();
+      void this.playSynced(this.selected!, frac);
+      return;
+    }
+    this.audio.currentTime = frac * m.duration;
     void this.audio.play().catch(() => {});
   }
 
   private syncCtl(): void {
-    const playing = !this.audio.paused;
+    const playing = this.previewing;
     this.playBtn.innerHTML = playing ? ICON.stop : ICON.play;
     this.playBtn.classList.toggle('on', playing);
     this.autoBtn.classList.toggle('on', this.prefs.auto);
+    this.syncBtn.classList.toggle('on', this.prefs.sync);
     if (!playing) this.drawWave();
   }
 
@@ -703,7 +823,12 @@ export class FileBrowser {
     if (this.raf !== null) return;
     const step = () => {
       this.raf = null;
-      if (this.audio.paused) return this.drawWave();
+      // SYNC: Loop-Sprung/Start/Stopp des Playbacks verfolgen
+      const syncing = this.sync.tick();
+      if (this.audio.paused && !syncing) {
+        this.syncCtl();
+        return this.drawWave();
+      }
       this.drawWave();
       this.raf = requestAnimationFrame(step);
     };
@@ -743,8 +868,9 @@ export class FileBrowser {
       const y1 = h / 2 - lo * (h / 2 - 2);
       g.fillRect(x, y0, 1, Math.max(1, y1 - y0));
     }
-    if (!this.audio.paused && m.duration > 0) {
-      const x = Math.round((this.audio.currentTime / m.duration) * w);
+    const frac = this.sync.active ? this.sync.progress() : !this.audio.paused && m.duration > 0 ? this.audio.currentTime / m.duration : null;
+    if (frac !== null) {
+      const x = Math.round(frac * w);
       g.fillStyle = 'rgba(0, 0, 0, 0.45)';
       g.fillRect(0, 0, x, h);
       g.fillStyle = '#ffd54a';

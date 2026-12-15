@@ -501,3 +501,26 @@ main.files-open > .edit-window {
   }
 }
 .files.away { display: none; }
+
+.files-sync {
+  letter-spacing: 0.5px;
+}
+
+/* Loop-Tempo im Vorhör-Display, unten rechts */
+.files-tempo {
+  position: absolute;
+  right: 4px;
+  bottom: 3px;
+  padding: 0 4px;
+  background: rgba(11, 18, 14, 0.85);
+  border: 1px solid rgba(255, 213, 74, 0.5);
+  border-radius: 2px;
+  color: #ffd54a;
+  font: bold 9px var(--font-mono);
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.files-tempo[hidden] {
+  display: none;
+}
