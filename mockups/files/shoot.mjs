@@ -117,6 +117,19 @@ for (const size of sizes) {
   await page.mouse.up();
   await page.waitForTimeout(800);
   await page.screenshot({ path: `${out}/4-abgelegt-${size}.png` });
+  // SYNC: Playback läuft, Loop im Session-Tempo vorhören
+  await page.evaluate(async () => {
+    const a = window.fastdaw;
+    await a.setBpm(100);
+    await a.engine.resume();
+    a.togglePlay();
+  });
+  await page.locator('.files-back').click();
+  await page.locator('.files-row.dir', { hasText: 'Loops' }).click();
+  await page.locator('.files-row.file', { hasText: 'Beat 120' }).click();
+  await page.waitForTimeout(1800);
+  await page.screenshot({ path: `${out}/5-sync-${size}.png` });
+  await page.evaluate(() => window.fastdaw.stop());
   await ctx.close();
 }
 await browser.close();

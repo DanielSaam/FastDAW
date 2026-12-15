@@ -111,3 +111,43 @@ test('Hochformat: Browser unten, Spuren darüber; bleibt nach Neustart offen', a
   await expect(page.locator('.files')).toBeHidden();
   expect(daw.errors).toEqual([]);
 });
+
+test('SYNC: Loop im Session-Tempo, Vorhören endet mit dem Playback', async ({ daw, page }) => {
+  await page.evaluate(() => window.fastdaw.setBpm(100));
+  await page.locator('.rc-files').tap();
+  await page.locator('.files-row.place.library').tap();
+  const chooser = page.waitForEvent('filechooser');
+  await page.locator('.files-act', { hasText: '+ DATEIEN' }).tap();
+  await (await chooser).setFiles([
+    { name: 'Beat 120 BPM.wav', mimeType: 'audio/wav', buffer: makeWav({ seconds: 4, freq: 0, amp: 0.6, pulseBpm: 120 }) },
+    { name: 'Kick 01.wav', mimeType: 'audio/wav', buffer: makeWav({ seconds: 0.5, freq: 60, amp: 0.8 }) },
+  ]);
+  await expect(page.locator('.files-sync')).toHaveClass(/on/);
+
+  // Playback läuft, Loop antippen: wird auf 100 BPM gedehnt und spielt im Takt mit
+  await page.evaluate(async () => {
+    const a = window.fastdaw;
+    await a.engine.resume();
+    a.togglePlay();
+  });
+  await expect.poll(() => page.evaluate(() => window.fastdaw.engine.playing)).toBe(true);
+  await page.locator('.files-row.file', { hasText: 'Beat 120' }).tap();
+  await expect(page.locator('.files-tempo')).toHaveText('LOOP 120 → 100 BPM');
+  await expect(page.locator('.files-play')).toHaveClass(/on/);
+
+  // One-Shot: kein Tempo-Hinweis
+  await page.locator('.files-row.file', { hasText: 'Kick 01' }).tap();
+  await expect(page.locator('.files-tempo')).toBeHidden();
+  await page.locator('.files-row.file', { hasText: 'Beat 120' }).tap();
+  await expect(page.locator('.files-play')).toHaveClass(/on/);
+
+  // Stopp des Playbacks beendet das Vorhören im Takt
+  await page.evaluate(() => window.fastdaw.stop());
+  await expect(page.locator('.files-play')).not.toHaveClass(/on/);
+
+  // SYNC aus: Info ohne Loop-Tempo
+  await page.locator('.files-sync').tap();
+  await expect(page.locator('.files-sync')).not.toHaveClass(/on/);
+  await expect(page.locator('.files-tempo')).toBeHidden();
+  expect(daw.errors).toEqual([]);
+});
