@@ -12,6 +12,7 @@ import type { ChannelComp } from '../comp';
 import { type ChannelEq, eqFilters, filterActive } from '../eq';
 import { WorkletFx } from '../fx/workletfx';
 import type { StripParams } from './stripdsp';
+import { unplug } from './unplug';
 
 /** Zeit für die wet/dry-Überblendung, bevor ein neutraler Kanalzug abgetrennt wird */
 const BYPASS_MS = 120;
@@ -93,7 +94,7 @@ export class ChannelStrip {
   private connectWet(on: boolean): void {
     if (on === this.wetConnected) return;
     if (on) this.input.connect(this.proc.input);
-    else this.input.disconnect(this.proc.input);
+    else unplug(this.input, this.proc.input, 'Kanalzug EQ/DYN');
     this.wetConnected = on;
   }
 

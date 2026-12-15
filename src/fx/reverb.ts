@@ -9,6 +9,7 @@
 // LOW CUT und HIGH CUT sind normale Filter dahinter, die drehen also ohne Neuberechnung.
 import type { FxDef, FxProcessor } from './types';
 import { REVERB_TYPES, generateIr } from './reverbir';
+import { unplug } from '../audio/unplug';
 
 /** So lange nach der letzten Knopfbewegung wird die neue Impulsantwort gerechnet (ms) */
 const IR_DEBOUNCE = 90;
@@ -96,7 +97,7 @@ class ReverbProcessor implements FxProcessor {
     this.convGain = g;
     if (!old || !oldGain) return;
     if (!smooth) {
-      this.pre.disconnect(old);
+      unplug(this.pre, old, 'Hall');
       oldGain.disconnect();
       return;
     }
@@ -105,7 +106,7 @@ class ReverbProcessor implements FxProcessor {
     g.gain.linearRampToValueAtTime(1, now + XFADE);
     oldGain.gain.setValueAtTime(1, now);
     oldGain.gain.linearRampToValueAtTime(0, now + XFADE);
-    this.pre.disconnect(old);
+    unplug(this.pre, old, 'Hall');
     setTimeout(() => oldGain.disconnect(), (XFADE + 0.05) * 1000);
   }
 }

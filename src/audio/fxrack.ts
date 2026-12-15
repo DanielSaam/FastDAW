@@ -13,6 +13,7 @@
 import { fxDef } from '../fx/registry';
 import type { FxDef } from '../fx/types';
 import type { FxProcessor, FxUnit } from '../fx/types';
+import { unplug } from './unplug';
 
 class Slot {
   readonly input: GainNode;
@@ -85,7 +86,7 @@ class Slot {
   private connect(on: boolean): void {
     if (on === this.connected) return;
     if (on) this.input.connect(this.proc.input);
-    else this.input.disconnect(this.proc.input);
+    else unplug(this.input, this.proc.input, 'FX-Slot');
     this.connected = on;
   }
 

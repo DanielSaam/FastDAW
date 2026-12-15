@@ -11,6 +11,7 @@
 // wie ein String-Ensemble. AGE dunkelt das Nutzsignal ab und sättigt es leicht, wie eine
 // müde Eimerkette. Stimmen, die der Modus nicht braucht, sind abgesteckt und rechnen nicht.
 import type { FxDef, FxProcessor } from './types';
+import { unplug } from '../audio/unplug';
 
 export const CHORUS_MODES = ['I', 'II', 'ENS'];
 /** Grundverzögerung (s) und maximaler Hub (s) bei DEPTH 100 % */
@@ -146,7 +147,7 @@ class ChorusProcessor implements FxProcessor {
       }
       if (on !== line.connected) {
         if (on) this.mono.connect(line.delay);
-        else this.mono.disconnect(line.delay);
+        else unplug(this.mono, line.delay, 'Chorus');
         line.connected = on;
       }
     });
