@@ -21,6 +21,7 @@ import { type MonitorMode, inputLive, loadMonitorMode, recordWindow, saveMonitor
 import { METER_FFT, hasSignal } from './meter';
 import { beatInBar, concatChunks, detectLatency, firstBeatIndex, takeStart } from './dsp';
 import { type Range, type Segment, firstSegment, nextSegment, positionAt } from '../timeline';
+import { unplug } from './unplug';
 
 /** So lange Stille, bis der Audio-Kontext schlafen geht (ms) */
 export const SLEEP_MS = 30_000;
@@ -594,7 +595,7 @@ export class AudioEngine {
       ch.pdcFrames = frames;
       if (!ch.pdc) {
         ch.pdc = this.ctx.createDelay(PDC_MAX);
-        ch.fx.output.disconnect(ch.amute);
+        unplug(ch.fx.output, ch.amute, 'PDC');
         ch.fx.output.connect(ch.pdc).connect(ch.amute);
       }
       const d = ch.pdc.delayTime;

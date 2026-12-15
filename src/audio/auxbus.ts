@@ -3,6 +3,7 @@
 import { type AuxReturn, type Send, sendGain, sendOpen } from '../auxsend';
 import { dbToGain } from '../model';
 import { FxRack } from './fxrack';
+import { unplug } from './unplug';
 
 /** Zeit (ms), nach der ein zugedrehter Weg wirklich getrennt wird (erst klickfrei ausblenden) */
 const UNPLUG_MS = 120;
@@ -60,7 +61,7 @@ export class ChannelSends {
   private plug(i: number, to: AudioNode | null): void {
     const from = this.source[i];
     if (from === to) return;
-    if (from) from.disconnect(this.gains[i]);
+    if (from) unplug(from, this.gains[i], 'Send');
     if (to) to.connect(this.gains[i]);
     this.source[i] = to;
   }
@@ -138,7 +139,7 @@ export class ReturnChain {
   private connect(on: boolean): void {
     if (on === this.connected) return;
     if (on) this.input.connect(this.rack.input);
-    else this.input.disconnect(this.rack.input);
+    else unplug(this.input, this.rack.input, 'Aux-Return');
     this.connected = on;
   }
 }

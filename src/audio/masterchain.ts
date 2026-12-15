@@ -14,6 +14,7 @@ import { dbToGain } from '../model';
 import { FxRack } from './fxrack';
 import workletUrl from './dsp-worklet.ts?worker&url';
 import { markDspReady } from './dspstate';
+import { unplug } from './unplug';
 
 interface Proc {
   input: AudioNode;
@@ -79,7 +80,7 @@ export class Insert {
   private connect(on: boolean): void {
     if (on === this.connected || !this.proc) return;
     if (on) this.input.connect(this.proc.input);
-    else this.input.disconnect(this.proc.input);
+    else unplug(this.input, this.proc.input, 'Master-Insert');
     this.connected = on;
   }
 
