@@ -69,7 +69,7 @@ export class GrNeedle {
     g.strokeStyle = '#222';
     g.lineWidth = 1.2;
     g.stroke();
-    const fs = Math.max(6, Math.min(11, h * 0.15));
+    const fs = Math.max(6, Math.min(this.big ? 15 : 11, h * 0.15));
     g.font = `600 ${fs}px "Arial Narrow", Arial, sans-serif`;
     g.textAlign = 'center';
     g.textBaseline = 'middle';
@@ -104,7 +104,8 @@ export class GrNeedle {
     // Zeigerträgheit: schnell nach links, gemächlich zurück
     const k = 1 - Math.exp(-dt / (gr > this.shown ? 0.03 : 0.25));
     this.shown += (gr - this.shown) * k;
-    if (Math.abs(this.shown - this.drawn) < 0.02 && this.face) return;
+    // Neu zeichnen auch nach Größenänderung (z. B. wenn die Nadel in ein anderes Modul umzieht)
+    if (Math.abs(this.shown - this.drawn) < 0.02 && this.face && this.size.w === this.w && this.size.h === this.h) return;
     this.draw();
   }
 
