@@ -1389,3 +1389,480 @@
 .mc-root[data-form='port'] .mc-ab {
   gap: 3px;
 }
+
+/* =====================================================================
+   Facelift (Dezember 2026): dunkle eloxierte Frontplatten mit Schrauben,
+   Modulköpfe mit leuchtender Farbkante, einheitliche Knopffarben.
+   Desktop: Brücke und Knöpfe wachsen mit der Fensterhöhe, die Module
+   verteilen ihre Bedienelemente über die ganze Höhe (kein leeres Pult).
+   ===================================================================== */
+
+.mc-desk {
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 3px),
+    linear-gradient(#1c1e22, #15171a 60%, #111315);
+  box-shadow: inset 0 2px 0 rgba(255, 255, 255, 0.06), inset 0 12px 18px -10px rgba(0, 0, 0, 0.8);
+}
+
+.mc-mod {
+  position: relative;
+  border: 1px solid #050506;
+  border-radius: 5px;
+  background:
+    radial-gradient(circle at 7px calc(100% - 7px), #6b6f76 0 1.5px, #1a1b1e 2px 3.2px, transparent 3.6px),
+    radial-gradient(circle at calc(100% - 7px) calc(100% - 7px), #6b6f76 0 1.5px, #1a1b1e 2px 3.2px, transparent 3.6px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.022) 0 1px, transparent 1px 2px),
+    linear-gradient(#2a2d32, #222428 45%, #1d1f23);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.1),
+    inset 0 -1px 0 rgba(0, 0, 0, 0.6),
+    0 2px 6px rgba(0, 0, 0, 0.55);
+}
+
+.mc-mod-label {
+  position: relative;
+  color: #e9ecef;
+  background: linear-gradient(#2b2e33, #1a1c20);
+  border-bottom: 1px solid #000;
+  box-shadow: inset 0 -3px 0 var(--band), 0 2px 10px color-mix(in srgb, var(--band) 35%, transparent);
+  text-shadow: none;
+}
+
+.mc-output .mc-mod-label {
+  color: #e9ecef;
+}
+
+.mc-mod.mc-out .mc-mod-label {
+  box-shadow: inset 0 -2px 0 #3a3d42;
+  filter: none;
+  color: #7d838b;
+}
+
+.mc-band {
+  background: linear-gradient(rgba(255, 255, 255, 0.025), rgba(0, 0, 0, 0.12));
+  border: 1px solid rgba(0, 0, 0, 0.45);
+  border-radius: 4px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.mc-band-name {
+  color: #e9ecef;
+}
+
+.mc-knob .rotary-legend b {
+  color: #d9dde2;
+}
+
+.mc-val {
+  border: 1px solid #000;
+  border-radius: 3px;
+}
+
+/* Knopf: dunkler Rändelkörper, farbiger Deckel mit Leuchtstrich */
+.mc-root .rotary-skirt {
+  background:
+    radial-gradient(circle, transparent 62%, rgba(0, 0, 0, 0.35) 70%),
+    repeating-conic-gradient(#111214 0 6deg, #24262a 6deg 12deg);
+  box-shadow: 0 4px 8px rgba(0, 0, 0, 0.75), 0 0 0 1px #000, inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.mc-root .rotary-cap {
+  background:
+    radial-gradient(circle at 40% 30%, rgba(255, 255, 255, 0.35), transparent 50%),
+    radial-gradient(circle at 50% 50%, var(--cap), color-mix(in srgb, var(--cap) 45%, #000) 96%);
+}
+
+.mc-root .rotary-cap i {
+  width: 3px;
+  margin-left: -1.5px;
+  background: #fff;
+  box-shadow: 0 0 3px rgba(255, 255, 255, 0.7);
+}
+
+.mc-root .rotary-ticks {
+  stroke: #9aa1aa;
+}
+
+/* GR-Leisten im Kompressor und Limiter */
+.mc-limleds-label {
+  display: none;
+  font: bold 9px var(--font-ui);
+  letter-spacing: 1px;
+  color: #9aa0a8;
+}
+
+.mc-limleds i {
+  background: #2e2a12;
+}
+
+.mc-limleds i.red {
+  background: #33120f;
+}
+
+.mc-limleds i.red.on {
+  background: #ff3527;
+  box-shadow: 0 0 6px #ff3527;
+}
+
+/* EQ-Anzeige: Spektrum (Fläche) und Kurve übereinander */
+.mc-eqview {
+  display: none;
+  position: relative;
+  border-width: 2px;
+  overflow: hidden;
+}
+
+.mc-eqview canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  border: 0;
+  flex: none;
+}
+
+.mc-root[data-form='desk'] .mc-eqcurve {
+  flex: none;
+  height: 100%;
+  border-width: 0;
+}
+
+/* ===================================================== Desktop: Platz nutzen */
+
+.mc-root[data-form='desk'] {
+  /* Knopfgrößen wachsen mit der Fensterhöhe (1440 × 900: 63/46, 1920 × 1080: 84/61, 2560 × 1440: 112/80) */
+  --kn: clamp(54px, min(8vh, 4.4vw), 112px);
+  --kn2: clamp(42px, min(5.8vh, 3.2vw), 80px);
+  --mc-txt: clamp(10px, 1.05vh, 13px);
+}
+
+.mc-root[data-form='desk'] .mc-head {
+  padding: 6px 12px;
+  background: linear-gradient(#1f2125, #131417);
+  border-bottom: 1px solid #000;
+}
+
+.mc-root[data-form='desk'] .mc-bridge {
+  height: clamp(190px, 22vh, 300px);
+  gap: 14px;
+  padding: 12px 18px;
+  background:
+    linear-gradient(rgba(255, 255, 255, 0.04), transparent 30%),
+    linear-gradient(#1d1f23, #121316);
+}
+
+.mc-root[data-form='desk'] .mc-vubox {
+  gap: 10px;
+}
+
+.mc-root[data-form='desk'] .mc-vu.vu {
+  width: auto;
+  height: 100%;
+  aspect-ratio: 1.5;
+}
+
+.mc-root[data-form='desk'] .mc-lufsbox {
+  width: clamp(300px, 19vw, 400px);
+}
+
+.mc-root[data-form='desk'] .mc-lufs {
+  padding: 8px 14px 10px;
+}
+
+.mc-root[data-form='desk'] .mc-lufs-big .mc-lufs-main b,
+.mc-root[data-form='desk'] .mc-lufs-main b {
+  font-size: clamp(40px, 5.6vh, 68px);
+}
+
+.mc-root[data-form='desk'] .mc-lufs-main small,
+.mc-root[data-form='desk'] .mc-lufs-row small {
+  font-size: 10px;
+}
+
+.mc-root[data-form='desk'] .mc-lufs-row {
+  font-size: clamp(13px, 1.6vh, 18px);
+}
+
+.mc-root[data-form='desk'] .mc-target-bar {
+  height: 10px;
+}
+
+.mc-root[data-form='desk'] .mc-target-scale {
+  height: 12px;
+  font-size: 9px;
+}
+
+.mc-root[data-form='desk'] .mc-scopes {
+  gap: 10px;
+  grid-template-columns: 1.4fr 1fr;
+}
+
+.mc-root[data-form='desk'] .mc-grbox:empty {
+  display: none;
+}
+
+.mc-root[data-form='desk'] .mc-desk {
+  gap: 12px;
+  padding: 12px 0;
+}
+
+.mc-root[data-form='desk'] .mc-cheek {
+  margin: -12px 0;
+}
+
+.mc-root[data-form='desk'] .mc-mod-label {
+  height: 30px;
+  font-size: 13px;
+  line-height: 30px;
+  letter-spacing: 4px;
+}
+
+/* Modul: oben Anzeige/Knöpfe, unten die Tasten; die Knopfgruppe nimmt den Rest der Höhe */
+.mc-root[data-form='desk'] .mc-mod-body {
+  justify-content: flex-start;
+  gap: 2vh;
+  padding: 14px 12px 16px;
+}
+
+.mc-root[data-form='desk'] .mc-mod-body > .mc-knobs,
+.mc-root[data-form='desk'] .mc-mod-body > .mc-bands {
+  margin: 0;
+}
+
+.mc-root[data-form='desk'] .mc-mod-body > .mc-foot {
+  margin-top: auto;
+}
+
+.mc-root[data-form='desk'] .mc-knobs {
+  flex: 1 1 auto;
+  justify-content: space-evenly;
+  gap: 2vh;
+  max-height: 46vh;
+}
+
+.mc-root[data-form='desk'] .mc-input .mc-knobs {
+  flex: 0 0 auto;
+}
+
+.mc-root[data-form='desk'] .mc-knob {
+  gap: 4px;
+}
+
+.mc-root[data-form='desk'] .mc-knob .rotary-body {
+  width: var(--kn);
+  height: var(--kn);
+}
+
+.mc-root[data-form='desk'] .mc-knob.mc-k-xs .rotary-body {
+  width: var(--kn2);
+  height: var(--kn2);
+}
+
+.mc-root[data-form='desk'] .mc-knob .rotary-legend {
+  font-size: var(--mc-txt);
+  letter-spacing: 1.5px;
+  margin-top: -2px;
+}
+
+.mc-root[data-form='desk'] .mc-val {
+  font-size: calc(var(--mc-txt) + 1px);
+  min-width: 72px;
+  padding: 3px 6px;
+}
+
+/* GR-Nadel auf der Frontplatte von Kompressor und Limiter */
+.mc-root[data-form='desk'] .mc-mod-body > .mc-gr {
+  flex: 0 0 auto;
+  align-self: stretch;
+  width: auto;
+  height: clamp(120px, 17vh, 230px);
+  padding: 6px;
+  background: #0c0d0f;
+  border-radius: 4px;
+  box-shadow: inset 0 1px 4px #000, 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.mc-root[data-form='desk'] .mc-gr-label {
+  font-size: 10px;
+  letter-spacing: 2px;
+  color: #9aa0a8;
+}
+
+/* EQ: Anzeige oben gut 40 %, Bänder darunter über die volle Höhe */
+.mc-root[data-form='desk'] .mc-eqview {
+  display: block;
+  align-self: stretch;
+  flex: 1 1 40%;
+  min-height: 120px;
+}
+
+.mc-root[data-form='desk'] .mc-bands {
+  flex: 1 1 60%;
+  max-height: none;
+  gap: 10px;
+}
+
+.mc-root[data-form='desk'] .mc-band {
+  justify-content: space-evenly;
+  padding: 10px 6px 12px;
+}
+
+.mc-root[data-form='desk'] .mc-band-hpf {
+  justify-content: space-evenly;
+}
+
+.mc-root[data-form='desk'] .mc-band-name {
+  font-size: calc(var(--mc-txt) + 2px);
+  letter-spacing: 2px;
+}
+
+.mc-root[data-form='desk'] .mc-chip {
+  height: 24px;
+  min-width: 60px;
+  font-size: var(--mc-txt);
+}
+
+.mc-root[data-form='desk'] .mc-foot-txt,
+.mc-root[data-form='desk'] .mc-tp {
+  font-size: var(--mc-txt);
+}
+
+/* Kompressor: 3 × 2 große Knöpfe */
+.mc-root[data-form='desk'] .mc-comp-knobs {
+  display: grid;
+  grid-template-columns: repeat(3, auto);
+  align-content: space-evenly;
+  justify-content: space-evenly;
+  column-gap: 1vw;
+  row-gap: 2vh;
+  align-self: stretch;
+}
+
+.mc-root[data-form='desk'] .mc-limleds {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 8px 12px 18px;
+  background: #0c0d0f;
+  border-radius: 4px;
+  box-shadow: inset 0 1px 4px #000, 0 1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.mc-root[data-form='desk'] .mc-limleds-label {
+  display: block;
+  margin-right: 2px;
+}
+
+.mc-root[data-form='desk'] .mc-limleds i {
+  width: 16px;
+  height: 8px;
+}
+
+.mc-root[data-form='desk'] .mc-limleds span {
+  left: 50%;
+  top: 11px;
+  transform: translateX(-50%);
+  font-size: 9px;
+}
+
+/* Stereo: Phasen-Korrelation im Modul */
+.mc-corr-slot:empty {
+  display: none;
+}
+
+.mc-root[data-form='desk'] .mc-corr-slot {
+  align-self: stretch;
+}
+
+.mc-root[data-form='desk'] .mc-corr-slot .mc-corr {
+  grid-template-columns: 1fr;
+  row-gap: 5px;
+  padding: 10px 12px;
+  border-radius: 4px;
+}
+
+.mc-root[data-form='desk'] .mc-corr-slot .mc-corr-label {
+  grid-row: 1;
+  grid-column: 1;
+  font-size: 10px;
+  letter-spacing: 2px;
+  text-align: center;
+}
+
+.mc-root[data-form='desk'] .mc-corr-slot .mc-corr-leds,
+.mc-root[data-form='desk'] .mc-corr-slot .mc-corr-scale {
+  grid-column: 1;
+}
+
+.mc-root[data-form='desk'] .mc-corr-slot .mc-corr-leds i {
+  height: 14px;
+}
+
+.mc-root[data-form='desk'] .mc-corr-slot .mc-corr-scale {
+  font-size: 10px;
+}
+
+/* Ausgang */
+.mc-output {
+  background:
+    radial-gradient(circle at 7px calc(100% - 7px), #6b6f76 0 1.5px, #1a1b1e 2px 3.2px, transparent 3.6px),
+    radial-gradient(circle at calc(100% - 7px) calc(100% - 7px), #6b6f76 0 1.5px, #1a1b1e 2px 3.2px, transparent 3.6px),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.022) 0 1px, transparent 1px 2px),
+    linear-gradient(90deg, #26282c, #2e3136 50%, #26282c);
+}
+
+.mc-root[data-form='desk'] .mc-output {
+  flex: 0 0 clamp(150px, 9vw, 190px);
+}
+
+.mc-root[data-form='desk'] .mc-out-row .fader {
+  flex-basis: 72px;
+}
+
+.mc-root[data-form='desk'] .mc-out-row .peak-meter {
+  flex-basis: 40px;
+}
+
+.mc-root[data-form='desk'] .mc-btn {
+  height: 34px;
+}
+
+.mc-root[data-form='desk'] .mc-btn span {
+  font-size: 12px;
+  line-height: 28px;
+  padding: 0 10px;
+}
+
+/* Desktop: feste Breitenanteile, damit Anzeigen (GR-Nadel) die Module nicht aufblähen */
+.mc-root[data-form='desk'] .mc-mod {
+  min-width: 0;
+}
+.mc-root[data-form='desk'] .mc-eq { flex: 6 1 0; }
+.mc-root[data-form='desk'] .mc-comp { flex: 3 1 0; }
+.mc-root[data-form='desk'] .mc-stereo { flex: 1.5 1 0; min-width: 170px; }
+.mc-root[data-form='desk'] .mc-limit { flex: 2 1 0; min-width: 210px; }
+.mc-root[data-form='desk'] .mc-input { flex: 0 0 auto; min-width: 104px; }
+.mc-root[data-form='desk'] .mc-mod-body > .mc-gr {
+  min-width: 0;
+}
+.mc-root[data-form='desk'] .mc-mod-body > .mc-gr .gr-needle {
+  width: 100%;
+}
+
+.mc-root[data-form='desk'] .mc-bands {
+  min-width: 0;
+}
+.mc-root[data-form='desk'] .mc-band {
+  min-width: 0;
+}
+.mc-root[data-form='desk'] .mc-val {
+  min-width: min(72px, 100%);
+}
+.mc-root[data-form='desk'] .mc-comp-knobs {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  justify-items: center;
+  column-gap: 6px;
+}

@@ -210,6 +210,9 @@ function stepped(options: readonly number[], get: (m: MasterBus) => number, set:
   };
 }
 
+/** Stufen der GR-Leisten (dB) */
+const LIMIT_STEPS = [1, 2, 3, 6, 9, 12] as const;
+
 const fmtDb1 = (v: number) => `${v.toFixed(1)} dB`;
 const CH_LABEL: Record<EqChannel, string> = { ms: 'M+S', m: 'MID', s: 'SIDE' };
 const CH_NEXT: Record<EqChannel, EqChannel> = { ms: 'm', m: 's', s: 'ms' };
@@ -238,6 +241,11 @@ export class MasteringConsole {
   private toastTimer = 0;
   private chips: HTMLButtonElement[] = [];
   private limitLeds: HTMLElement[] = [];
+  private grBox!: HTMLElement;
+  private grWraps: HTMLElement[] = [];
+  private corr: HTMLElement;
+  private lufsBox: HTMLElement;
+  private corrSlot = h('div', 'mc-corr-slot');
   private bridge: HTMLElement;
   private desk: HTMLElement;
   private scroll: HTMLElement;
@@ -248,8 +256,12 @@ export class MasteringConsole {
   private histVals: number[] = [];
   private histAt = 0;
   private scopeSmooth = new Float32Array(0);
-  private eqCurve = h('canvas', 'lcd mc-eqcurve');
+  private eqView = h('div', 'lcd mc-eqview');
+  private eqSpec = h('canvas', 'mc-eqspec');
+  private eqCurve = h('canvas', 'mc-eqcurve');
   private eqKey = '';
+  /** Leere Anzeigen (ohne Signal) nur einmal je Größe zeichnen */
+  private idleKey = '';
   /** Schließen (im eigenen Fenster: Fenster zu) */
   onClose: () => void = () => {};
   /** Finger/Maus gerade auf einem Bedienelement (Fernsteuerung überschreibt dann nichts) */
@@ -332,7 +344,7 @@ export class MasteringConsole {
       v.el.classList.add('mc-vu');
       vuBox.append(v.el);
     }
-    const lufsBox = h('div', 'mc-lufsbox');
+    const lufsBox = (this.lufsBox = h('div', 'mc-lufsbox'));
     this.lufsEl = h('button', 'lcd mc-lufs');
     this.lufsEl.title = 'Antippen: Messung neu beginnen';
     this.lufsEl.innerHTML = `
@@ -340,7 +352,7 @@ export class MasteringConsole {
       <div class="mc-lufs-row"><span><small>M</small><i class="v-m"></i></span><span><small>S</small><i class="v-s"></i></span><span><small>LRA</small><i class="v-lra"></i></span><span class="mc-tpv"><small>TP</small><i class="v-tp"></i></span></div>
       <div class="mc-target"><div class="mc-target-bar"><i></i><b></b></div><div class="mc-target-scale"><span>-24</span><span>-18</span><span>-14</span><span>-9</span><span>-6</span></div></div>`;
     this.lufsEl.onclick = () => host.resetLoudness();
-    const corr = h('div', 'mc-corr');
+    const corr = (this.corr = h('div', 'mc-corr'));
     const leds = h('div', 'mc-corr-leds');
     for (let i = 0; i <= 20; i++) {
       const v = -1 + i * 0.1;
@@ -354,12 +366,13 @@ export class MasteringConsole {
     this.spectrum = h('canvas', 'lcd mc-spectrum');
     this.history = h('canvas', 'lcd mc-history');
     this.scopes.append(this.spectrum, this.history);
-    const grBox = h('div', 'mc-grbox');
+    const grBox = (this.grBox = h('div', 'mc-grbox'));
     this.needles = [new GrNeedle(true), new GrNeedle(true)];
     ['BUS COMP', 'LIMITER'].forEach((label, i) => {
       const w = h('div', 'mc-gr');
       w.append(this.needles[i].el, h('div', 'mc-gr-label', label));
       grBox.append(w);
+      this.grWraps.push(w);
     });
     this.bridge.append(vuBox, lufsBox, this.scopes, grBox);
 
@@ -388,6 +401,18 @@ export class MasteringConsole {
     this.ctrls.push(c);
   }
 
+  /** Pegelreduktions-Leiste (gelb, ab 6 dB rot) */
+  private grLeds(steps: readonly number[], into: HTMLElement[]): HTMLElement {
+    const leds = h('div', 'mc-limleds');
+    leds.append(h('b', 'mc-limleds-label', 'GR'));
+    for (const db of steps) {
+      const i = h('i', db >= 6 ? 'red' : 'yellow', `<span>${db}</span>`);
+      leds.append(i);
+      into.push(i);
+    }
+    return leds;
+  }
+
   private hwBtn(cls: string, label: string, onclick: () => void, title = ''): HTMLElement {
     const b = h('button', `hw-btn mc-btn ${cls}`, `<span>${label}</span>`);
     if (title) b.title = title;
@@ -407,11 +432,13 @@ export class MasteringConsole {
 
   private buildModules(): void {
     const host = this.host;
+    // Hauptknöpfe tragen die Farbe ihres Moduls, Nebenknöpfe (Frequenz, Zeiten, Verhältnis) sind graphitgrau
+    const GRAPHITE = '#4b5058';
     // INPUT
     {
-      const { body } = this.module('input', 'INPUT', '#5a5a52');
+      const { body } = this.module('input', 'INPUT', '#c9ccd1');
       const k = h('div', 'mc-knobs');
-      this.knob(k, 'TRIM', 'TRIM', '#d8d8d2', ranged(TRIM_RANGE, (m) => m.input.trim, (m, v) => (m.input.trim = v), formatDbSigned, 0.5), { detent: true });
+      this.knob(k, 'TRIM', 'TRIM', '#c9ccd1', ranged(TRIM_RANGE, (m) => m.input.trim, (m, v) => (m.input.trim = v), formatDbSigned, 0.5), { detent: true });
       const foot = h('div', 'mc-foot mc-foot-col');
       this.btn.phaseL = this.hwBtn('mc-sc', 'Ø L', () => host.edit((m) => (m.input.phaseL = !m.input.phaseL)), 'Phase links drehen');
       this.btn.phaseR = this.hwBtn('mc-sc', 'Ø R', () => host.edit((m) => (m.input.phaseR = !m.input.phaseR)), 'Phase rechts drehen');
@@ -420,18 +447,18 @@ export class MasteringConsole {
     }
     // EQ
     {
-      const { body } = this.module('eq', 'M/S MASTER EQ', '#3f5f7a');
+      const { body } = this.module('eq', 'M/S MASTER EQ', '#63f0ff');
       const bands = h('div', 'mc-bands');
       const hpf = h('div', 'mc-band mc-band-hpf');
       hpf.append(h('div', 'mc-band-name', 'HPF'));
-      this.knob(hpf, 'HPF', 'FREQ', '#8b8f94', stepped(MASTER_HPF_FREQS, (m) => m.eq.hpf, (m, v) => (m.eq.hpf = v), formatHz), { def: 0, small: true });
+      this.knob(hpf, 'HPF', 'FREQ', GRAPHITE, stepped(MASTER_HPF_FREQS, (m) => m.eq.hpf, (m, v) => (m.eq.hpf = v), formatHz), { def: 0, small: true });
       bands.append(hpf);
       MASTER_EQ_BANDS.forEach((spec, i) => {
         const col = h('div', 'mc-band');
         col.append(h('div', 'mc-band-name', spec.name + (spec.type === 'peaking' ? '' : ' <i>⌐</i>')));
         const gr: Range = { min: -MASTER_EQ_GAIN, max: MASTER_EQ_GAIN, def: 0 };
         this.knob(col, `${spec.name} GAIN`, 'GAIN', spec.color, ranged(gr, (m) => m.eq.bands[i].gain, (m, v) => (m.eq.bands[i].gain = v), formatDbSigned, 0.5), { detent: true });
-        this.knob(col, `${spec.name} FREQ`, 'FREQ', '#8b8f94', stepped(spec.freqs, (m) => m.eq.bands[i].freq, (m, v) => (m.eq.bands[i].freq = v), formatHz), { def: stepToNorm(spec.freqs.indexOf(spec.def), spec.freqs.length), small: true });
+        this.knob(col, `${spec.name} FREQ`, 'FREQ', GRAPHITE, stepped(spec.freqs, (m) => m.eq.bands[i].freq, (m, v) => (m.eq.bands[i].freq = v), formatHz), { def: stepToNorm(spec.freqs.indexOf(spec.def), spec.freqs.length), small: true });
         const chip = h('button', 'mc-chip');
         chip.title = 'Band wirkt auf Mitte + Seite, nur Mitte oder nur Seite';
         chip.onclick = () => host.edit((m) => (m.eq.bands[i].ch = CH_NEXT[m.eq.bands[i].ch]));
@@ -442,18 +469,19 @@ export class MasteringConsole {
       const foot = h('div', 'mc-foot');
       this.btn.eq = this.hwBtn('mc-in', 'IN', () => host.edit((m) => (m.eq.on = !m.eq.on)));
       foot.append(this.btn.eq, h('div', 'mc-foot-txt', 'M/S je Band · ±6 dB'));
-      body.append(this.eqCurve, bands, foot);
+      this.eqView.append(this.eqSpec, this.eqCurve);
+      body.append(this.eqView, bands, foot);
     }
     // BUS COMP
     {
-      const { body } = this.module('comp', 'BUS COMPRESSOR', '#45484d');
+      const { body } = this.module('comp', 'BUS COMPRESSOR', '#e0a040');
       const k = h('div', 'mc-knobs mc-comp-knobs');
-      this.knob(k, 'THRESHOLD', 'THRESH', '#d8d8d2', ranged(BUS_THRESHOLD, (m) => m.comp.threshold, (m, v) => (m.comp.threshold = v), fmtDb1), { def: rangeToNorm(BUS_THRESHOLD, BUS_THRESHOLD.def) });
-      this.knob(k, 'RATIO', 'RATIO', '#3a3a3a', stepped(BUS_RATIOS, (m) => m.comp.ratio, (m, v) => (m.comp.ratio = v), formatRatio), { def: stepToNorm(1, BUS_RATIOS.length) });
-      this.knob(k, 'ATTACK', 'ATTACK', '#5a3a2a', stepped(BUS_ATTACKS, (m) => m.comp.attack, (m, v) => (m.comp.attack = v), formatAttack), { def: stepToNorm(4, BUS_ATTACKS.length) });
-      this.knob(k, 'RELEASE', 'RELEASE', '#5a3a2a', stepped(BUS_RELEASES, (m) => m.comp.release, (m, v) => (m.comp.release = v), formatRelease), { def: 1 });
-      this.knob(k, 'MAKE-UP', 'MAKE-UP', '#c8201b', ranged(BUS_MAKEUP, (m) => m.comp.makeup, (m, v) => (m.comp.makeup = v), formatDbSigned), { def: 0 });
-      this.knob(k, 'MIX', 'MIX', '#8b8f94', ranged(BUS_MIX, (m) => m.comp.mix, (m, v) => (m.comp.mix = v), (v) => `${Math.round(v)} %`, 1), { def: 1 });
+      this.knob(k, 'THRESHOLD', 'THRESH', '#e0a040', ranged(BUS_THRESHOLD, (m) => m.comp.threshold, (m, v) => (m.comp.threshold = v), fmtDb1), { def: rangeToNorm(BUS_THRESHOLD, BUS_THRESHOLD.def) });
+      this.knob(k, 'RATIO', 'RATIO', GRAPHITE, stepped(BUS_RATIOS, (m) => m.comp.ratio, (m, v) => (m.comp.ratio = v), formatRatio), { def: stepToNorm(1, BUS_RATIOS.length) });
+      this.knob(k, 'ATTACK', 'ATTACK', GRAPHITE, stepped(BUS_ATTACKS, (m) => m.comp.attack, (m, v) => (m.comp.attack = v), formatAttack), { def: stepToNorm(4, BUS_ATTACKS.length) });
+      this.knob(k, 'RELEASE', 'RELEASE', GRAPHITE, stepped(BUS_RELEASES, (m) => m.comp.release, (m, v) => (m.comp.release = v), formatRelease), { def: 1 });
+      this.knob(k, 'MAKE-UP', 'MAKE-UP', '#e0a040', ranged(BUS_MAKEUP, (m) => m.comp.makeup, (m, v) => (m.comp.makeup = v), formatDbSigned), { def: 0 });
+      this.knob(k, 'MIX', 'MIX', GRAPHITE, ranged(BUS_MIX, (m) => m.comp.mix, (m, v) => (m.comp.mix = v), (v) => `${Math.round(v)} %`, 1), { def: 1 });
       const foot = h('div', 'mc-foot');
       this.btn.comp = this.hwBtn('mc-in', 'IN', () => host.edit((m) => (m.comp.on = !m.comp.on)));
       this.btn.sc = this.hwBtn('mc-sc', 'SC HPF', () => host.edit((m) => (m.comp.scHpf = !m.comp.scHpf)), 'Sidechain-Hochpass 90 Hz: Bässe pumpen nicht');
@@ -463,28 +491,23 @@ export class MasteringConsole {
     }
     // STEREO
     {
-      const { body } = this.module('stereo', 'STEREO', '#4a6a8a');
+      const { body } = this.module('stereo', 'STEREO', '#4aa3df');
       const k = h('div', 'mc-knobs');
-      this.knob(k, 'WIDTH', 'WIDTH', '#4a6a8a', ranged(WIDTH_RANGE, (m) => m.width.amount, (m, v) => (m.width.amount = v), formatWidth, 1), { def: 0.5, detent: true });
-      this.knob(k, 'BASS MONO', 'BASS MONO', '#4a6a8a', stepped(BASS_MONO_FREQS, (m) => m.width.bassMono, (m, v) => (m.width.bassMono = v), formatHz), { def: 0 });
+      this.knob(k, 'WIDTH', 'WIDTH', '#4aa3df', ranged(WIDTH_RANGE, (m) => m.width.amount, (m, v) => (m.width.amount = v), formatWidth, 1), { def: 0.5, detent: true });
+      this.knob(k, 'BASS MONO', 'BASS MONO', GRAPHITE, stepped(BASS_MONO_FREQS, (m) => m.width.bassMono, (m, v) => (m.width.bassMono = v), formatHz), { def: 0 });
       const foot = h('div', 'mc-foot');
       this.btn.width = this.hwBtn('mc-in', 'IN', () => host.edit((m) => (m.width.on = !m.width.on)));
       this.btn.mono = this.hwBtn('mc-mono', 'MONO', () => host.toggleMono(), 'Mono abhören (nur Lautsprecher, nicht im Export)');
       foot.append(this.btn.width, this.btn.mono);
-      body.append(k, foot);
+      body.append(k, this.corrSlot, foot);
     }
     // LIMITER
     {
-      const { body } = this.module('limit', 'LIMITER', '#8a2a24');
+      const { body } = this.module('limit', 'LIMITER', '#e0483c');
       const k = h('div', 'mc-knobs');
-      this.knob(k, 'GAIN', 'GAIN', '#c8201b', ranged(LIMIT_GAIN, (m) => m.limiter.gain, (m, v) => (m.limiter.gain = v), formatDbSigned), { def: 0 });
-      this.knob(k, 'CEILING', 'CEILING', '#d8d8d2', ranged(LIMIT_CEILING, (m) => m.limiter.ceiling, (m, v) => (m.limiter.ceiling = v), (v) => `${v.toFixed(1)} dBTP`), { def: rangeToNorm(LIMIT_CEILING, LIMIT_CEILING.def) });
-      const leds = h('div', 'mc-limleds');
-      for (const db of [1, 2, 3, 6, 9, 12]) {
-        const i = h('i', db >= 6 ? 'red' : 'yellow', `<span>${db}</span>`);
-        leds.append(i);
-        this.limitLeds.push(i);
-      }
+      this.knob(k, 'GAIN', 'GAIN', '#e0483c', ranged(LIMIT_GAIN, (m) => m.limiter.gain, (m, v) => (m.limiter.gain = v), formatDbSigned), { def: 0 });
+      this.knob(k, 'CEILING', 'CEILING', GRAPHITE, ranged(LIMIT_CEILING, (m) => m.limiter.ceiling, (m, v) => (m.limiter.ceiling = v), (v) => `${v.toFixed(1)} dBTP`), { def: rangeToNorm(LIMIT_CEILING, LIMIT_CEILING.def) });
+      const leds = this.grLeds(LIMIT_STEPS, this.limitLeds);
       const foot = h('div', 'mc-foot');
       this.btn.limit = this.hwBtn('mc-in', 'IN', () => host.edit((m) => (m.limiter.on = !m.limiter.on)));
       foot.append(this.btn.limit, h('div', 'mc-tp', '<i class="led"></i>TRUE PEAK'));
@@ -519,6 +542,18 @@ export class MasteringConsole {
       this.scroll.append(m.eq, m.comp, m.stereo, m.limit, m.input);
       this.desk.append(cheek(), this.scroll, m.output);
     } else this.desk.append(cheek(), m.input, m.eq, m.comp, m.stereo, m.limit, m.output, cheek());
+    // Desktop: Phasen-Korrelation gehört ins STEREO-Modul (die Brücke bekommt mehr Platz für die Lautheit)
+    // und die GR-Nadeln sitzen wie bei echten Bus-Kompressoren auf der Frontplatte ihres Moduls
+    if (form === 'desk') {
+      this.corrSlot.append(this.corr);
+      m.comp.querySelector('.mc-mod-body')!.prepend(this.grWraps[0]);
+      m.limit.querySelector('.mc-mod-body')!.prepend(this.grWraps[1]);
+    } else {
+      this.lufsBox.append(this.corr);
+      this.grBox.append(...this.grWraps);
+    }
+    this.eqKey = '';
+    this.idleKey = '';
   }
 
   // ---------- Öffnen / Anzeige ----------
@@ -703,7 +738,7 @@ export class MasteringConsole {
     const [cg, lg] = host.gr;
     this.needles[0].update(cg, dt);
     this.needles[1].update(lg, dt);
-    [1, 2, 3, 6, 9, 12].forEach((db, i) => this.limitLeds[i].classList.toggle('on', lg >= db - 0.25));
+    LIMIT_STEPS.forEach((db, i) => this.limitLeds[i].classList.toggle('on', lg >= db - 0.25));
     const pos = host.position;
     const min = Math.floor(pos / 60);
     const sec = pos - min * 60;
@@ -761,10 +796,14 @@ export class MasteringConsole {
       g.lineTo(x, hh);
       g.stroke();
     }
-    g.beginPath();
-    g.moveTo(0, hh / 2);
-    g.lineTo(w, hh / 2);
-    g.stroke();
+    for (const db of [0, 3, -3, 6, -6]) {
+      const y = hh / 2 - (db / 9) * (hh / 2 - 3);
+      g.strokeStyle = db ? 'rgba(99,240,255,0.07)' : 'rgba(99,240,255,0.18)';
+      g.beginPath();
+      g.moveTo(0, y);
+      g.lineTo(w, y);
+      g.stroke();
+    }
     const curve = (r: Float32Array, color: string) => {
       g.strokeStyle = color;
       g.shadowColor = color;
@@ -781,11 +820,20 @@ export class MasteringConsole {
     curve(rs, '#63f0ff');
     curve(rm, '#ffb02e');
     g.shadowBlur = 0;
-    g.font = 'bold 9px Arial';
+    const big = this.form === 'desk';
+    g.font = `bold ${big ? 11 : 9}px Arial`;
     g.fillStyle = '#ffb02e';
-    g.fillText('MID', 6, 12);
+    g.fillText('MID', 8, big ? 16 : 12);
     g.fillStyle = '#63f0ff';
-    g.fillText('SIDE', 32, 12);
+    g.fillText('SIDE', big ? 40 : 32, big ? 16 : 12);
+    if (big) {
+      g.font = '10px Arial';
+      g.fillStyle = 'rgba(99,240,255,0.45)';
+      g.textAlign = 'right';
+      for (const db of [6, 3, 0, -3, -6]) g.fillText(`${db > 0 ? '+' : ''}${db}`, w - 6, hh / 2 - (db / 9) * (hh / 2 - 3) - 3);
+      g.textAlign = 'left';
+      for (const [f, l] of [[50, '50'], [100, '100'], [500, '500'], [1000, '1k'], [5000, '5k'], [10000, '10k']] as const) g.fillText(l, (Math.log10(f / 20) / 3) * w + 3, hh - 4);
+    }
   }
 
   // ---------- Desktop: Spektrum und Lautheitsverlauf ----------
@@ -804,41 +852,94 @@ export class MasteringConsole {
       g.clearRect(0, 0, w, hh);
       return { g, w, hh };
     };
-    // Spektrum
+    // Spektrum (Brücke) und dasselbe Spektrum gefüllt hinter der EQ-Kurve
     const mags = this.host.spectrum();
+    const fx = (f: number, w: number) => (Math.log10(f / 20) / 3) * w;
+    const specGrid = (g: CanvasRenderingContext2D, w: number, hh: number) => {
+      g.strokeStyle = 'rgba(99,240,255,0.1)';
+      g.fillStyle = 'rgba(99,240,255,0.45)';
+      g.font = '10px Arial';
+      g.lineWidth = 1;
+      for (const [f, l] of [[50, '50'], [100, '100'], [200, '200'], [500, '500'], [1000, '1k'], [2000, '2k'], [5000, '5k'], [10000, '10k']] as const) {
+        g.beginPath();
+        g.moveTo(fx(f, w), 0);
+        g.lineTo(fx(f, w), hh);
+        g.stroke();
+        g.fillText(l, fx(f, w) + 3, hh - 4);
+      }
+      for (let db = -12; db >= -72; db -= 12) {
+        const y = (-(db + 6) / 84) * hh;
+        g.beginPath();
+        g.moveTo(0, y);
+        g.lineTo(w, y);
+        g.stroke();
+      }
+      g.fillStyle = 'rgba(99,240,255,0.8)';
+      g.font = 'bold 10px Arial';
+      g.fillText('SPECTRUM', 8, 14);
+    };
+    const specY = (s: Float32Array, i: number, hh: number) => {
+      // Anzeige mit 4,5 dB/Oktave Neigung (wie übliche Analyser): ausgewogene Musik liegt etwa waagrecht
+      const db = s[i] + SPEC_TILT * Math.log2(specFreq(i + 0.5) / 1000);
+      return Math.min(hh, Math.max(0, (-(db + 6) / 84) * hh));
+    };
     if (mags) {
+      this.idleKey = '';
       if (this.scopeSmooth.length !== mags.length) this.scopeSmooth = mags.slice();
       const s = this.scopeSmooth;
       for (let i = 0; i < s.length; i++) s[i] = mags[i] > s[i] ? mags[i] : s[i] + (mags[i] - s[i]) * 0.15;
-      const { g, w, hh } = sz(this.spectrum);
-      const fx = (f: number) => (Math.log10(f / 20) / 3) * w;
-      g.strokeStyle = 'rgba(99,240,255,0.1)';
-      g.fillStyle = 'rgba(99,240,255,0.45)';
-      g.font = '9px Arial';
-      for (const [f, l] of [[50, '50'], [100, '100'], [500, '500'], [1000, '1k'], [5000, '5k'], [10000, '10k']] as const) {
+      {
+        const { g, w, hh } = sz(this.spectrum);
+        specGrid(g, w, hh);
         g.beginPath();
-        g.moveTo(fx(f), 0);
-        g.lineTo(fx(f), hh);
+        for (let i = 0; i < s.length; i++) {
+          const x = (i / (s.length - 1)) * w;
+          if (i === 0) g.moveTo(x, specY(s, i, hh));
+          else g.lineTo(x, specY(s, i, hh));
+        }
+        g.strokeStyle = '#63f0ff';
+        g.shadowColor = '#63f0ff';
+        g.shadowBlur = 4;
+        g.lineWidth = 1.4;
         g.stroke();
-        g.fillText(l, fx(f) + 2, hh - 3);
+        g.shadowBlur = 0;
+        g.lineTo(w, hh);
+        g.lineTo(0, hh);
+        g.closePath();
+        const grad = g.createLinearGradient(0, 0, 0, hh);
+        grad.addColorStop(0, 'rgba(99,240,255,0.28)');
+        grad.addColorStop(1, 'rgba(99,240,255,0.02)');
+        g.fillStyle = grad;
+        g.fill();
       }
-      g.beginPath();
-      for (let i = 0; i < s.length; i++) {
-        const x = (i / (s.length - 1)) * w;
-        // Anzeige mit 4,5 dB/Oktave Neigung (wie übliche Analyser): ausgewogene Musik liegt etwa waagrecht
-        const db = s[i] + SPEC_TILT * Math.log2(specFreq(i + 0.5) / 1000);
-        const y = Math.min(hh, Math.max(0, (-(db + 6) / 84) * hh));
-        if (i === 0) g.moveTo(x, y);
-        else g.lineTo(x, y);
+      {
+        // hinter der EQ-Kurve: ruhige, gefüllte Fläche
+        const { g, w, hh } = sz(this.eqSpec);
+        g.beginPath();
+        g.moveTo(0, hh);
+        for (let i = 0; i < s.length; i++) g.lineTo((i / (s.length - 1)) * w, specY(s, i, hh));
+        g.lineTo(w, hh);
+        g.closePath();
+        const grad = g.createLinearGradient(0, 0, 0, hh);
+        grad.addColorStop(0, 'rgba(120,140,170,0.30)');
+        grad.addColorStop(1, 'rgba(120,140,170,0.04)');
+        g.fillStyle = grad;
+        g.fill();
       }
-      g.strokeStyle = '#63f0ff';
-      g.shadowColor = '#63f0ff';
-      g.shadowBlur = 4;
-      g.stroke();
-      g.shadowBlur = 0;
-      g.fillStyle = 'rgba(99,240,255,0.8)';
-      g.font = 'bold 9px Arial';
-      g.fillText('SPECTRUM', 6, 12);
+    } else {
+      // Kein Signal: Raster und Hinweis einmal zeichnen, statt leerer Kästen
+      const key = `${this.spectrum.clientWidth}x${this.spectrum.clientHeight}`;
+      if (key !== this.idleKey) {
+        this.idleKey = key;
+        const { g, w, hh } = sz(this.spectrum);
+        specGrid(g, w, hh);
+        g.fillStyle = 'rgba(99,240,255,0.35)';
+        g.font = 'bold 11px Arial';
+        g.textAlign = 'center';
+        g.fillText('KEIN SIGNAL', w / 2, hh / 2);
+        g.textAlign = 'left';
+        sz(this.eqSpec);
+      }
     }
     // Short-Term-Verlauf der letzten 60 s (alle 200 ms ein Punkt, nur während der Wiedergabe)
     const now = performance.now();
@@ -850,6 +951,23 @@ export class MasteringConsole {
     const { g, w, hh } = sz(this.history);
     const t = loudnessTarget(this.host.master.target).lufs;
     const yy = (l: number) => ((-6 - l) / 30) * hh;
+    g.strokeStyle = 'rgba(109,255,178,0.09)';
+    g.fillStyle = 'rgba(109,255,178,0.45)';
+    g.font = '10px Arial';
+    for (let l = -12; l >= -30; l -= 6) {
+      g.beginPath();
+      g.moveTo(0, yy(l));
+      g.lineTo(w, yy(l));
+      g.stroke();
+      g.fillText(String(l), 6, yy(l) - 3);
+    }
+    for (let sec = 10; sec < 60; sec += 10) {
+      const x = w - sec * (w / 60);
+      g.beginPath();
+      g.moveTo(x, 0);
+      g.lineTo(x, hh);
+      g.stroke();
+    }
     g.strokeStyle = 'rgba(255,176,46,0.6)';
     g.setLineDash([4, 3]);
     g.beginPath();
@@ -873,11 +991,13 @@ export class MasteringConsole {
       started = true;
     });
     g.stroke();
-    g.font = 'bold 9px Arial';
+    g.font = 'bold 10px Arial';
     g.fillStyle = '#6dffb2';
-    g.fillText('SHORT-TERM LUFS', 6, 12);
+    g.fillText('SHORT-TERM LUFS · 60 s', 8, 14);
     g.fillStyle = '#ffb02e';
-    g.fillText(`ZIEL ${t}`, w - 50, yy(t) - 4);
+    g.textAlign = 'right';
+    g.fillText(`ZIEL ${t}`, w - 8, yy(t) - 4);
+    g.textAlign = 'left';
   }
 }
 

@@ -10,7 +10,7 @@ const sizes = (sizesArg ? sizesArg.slice(8) : 'phone,portrait,desktop').split(',
 const views = rest.filter((a) => !a.startsWith('--'));
 const ALL = ['edit', 'mix', 'console', 'rack', 'roll', 'koloss'];
 const want = views.length ? views : ALL;
-const SIZE = { phone: [891, 411], portrait: [411, 891], desktop: [1440, 900] };
+const SIZE = { phone: [891, 411], portrait: [411, 891], desktop: [1440, 900], fhd: [1920, 1080], qhd: [2560, 1440] };
 mkdirSync(out, { recursive: true });
 const css = skin === 'base' ? '' : readFileSync(new URL(`./${skin}.css`, import.meta.url), 'utf8');
 const browser = await chromium.launch({ args: ['--autoplay-policy=no-user-gesture-required'] });
@@ -134,7 +134,7 @@ async function view(page, v) {
 for (const size of sizes) {
   const [w, h] = SIZE[size];
   for (const v of want) {
-    const page = await browser.newPage({ viewport: { width: w, height: h }, hasTouch: size !== 'desktop', deviceScaleFactor: 2 });
+    const page = await browser.newPage({ viewport: { width: w, height: h }, hasTouch: !['desktop', 'fhd', 'qhd'].includes(size), deviceScaleFactor: 2 });
     page.on('pageerror', (e) => console.error('pageerror', e.message));
     await setup(page);
     try {
@@ -145,9 +145,16 @@ for (const size of sizes) {
       } else if (v === 'mix') {
         await view(page, 'mix');
         await play(page);
-      } else if (v === 'console') {
+      } else if (v === 'console' || v === 'console-idle') {
         await view(page, 'mix');
-        await play(page);
+        if (v === 'console') await play(page);
+        // Mastering-Kette mit einem Werks-Preset einschalten, damit die Module leuchten
+        await page.evaluate(async () => {
+          const pr = await import('/src/masterpresets.ts');
+          const a = window.fastdaw;
+          pr.applyPreset(a.project.master, pr.FACTORY_PRESETS.find((p) => /POP/.test(p.name)) ?? pr.FACTORY_PRESETS[1]);
+          a.changed();
+        });
         await page.evaluate(() => document.querySelector('.topbar .view-mst')?.click());
         await page.waitForTimeout(1500);
       } else if (v === 'rack') {
