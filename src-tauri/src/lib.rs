@@ -2,6 +2,7 @@
 //! Die Oberfläche spricht die Engine über die Befehle unten an (src/audio/native/ im Web-Code).
 
 mod audio;
+mod files;
 mod midi;
 mod plugins;
 
@@ -270,6 +271,9 @@ pub fn run() {
             engine_render_progress,
             midi::midi_ports,
             midi::midi_open,
+            files::files_places,
+            files::files_list,
+            files::files_read,
         ])
         // Hauptfenster zu: auch das Mastering-Fenster schließen und die App beenden
         .on_window_event(|window, event| {
