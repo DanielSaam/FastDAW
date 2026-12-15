@@ -365,7 +365,7 @@ button {
 }
 
 .rc-markers .rc-btn {
-  flex: 0 0 40px;
+  flex: 0 0 34px;
   font-size: 13px;
   line-height: 1;
 }
@@ -5781,12 +5781,14 @@ body.reordering * {
   }
 
   .rc-markers .rc-btn {
-    flex: 0 0 26px;
+    flex: 0 0 24px;
   }
 
   .rc-label {
     padding-left: 2px;
     letter-spacing: 0;
+    font-size: 8px;
+    overflow: hidden;
   }
 
   .track-head .th-main {

@@ -2088,16 +2088,27 @@ export class App {
 
   // ---------- Import / Export ----------
 
-  async importFiles(files: FileList | File[]): Promise<void> {
+  /**
+   * Audiodateien als Clips importieren. Ohne at: ab dem Edit-Cursor auf die gewählte Spur (bzw. die
+   * nächsten). at (Ziehen aus dem Dateibrowser): an diese Stelle; trackId null = neue Spur am Ende.
+   */
+  async importFiles(files: FileList | File[], at?: { trackId: string | null; start: number }): Promise<void> {
     if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
     await this.engine.resume();
     // Ein Import ist ein Undo-Schritt, auch wenn er mehrere Dateien und neue Spuren umfasst
     this.holdHistory();
     const sel = this.track(this.ui.selectedTrackId);
-    const audio = (t: Track) => !t.hidden && t.kind !== 'folder';
+    const audio = (t: Track) => !t.hidden && t.kind !== 'folder' && !isInstrument(t);
     const tracks = this.project.tracks;
     // Ordner gewählt: auf seine erste Spur (bzw. die nächste normale Spur) importieren
-    let track: Track | undefined | null = sel && audio(sel) ? sel : (sel ? tracks.slice(tracks.indexOf(sel) + 1).find(audio) : undefined) ?? tracks.find(audio);
+    let track: Track | undefined | null = at
+      ? at.trackId
+        ? this.track(at.trackId)
+        : null
+      : sel && audio(sel)
+        ? sel
+        : ((sel ? tracks.slice(tracks.indexOf(sel) + 1).find(audio) : undefined) ?? tracks.find(audio));
+    if (track && !audio(track)) track = null;
     const gen = this.sessionGen;
     for (const file of Array.from(files)) {
       // Während des Dekodierens kann eine andere Session geöffnet worden sein: dort nichts ablegen
@@ -2126,7 +2137,7 @@ export class App {
         // Clip sofort in die Session, dann speichern: so schützt die Session die Aufnahme vor pruneAudio
         const id = uid();
         this.engine.buffers.set(id, buf);
-        const start = this.ui.cursor;
+        const start = at?.start ?? this.ui.cursor;
         this.replaceRange(track, start, start + buf.duration);
         const clip: Clip = { id: uid(), bufferId: id, name: file.name.replace(/\.[^.]+$/, ''), start, offset: 0, duration: buf.duration };
         track.clips.push(clip);
@@ -2148,6 +2159,41 @@ export class App {
     void this.ensurePersistent();
     this.changed(true);
     this.releaseHistory();
+  }
+
+  /** Audiodatei als Sample in den Sampler einer Instrument-Spur laden (Ziehen aus dem Dateibrowser) */
+  async loadSampleFile(trackId: string, file: File): Promise<void> {
+    if (this.engine.recording) return this.setStatus('Während der Aufnahme nicht möglich');
+    const gen = this.sessionGen;
+    let buf: AudioBuffer;
+    try {
+      this.setStatus(`Lade ${file.name}…`, true);
+      buf = await this.engine.ctx.decodeAudioData(await file.arrayBuffer());
+    } catch (e) {
+      console.error(e);
+      return this.setStatus(`${file.name} konnte nicht gelesen werden`);
+    }
+    const t = this.track(trackId);
+    if (gen !== this.sessionGen || !t?.instrument) return;
+    const id = uid();
+    await this.storeAudio(id, buf);
+    const i = t.instrument;
+    const old = i.sampler;
+    i.sampler = {
+      bufferId: id,
+      offset: 0,
+      duration: Math.min(buf.duration, 20),
+      name: file.name.replace(/\.[^.]+$/, ''),
+      root: old?.root ?? 60,
+      attack: old?.attack ?? 0.002,
+      release: old?.release ?? 0.15,
+      oneShot: old?.oneShot ?? false,
+      level: old?.level ?? 0,
+    };
+    i.kind = 'sampler';
+    this.pendingAudio.delete(id);
+    this.changed(true);
+    this.setStatus(`Sampler auf ${t.name}: ${i.sampler.name}`);
   }
 
   // ---------- Warp (Tempo folgen ohne Tonhöhenänderung) ----------

@@ -18,6 +18,7 @@ import { nativeEngine, prepareEngine } from './audio/create';
 import { isDesktop } from './audio/native/bridge';
 import { mountLatencyBadge } from './audio/native/panel';
 import { PianoRoll } from './ui/pianoroll';
+import { FileBrowser } from './ui/filebrowser';
 
 async function boot(): Promise<void> {
   // Desktop-App: zweites Fenster nur mit der Mastering-Konsole
@@ -62,7 +63,18 @@ async function boot(): Promise<void> {
   roll.onClose = () => app.emit(true);
   mastering.onClose = () => transport.render();
   const main = document.createElement('main');
-  main.append(edit.el, mix.el, rec.el);
+  // Dateibrowser: Seitenteil im Edit-Fenster, Dateien von dort auf die Spuren ziehen
+  const files = new FileBrowser(app, {
+    dropTarget: (x, y, d) => edit.dropTarget(x, y, d),
+    clearDrop: () => edit.clearDrop(),
+    layout: () => {
+      main.classList.toggle('files-open', files.isOpen && app.ui.view === 'edit');
+      edit.setFilesOpen(files.isOpen);
+    },
+  });
+  edit.onFiles = () => files.toggle();
+  main.append(edit.el, mix.el, rec.el, files.el);
+  if (files.wasOpen) void files.open();
   root.append(transport.el, main, mastering.el, roll.el, fx.el, session.el, session.browser.el, locations.el);
 
   let lastView = '';
@@ -73,7 +85,13 @@ async function boot(): Promise<void> {
     edit.el.classList.toggle('hidden', app.ui.view !== 'edit');
     mix.el.classList.toggle('hidden', app.ui.view !== 'mix');
     rec.el.classList.toggle('hidden', app.ui.view !== 'rec');
+    // Der Dateibrowser gehört zum Edit-Fenster: im Mixer und in der Aufnahme-Ansicht ausblenden
+    files.el.classList.toggle('away', app.ui.view !== 'edit');
+    main.classList.toggle('files-open', files.isOpen && app.ui.view === 'edit');
+
     const viewChanged = lastView !== app.ui.view;
+    // Vorhören endet, wenn das Edit-Fenster (und mit ihm der Browser) verschwindet
+    if (viewChanged && app.ui.view !== 'edit') files.stopPreview();
     lastView = app.ui.view;
     if (app.ui.view === 'edit') {
       if (structural || viewChanged) edit.render();
@@ -232,6 +250,14 @@ async function boot(): Promise<void> {
       // Duplicate wie Cmd/Strg+D in Pro Tools
       e.preventDefault();
       app.duplicateSelected();
+    } else if (e.altKey && !mod && e.code === 'KeyB') {
+      // Dateibrowser (wie der Workspace in Pro Tools); gehört zum Edit-Fenster
+      e.preventDefault();
+      if (app.ui.view !== 'edit') {
+        app.ui.view = 'edit';
+        if (!files.isOpen) void files.open();
+        app.emit(true);
+      } else files.toggle();
     } else if (e.altKey && !mod && e.code === 'KeyI') {
       // Mithören über den Kanalzug an/aus (Input Monitoring)
       e.preventDefault();

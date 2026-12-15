@@ -236,6 +236,10 @@ export const native = {
   /** Live gespielte Taste an das Instrument-Plugin einer Spur (vel 0 = loslassen) */
   note: (id: string, pitch: number, vel: number) => invoke<void>('engine_note', { id, pitch, vel }),
   koloss: (id: string, koloss: KolossSpec) => invoke<void>('engine_koloss', { id, koloss }),
+  /** Dateibrowser: Startorte, Ordnerinhalt (Unterordner + Audiodateien), Datei als Bytes */
+  filePlaces: () => invoke<{ name: string; path: string }[]>('files_places'),
+  fileList: (path: string) => invoke<{ name: string; dir: boolean; size: number }[]>('files_list', { path }),
+  fileRead: (path: string) => invoke<ArrayBuffer>('files_read', { path }),
 };
 
 /** Auftrag zum Offline-Rendern (src-tauri/src/audio/offline.rs) */

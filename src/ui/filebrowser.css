@@ -1,0 +1,503 @@
+/* Dateibrowser: Seitenteil im Edit-Fenster in der Optik "Studio bei Nacht" (eloxiertes Metall,
+   cyanfarbene VFD-Anzeigen). Quer links neben den Spuren, hochkant unten. */
+
+main {
+  --files-w: 250px;
+  --files-h: 42%;
+}
+
+main.files-open > .edit-window {
+  left: var(--files-w);
+}
+
+.files {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: var(--files-w);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  background: var(--panel-bg);
+  border-right: 2px solid #000;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.06);
+  color: var(--text);
+  min-height: 0;
+}
+
+.files-close {
+  flex: 0 0 30px;
+  height: 26px;
+  border: 1px solid var(--edge);
+  border-radius: 2px;
+  background: var(--btn);
+  box-shadow: var(--btn-hi);
+  color: var(--btn-fg);
+  font-size: 11px;
+  padding: 0;
+}
+
+.files-nav {
+  display: flex;
+  gap: 3px;
+  padding: 3px 4px 0;
+  flex: none;
+}
+
+.files-back {
+  flex: 0 0 30px;
+  height: 26px;
+  padding: 4px 7px;
+  border: 1px solid var(--edge);
+  border-radius: 2px;
+  background: var(--btn);
+  box-shadow: var(--btn-hi);
+  color: var(--btn-fg);
+}
+
+.files-back svg,
+.files-play svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  fill: currentColor;
+}
+
+.files.at-places .files-back {
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* Pfad als VFD-Zeile wie die Anzeigen am Pult */
+.files-crumb {
+  flex: 1;
+  min-width: 0;
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 6px;
+  background: var(--lcd-bg);
+  color: var(--vfd);
+  font: bold 11px var(--font-mono);
+  text-shadow: 0 0 5px rgba(111, 233, 255, 0.55);
+  box-shadow: inset 0 0 6px #000;
+  border: 1px solid #000;
+  border-radius: 2px;
+  white-space: nowrap;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.files-crumb::-webkit-scrollbar {
+  display: none;
+}
+
+.files-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 3px;
+  padding: 3px 4px;
+  flex: none;
+  border-bottom: 1px solid #000;
+}
+
+.files-search {
+  flex: 1 1 80px;
+  min-width: 0;
+  height: 24px;
+  padding: 0 6px;
+  background: var(--field);
+  color: var(--text);
+  border: 1px solid #000;
+  border-radius: 2px;
+  box-shadow: inset 0 1px 3px #000;
+  font: 11px var(--font-ui);
+}
+
+.files-actions {
+  display: flex;
+  gap: 3px;
+}
+
+.files-actions:empty {
+  display: none;
+}
+
+.files-act {
+  height: 24px;
+  padding: 0 6px;
+  border: 1px solid var(--edge);
+  border-radius: 2px;
+  background: var(--btn);
+  box-shadow: var(--btn-hi);
+  color: var(--btn-fg);
+  font: bold 9px var(--font-ui);
+  letter-spacing: 0.5px;
+  white-space: nowrap;
+}
+
+.files-act:active,
+.files-back:active,
+.files-close:active {
+  background: var(--btn-act);
+}
+
+.files-list {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  touch-action: pan-y;
+  background: #121417;
+  outline: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.files-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 32px;
+  padding: 0 0 0 6px;
+  border-bottom: 1px solid #1d2024;
+  cursor: pointer;
+  font-size: 12px;
+}
+
+.files-row:nth-child(even) {
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.files-row:active {
+  background: #1d2a33;
+}
+
+.files-row i {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--text-dim);
+}
+
+.files-row i svg {
+  width: 100%;
+  height: 100%;
+  display: block;
+  fill: currentColor;
+}
+
+.files-row.dir i,
+.files-row.place i {
+  color: #c9a45c;
+}
+
+.files-row.place.library i,
+.files-row.place.favorite i {
+  color: var(--vfd);
+}
+
+.files-row.file i {
+  color: #6aa9b6;
+}
+
+.fr-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.files-row small {
+  flex: none;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-dim);
+  font: 10px var(--font-mono);
+  padding-right: 6px;
+}
+
+.files-row.place {
+  flex-wrap: wrap;
+  row-gap: 0;
+  padding-top: 3px;
+  padding-bottom: 3px;
+}
+
+.files-row.place small {
+  flex: 1 0 100%;
+  max-width: none;
+  padding-left: 22px;
+  font-size: 9px;
+  direction: rtl;
+  text-align: left;
+}
+
+.files-row.sel {
+  background: linear-gradient(#24303b, #1a232c);
+  box-shadow: inset 3px 0 0 var(--vfd);
+  color: #fff;
+}
+
+.files-row.sel i {
+  color: var(--vfd);
+}
+
+/* Griff rechts: sofort ziehen, ohne langes Drücken */
+.files-grip {
+  flex: none;
+  width: 30px;
+  align-self: stretch;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #59606a;
+  touch-action: none;
+  cursor: grab;
+}
+
+.files-grip svg {
+  width: 14px;
+  height: 14px;
+  fill: currentColor;
+}
+
+.files-row.sel .files-grip {
+  color: var(--vfd);
+}
+
+.files-empty {
+  padding: 14px 10px;
+  color: var(--text-dim);
+  font-size: 11px;
+  line-height: 1.5;
+  text-align: center;
+}
+
+.files-preview {
+  flex: none;
+  padding: 4px;
+  border-top: 1px solid #000;
+  background: linear-gradient(#2a2e33, #202327);
+}
+
+.files-screen {
+  position: relative;
+}
+
+.files-wave {
+  display: block;
+  width: 100%;
+  height: 44px;
+  background: var(--lcd-bg);
+  border: 1px solid #000;
+  border-radius: 2px;
+  box-shadow: inset 0 0 8px #000;
+  cursor: pointer;
+}
+
+.files-info {
+  position: absolute;
+  left: 4px;
+  right: 4px;
+  top: 2px;
+  max-width: calc(100% - 8px);
+  width: fit-content;
+  padding: 0 3px;
+  background: rgba(11, 18, 14, 0.8);
+  pointer-events: none;
+  font: 10px var(--font-mono);
+  color: var(--vfd);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-ctl {
+  margin-top: 4px;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.files-ctl button {
+  height: 26px;
+  border: 1px solid var(--edge);
+  border-radius: 2px;
+  background: var(--btn);
+  box-shadow: var(--btn-hi);
+  color: var(--btn-fg);
+  font: bold 9px var(--font-ui);
+  letter-spacing: 0.5px;
+  padding: 0 6px;
+}
+
+.files-play {
+  flex: 0 0 34px;
+  padding: 5px 9px !important;
+}
+
+.files-ctl button.on {
+  background: var(--btn-on);
+  box-shadow: var(--btn-on-sh);
+  color: var(--vfd);
+}
+
+.files-play.on {
+  color: #7dff6a !important;
+}
+
+.files-vol {
+  flex: 1;
+  min-width: 30px;
+  accent-color: var(--vfd);
+  height: 26px;
+  margin: 0;
+}
+
+.files-insert {
+  white-space: nowrap;
+}
+
+.files-resize {
+  position: absolute;
+  top: 0;
+  right: -7px;
+  bottom: 0;
+  width: 12px;
+  cursor: ew-resize;
+  touch-action: none;
+  z-index: 1;
+}
+
+.files.dragging .files-list {
+  overflow: hidden;
+}
+
+/* Gezogene Datei am Finger */
+.files-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  padding: 4px 8px;
+  background: rgba(26, 35, 44, 0.92);
+  border: 1px solid #000;
+  border-radius: 3px;
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.6);
+  color: var(--text-dim);
+  font-size: 11px;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.files-ghost span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.files-ghost i {
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.files-ghost i svg {
+  width: 100%;
+  height: 100%;
+  fill: none;
+}
+
+.files-ghost.over {
+  color: #fff;
+  border-color: var(--vfd);
+}
+
+/* Rahmen im Edit-Fenster: hier landet der Clip */
+.drop-box {
+  position: absolute;
+  z-index: 2;
+  pointer-events: none;
+  border: 2px dashed var(--vfd);
+  border-radius: 3px;
+  background: rgba(111, 233, 255, 0.14);
+  color: var(--vfd);
+  font: bold 10px var(--font-ui);
+  letter-spacing: 1px;
+  padding: 4px 6px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
+.drop-box.sampler {
+  border-color: #ffb347;
+  background: rgba(255, 179, 71, 0.12);
+  color: #ffb347;
+}
+
+/* Taste im Lineal-Eck */
+.rc-files svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+  margin: auto;
+  fill: currentColor;
+}
+
+.rc-files.on {
+  background: var(--btn-on);
+  box-shadow: var(--btn-on-sh);
+  color: var(--vfd);
+}
+
+/* Telefon quer: etwas dichter */
+@media (max-height: 420px) {
+  .files-row {
+    min-height: 30px;
+  }
+
+  .files-wave {
+    height: 36px;
+  }
+}
+
+/* Hochkant: Browser unten über die ganze Breite, Spuren darüber */
+@media (orientation: portrait) and (max-width: 700px) {
+  main.files-open > .edit-window {
+    left: 0;
+    bottom: var(--files-h);
+  }
+
+  .files {
+    top: auto;
+    width: auto;
+    right: 0;
+    height: var(--files-h);
+    border-right: 0;
+    border-top: 2px solid #000;
+  }
+
+  .files-resize {
+    top: -8px;
+    right: 0;
+    left: 0;
+    bottom: auto;
+    width: auto;
+    height: 14px;
+    cursor: ns-resize;
+  }
+
+  .files-row {
+    min-height: 34px;
+  }
+}
+.files.away { display: none; }

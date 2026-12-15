@@ -10,7 +10,7 @@ import { activeUnits } from '../fx/registry';
 import { AUTO_MODE_LABEL, type AutoParam, insertPoint, staticValue, valueAt } from '../automation';
 import { VIEW_SHORT, chooseMode, chooseView, drawLane, laneValue, laneY } from './automation';
 import { type Fades, FADE_LABELS, MIN_FADE, clampGainDb, clipGainDb, fadeGainAt, crossfadeRoom, neighbor, nextShape, overlap, setCrossfade, trackFades } from '../fades';
-import { ancestors, dbToGain, folderContents, shownTracks } from '../model';
+import { ancestors, dbToGain, folderContents, isInstrument, shownTracks } from '../model';
 import { startReorder } from './reorder';
 import { folderDialog, groupMenu } from './groups';
 import { edgePartner } from '../groups';
@@ -69,6 +69,13 @@ export class EditWindow {
   private corner: HTMLElement;
   /** Öffnet die Memory-Locations-Liste (setzt main.ts) */
   onLocations: () => void = () => {};
+  /** Dateibrowser auf/zu (setzt main.ts) */
+  onFiles: () => void = () => {};
+
+  /** Taste im Lineal-Eck leuchtet, solange der Dateibrowser offen ist */
+  setFilesOpen(on: boolean): void {
+    this.corner.querySelector('.rc-files')!.classList.toggle('on', on);
+  }
   /** Öffnet das FX-Rack einer Spur */
   onFx: (trackId: string) => void = () => {};
   /** MIDI-Clip in der Piano Roll öffnen */
@@ -114,6 +121,7 @@ export class EditWindow {
         <span class="rc-label">MARKER</span>
         <button class="rc-btn" data-act="marker" title="Marker an der aktuellen Position setzen" aria-label="Marker setzen">+</button>
         <button class="rc-btn" data-act="locs" title="Memory Locations" aria-label="Memory Locations">☰</button>
+        <button class="rc-btn rc-files" data-act="files" title="Dateibrowser: Samples vorhören und auf Spuren ziehen (Alt+B)" aria-label="Dateibrowser"><svg viewBox="0 0 24 24"><path d="M2 6a2 2 0 012-2h5l2 2h9a2 2 0 012 2v10a2 2 0 01-2 2H4a2 2 0 01-2-2z"/></svg></button>
       </div>
       <div class="rc-row rc-bars">
         <button class="rc-btn rc-loop" data-act="loop" title="Loop Playback">LOOP</button>
@@ -124,6 +132,7 @@ export class EditWindow {
       const act = (e.target as HTMLElement).closest('button')?.dataset.act;
       if (act === 'marker') app.addMarker();
       else if (act === 'locs') this.onLocations();
+      else if (act === 'files') this.onFiles();
       else if (act === 'loop') app.toggleLoop();
       else if (act === 'punch') app.togglePunch();
       else if (act === 'grid') this.gridMenu((e.target as HTMLElement).closest('button')!);
@@ -163,6 +172,63 @@ export class EditWindow {
     const r = this.lanes.getBoundingClientRect();
     const y = clientY - r.top;
     return this.rows.find((x) => y >= x.top && y < x.top + x.h)?.track;
+  }
+
+  private dropBox: HTMLElement | null = null;
+
+  /**
+   * Ziel beim Ziehen einer Datei aus dem Dateibrowser (Bildschirmkoordinaten): Spur und Zeit
+   * (am Raster), Instrument-Spur = Sample in den Sampler, unter den Spuren = neue Spur.
+   * Zeigt dort einen Rahmen in Clip-Größe. null = nicht über den Spuren.
+   */
+  dropTarget(x: number, y: number, duration: number): { trackId: string | null; start: number; sampler: boolean } | null {
+    const r = this.scroller.getBoundingClientRect();
+    const lanesTop = r.top + RULER_H;
+    if (x < r.left || x > r.right || y < lanesTop || y > r.bottom || this.el.classList.contains('hidden')) {
+      this.clearDrop();
+      return null;
+    }
+    // Am Rand: Spuren mitscrollen (der Dateibrowser ruft das beim Halten regelmäßig auf),
+    // so erreicht man auch Spuren außerhalb des Bildschirms und den Platz für eine neue Spur
+    const edge = 28;
+    const sc = this.scroller;
+    if (y > r.bottom - edge) sc.scrollTop += 10;
+    else if (y < lanesTop + edge && sc.scrollTop > 0) sc.scrollTop -= 10;
+    if (x > r.right - edge) sc.scrollLeft += 14;
+    else if (x < r.left + headerW() + edge && x > r.left + headerW() && sc.scrollLeft > 0) sc.scrollLeft -= 14;
+    const ly = y - lanesTop + this.scroller.scrollTop;
+    const row = this.rows.find((w) => ly >= w.top && ly < w.top + w.h);
+    let track: Track | null = row?.track ?? null;
+    if (track && (track.kind === 'folder' || track.hidden)) track = null;
+    const sampler = !!track && isInstrument(track);
+    // Über dem Spurkopf: an den Edit-Cursor, sonst an die Fingerposition (mit Grid am Raster)
+    const start = x < r.left + headerW() ? this.app.ui.cursor : this.app.snap(this.timeAt(x));
+    const top = track ? this.rows.find((w) => w.track === track && !w.takes)!.top : this.tracksH;
+    if (!this.dropBox) {
+      this.dropBox = document.createElement('div');
+      this.dropBox.className = 'drop-box';
+      this.content.append(this.dropBox);
+    }
+    const b = this.dropBox;
+    b.classList.toggle('sampler', sampler);
+    b.classList.toggle('new-track', !track);
+    b.style.top = `${RULER_H + top}px`;
+    b.style.height = `${this.trackH}px`;
+    if (sampler) {
+      b.style.left = `${this.scroller.scrollLeft + headerW()}px`;
+      b.style.width = `${Math.max(40, r.width - headerW())}px`;
+      b.textContent = `→ SAMPLER ${track!.name}`;
+    } else {
+      b.style.left = `${headerW() + start * this.px}px`;
+      b.style.width = `${Math.max(6, duration * this.px)}px`;
+      b.textContent = track ? '' : '+ NEUE SPUR';
+    }
+    return { trackId: track?.id ?? null, start, sampler };
+  }
+
+  clearDrop(): void {
+    this.dropBox?.remove();
+    this.dropBox = null;
   }
 
   render(): void {
