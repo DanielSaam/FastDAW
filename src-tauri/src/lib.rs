@@ -62,6 +62,36 @@ fn engine_upload(app: State<'_, App>, request: Request<'_>) -> Result<(), String
 }
 
 #[tauri::command(async)]
+fn engine_preview_load(app: State<'_, App>, request: Request<'_>) -> Result<(), String> {
+    let InvokeBody::Raw(data) = request.body() else {
+        return Err("Rohdaten erwartet".into());
+    };
+    let channels: usize = request
+        .headers()
+        .get("x-channels")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(1);
+    let data = data.clone();
+    app.engine.call(move |e| e.preview_load(channels, &data))?
+}
+
+#[tauri::command(async)]
+fn engine_preview_play(app: State<'_, App>, gain: f32, loop_len: f64, sync: bool, from: f64, bpm: f64) -> Result<(), String> {
+    app.engine.call(move |e| e.preview_play(gain, loop_len, sync, from, bpm))?
+}
+
+#[tauri::command(async)]
+fn engine_preview_stop(app: State<'_, App>) -> Result<(), String> {
+    app.engine.call(|e| e.preview_stop())
+}
+
+#[tauri::command(async)]
+fn engine_preview_gain(app: State<'_, App>, gain: f32) -> Result<(), String> {
+    app.engine.call(move |e| e.preview_gain(gain))
+}
+
+#[tauri::command(async)]
 fn engine_buffers(app: State<'_, App>) -> Result<Vec<String>, String> {
     app.engine.call(|e| e.buffer_ids())
 }
@@ -246,6 +276,10 @@ pub fn run() {
             audio_configure,
             engine_upload,
             engine_buffers,
+            engine_preview_load,
+            engine_preview_play,
+            engine_preview_stop,
+            engine_preview_gain,
             engine_drop_buffers,
             engine_mix,
             engine_params,

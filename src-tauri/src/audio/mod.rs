@@ -9,6 +9,7 @@ pub mod master;
 pub mod mastering;
 pub mod mix;
 pub mod offline;
+pub mod preview;
 pub mod rack;
 pub mod space;
 pub mod strip;
