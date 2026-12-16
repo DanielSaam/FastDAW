@@ -32,6 +32,7 @@ use super::mastering::LOUD_FIELDS;
 /// Höchstens so viele Spektrum-Samples je Abruf
 const SCOPE_MAX: usize = 4096;
 use super::mix::{AtomicF32, AudioBuf, Click, ClipPlay, FadeShape, LiveInput, Meter, Mix, TrackMix, TrackParams, AUX_COUNT, MAX_BLOCK, MON_INPUT};
+use super::preview::PreviewVoice;
 use super::rack::{rack_latency, FxUnitSpec, Rack, SlotMeter};
 use super::space::build_convolver;
 use super::strip::{StripSettings, StripSpec};
@@ -233,6 +234,9 @@ enum Cmd {
         params: Box<KolossParams>,
         bpm: f64,
     },
+    /// Vorhören aus dem Dateibrowser (None = aus)
+    Preview(Option<Box<PreviewVoice>>),
+    PreviewGain(f32),
     /// Neue Impulsantwort für einen Hall
     Ir {
         key: u32,
@@ -284,6 +288,8 @@ enum Garbage {
     Monitor(Box<rtrb::Consumer<f32>>),
     #[allow(dead_code)]
     Koloss(Box<KolossParams>),
+    #[allow(dead_code)]
+    Preview(Box<PreviewVoice>),
 }
 
 #[derive(Clone, Copy, Default)]
@@ -324,6 +330,8 @@ struct OutState {
     /// Aufnahme-Bereich für Auto Input (Zeitleisten-Samples), None = keine Aufnahme
     punch: Option<(i64, i64)>,
     mon: MonitorIn,
+    /// Vorhören aus dem Dateibrowser (am Master vorbei)
+    preview: Option<Box<PreviewVoice>>,
 }
 
 /// Mithören: Eingangs-Samples (L/R abwechselnd) aus dem Ring des Eingangs-Callbacks.
@@ -485,6 +493,16 @@ impl OutState {
                         self.dispose(Garbage::Koloss(old));
                     }
                 }
+                Cmd::Preview(v) => {
+                    if let Some(old) = std::mem::replace(&mut self.preview, v) {
+                        self.dispose(Garbage::Preview(old));
+                    }
+                }
+                Cmd::PreviewGain(g) => {
+                    if let Some(v) = &mut self.preview {
+                        v.set_gain(g);
+                    }
+                }
                 Cmd::Ir { key, unit, conv } => {
                     let spare = if key == MASTER_KEY {
                         self.master.rack.load_ir(unit, conv)
@@ -586,6 +604,16 @@ impl OutState {
             self.master.monitor(l, r);
             // Metronom am Master vorbei (wie im Browser)
             self.metronome(n);
+            // Vorhören ebenso; im Takt zur hörbaren Position (wie die Klicks)
+            if let Some(v) = &mut self.preview {
+                let song = self.playing.then_some(self.pos - lat);
+                let [bl, br] = &mut self.bus;
+                v.render(song, &mut bl[..n], &mut br[..n]);
+                if v.finished() {
+                    let old = self.preview.take().unwrap();
+                    self.dispose(Garbage::Preview(old));
+                }
+            }
             let out = &mut data[done * ch..(done + n) * ch];
             let first = self.first_out.min(ch.saturating_sub(1));
             for (i, frame) in out.chunks_mut(ch).enumerate() {
@@ -998,6 +1026,8 @@ pub struct Engine {
     out: Option<OutputRig>,
     input: Option<InputRig>,
     buffers: HashMap<String, Arc<AudioBuf>>,
+    /// Klang fürs Vorhören (eigener Platz: drop_buffers soll ihn nicht wegräumen)
+    preview_buf: Option<Arc<AudioBuf>>,
     params: HashMap<String, Arc<TrackParams>>,
     next_key: u32,
     /// Meter der Rack-Module je Spur (Schlüssel aus unit_key)
@@ -1236,6 +1266,7 @@ impl Engine {
             out: None,
             input: None,
             buffers: HashMap::new(),
+            preview_buf: None,
             params: HashMap::new(),
             next_key: 0,
             fx_meters: HashMap::new(),
@@ -1358,6 +1389,7 @@ impl Engine {
             sr: config.sample_rate as f64,
             punch: None,
             mon: MonitorIn::new(),
+            preview: None,
         };
         let shared = self.shared.clone();
         let err = move |e: cpal::Error| {
@@ -1577,6 +1609,44 @@ impl Engine {
         let chans = (0..channels).map(|c| samples[c * frames..(c + 1) * frames].to_vec()).collect();
         self.buffers.insert(id, Arc::new(AudioBuf { channels: chans, frames }));
         Ok(())
+    }
+
+    /// Klang fürs Vorhören laden (Kanäle hintereinander, f32 wie upload)
+    pub fn preview_load(&mut self, channels: usize, data: &[u8]) -> Result<(), String> {
+        if channels == 0 || channels > 2 {
+            return Err("1 oder 2 Kanäle".into());
+        }
+        let samples: Vec<f32> = data.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])).collect();
+        let frames = samples.len() / channels;
+        let chans = (0..channels).map(|c| samples[c * frames..(c + 1) * frames].to_vec()).collect();
+        self.preview_buf = Some(Arc::new(AudioBuf { channels: chans, frames }));
+        Ok(())
+    }
+
+    /// Geladenen Klang vorhören. loop_len/from in Sekunden (loop_len 0 = One-Shot)
+    pub fn preview_play(&mut self, gain: f32, loop_len: f64, sync: bool, from: f64, bpm: f64) -> Result<(), String> {
+        self.collect_garbage();
+        let buf = self.preview_buf.clone().ok_or("Kein Klang zum Vorhören geladen")?;
+        let sr = self.sr();
+        let v = PreviewVoice::new(
+            buf,
+            gain,
+            (loop_len * sr).round().max(0.0) as usize,
+            sync,
+            (from * sr).round().max(0.0) as usize,
+            bpm,
+            sr,
+        );
+        self.send(Cmd::Preview(Some(Box::new(v))));
+        Ok(())
+    }
+
+    pub fn preview_stop(&mut self) {
+        self.send(Cmd::Preview(None));
+    }
+
+    pub fn preview_gain(&mut self, gain: f32) {
+        self.send(Cmd::PreviewGain(gain));
     }
 
     pub fn buffer_ids(&self) -> Vec<String> {

@@ -22,7 +22,7 @@ import {
   nativePlaces,
   saveFavorites,
 } from '../browser/sources';
-import { type LoopInfo, SyncPreview, loopInfo } from '../browser/syncpreview';
+import { type LoopInfo, SyncPreview, loopInfo, nativeOut } from '../browser/syncpreview';
 import { stretchBuffer } from '../audio/stretchclient';
 import { warpFactor } from '../warp';
 import { popupMenu } from './menu';
@@ -113,7 +113,6 @@ export class FileBrowser {
   private syncBtn: HTMLButtonElement;
   private sync: SyncPreview;
   /** Eigener AudioContext fürs Vorhören in der Desktop-App (dort ruht der Web-Audio-Kontext) */
-  private desktopCtx: AudioContext | null = null;
   /** Zuletzt dekodierte Dateien (für SYNC und schnelles erneutes Abspielen) */
   private bufs = new Map<string, AudioBuffer>();
   /** Im Session-Tempo gedehnte Loops, Schlüssel Datei@Tempo */
@@ -169,11 +168,7 @@ export class FileBrowser {
     this.syncBtn = q('.files-sync');
     const engine = app.engine;
     this.sync = new SyncPreview(
-      () => {
-        if (!isDesktop()) return engine.ctx;
-        this.desktopCtx ??= new AudioContext({ latencyHint: 'interactive' });
-        return this.desktopCtx;
-      },
+      () => engine.ctx,
       {
         get playing() {
           return engine.playing;
@@ -183,6 +178,8 @@ export class FileBrowser {
           return app.project.bpm;
         },
       },
+      // Desktop: über die native Engine (ASIO …), das WebView spielt nur aufs Windows-Standardgerät
+      isDesktop() ? nativeOut(native, (e) => app.setStatus(`Vorhören: ${e.message}`)) : null,
     );
     this.sync.volume = this.prefs.volume;
     this.sync.onEnded = () => this.syncCtl();
@@ -686,8 +683,9 @@ export class FileBrowser {
     if (this.url) URL.revokeObjectURL(this.url);
     this.url = URL.createObjectURL(file);
     this.audio.src = this.url;
-    // SYNC braucht den dekodierten Klang (Web Audio); ohne SYNC spielt das <audio>-Element sofort
-    if (play && !this.prefs.sync) void this.audio.play().catch(() => {});
+    // SYNC braucht den dekodierten Klang (Web Audio); ohne SYNC spielt das <audio>-Element sofort.
+    // Desktop: immer dekodiert über die native Engine, das <audio>-Element wäre bei ASIO stumm
+    if (play && !this.prefs.sync && !isDesktop()) void this.audio.play().catch(() => {});
     if (file.size <= DECODE_MAX && !this.bufs.has(item.key)) {
       try {
         const buf = await this.app.engine.ctx.decodeAudioData(await file.arrayBuffer());
@@ -703,6 +701,19 @@ export class FileBrowser {
     this.syncInfo();
     this.drawWave();
     if (play && this.prefs.sync) await this.playSynced(item);
+    else if (play && isDesktop()) this.playFree(item);
+  }
+
+  /** Ohne SYNC in der Desktop-App: frei über die native Engine. from: Startpunkt 0 … 1 */
+  private playFree(item: FileItem, from = 0): void {
+    const buf = this.bufs.get(item.key);
+    if (!buf) {
+      void this.audio.play().catch(() => {});
+      return;
+    }
+    this.sync.play(buf, null, from * buf.duration, false);
+    this.syncCtl();
+    this.animate();
   }
 
   private keepBuf(key: string, buf: AudioBuffer): void {
@@ -779,6 +790,7 @@ export class FileBrowser {
     if (!this.selected) return;
     if (this.previewing) this.stopPreview();
     else if (this.prefs.sync) void this.playSynced(this.selected);
+    else if (isDesktop()) this.playFree(this.selected);
     else {
       this.audio.currentTime = 0;
       void this.audio.play().catch(() => {});
@@ -803,6 +815,11 @@ export class FileBrowser {
       // Im Takt: läuft das Playback, bestimmt es die Stelle; sonst ab dem angetippten Punkt
       this.stopPreview();
       void this.playSynced(this.selected!, frac);
+      return;
+    }
+    if (isDesktop() && this.bufs.has(this.selected!.key)) {
+      this.stopPreview();
+      this.playFree(this.selected!, frac);
       return;
     }
     this.audio.currentTime = frac * m.duration;

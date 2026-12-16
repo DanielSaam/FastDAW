@@ -197,6 +197,18 @@ export const native = {
   /** Rohdaten in die Engine laden (Kanäle hintereinander, f32), z. B. Automationstabellen */
   uploadRaw: (id: string, channels: number, data: Float32Array) =>
     invoke<void>('engine_upload', new Uint8Array(data.buffer, data.byteOffset, data.byteLength), { headers: { 'x-id': id, 'x-channels': String(channels) } }),
+  /** Klang fürs Vorhören (Dateibrowser) laden; ersetzt den vorigen */
+  previewLoad: (buf: AudioBuffer) => {
+    const ch = Math.min(2, buf.numberOfChannels);
+    const data = new Float32Array(buf.length * ch);
+    for (let c = 0; c < ch; c++) data.set(buf.getChannelData(c), c * buf.length);
+    return invoke<void>('engine_preview_load', new Uint8Array(data.buffer), { headers: { 'x-channels': String(ch) } });
+  },
+  /** loopLen/from in s (loopLen 0 = One-Shot); sync = bei laufendem Playback auf dem nächsten Schlag */
+  previewPlay: (gain: number, loopLen: number, sync: boolean, from: number, bpm: number) =>
+    invoke<void>('engine_preview_play', { gain, loopLen, sync, from, bpm }),
+  previewStop: () => invoke<void>('engine_preview_stop'),
+  previewGain: (gain: number) => invoke<void>('engine_preview_gain', { gain }),
   buffers: () => invoke<string[]>('engine_buffers'),
   dropBuffers: (keep: string[]) => invoke<void>('engine_drop_buffers', { keep }),
   mix: (spec: MixSpec) => invoke<void>('engine_mix', { spec }),
